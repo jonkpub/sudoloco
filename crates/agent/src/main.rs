@@ -44,6 +44,7 @@ mod hyprland;
 mod ipc;
 mod notify;
 mod screenshot;
+mod shell;
 mod stream;
 
 /// Mutable agent state shared between the D-Bus monitor and the IPC session.

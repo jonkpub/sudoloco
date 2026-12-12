@@ -55,6 +55,165 @@ pub struct HostSummary {
     pub link: Link,
 }
 
+/// Decoded host QR pairing payload (`https://.../#/pair?node=...` or compact JSON).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedPairing {
+    pub node_id: String,
+    pub host_pubkey_b64: String,
+    pub pairing_token: String,
+    pub rp_id: String,
+    pub hostname: Option<String>,
+    pub worker_url: Option<String>,
+}
+
+/// Parse a scanned or pasted host pairing payload (`pairing_url` or `pairing_json`).
+pub fn parse_pairing_payload(raw: &str) -> Result<ParsedPairing, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Paste a pairing URL or host JSON first".into());
+    }
+    if trimmed.starts_with('{') {
+        let v: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid pairing JSON: {e}"))?;
+        let node = v["iroh_node_id"]
+            .as_str()
+            .or_else(|| v["node"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("missing iroh_node_id")?;
+        let pubkey = v["host_pubkey_b64"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("missing host_pubkey_b64")?;
+        let token = v["pairing_token"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("missing pairing_token")?;
+        return Ok(ParsedPairing {
+            node_id: node.to_string(),
+            host_pubkey_b64: pubkey.to_string(),
+            pairing_token: token.to_string(),
+            rp_id: v["rp_id"].as_str().unwrap_or("localhost").to_string(),
+            hostname: v["hostname"].as_str().map(str::to_string),
+            worker_url: v["worker_url"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+        });
+    }
+
+    let query = trimmed
+        .split_once("#/pair?")
+        .map(|(_, q)| q)
+        .or_else(|| trimmed.split_once('?').map(|(_, q)| q))
+        .ok_or("Expected #/pair?node=... URL or JSON payload")?;
+
+    let mut node = None;
+    let mut pubkey = None;
+    let mut token = None;
+    let mut rp_id = None;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else { continue };
+        match k {
+            "node" if !v.is_empty() => node = Some(percent_decode_loose(v)),
+            "pub" if !v.is_empty() => pubkey = Some(b64url_to_b64(v)),
+            "token" if !v.is_empty() => token = Some(b64url_to_b64(v)),
+            "rp" if !v.is_empty() => rp_id = Some(percent_decode_loose(v)),
+            _ => {}
+        }
+    }
+    let worker_url = trimmed.split("#/pair?").next().filter(|u| u.starts_with("http")).map(str::to_string);
+    Ok(ParsedPairing {
+        node_id: node.ok_or("missing node parameter")?,
+        host_pubkey_b64: pubkey.ok_or("missing pub parameter")?,
+        pairing_token: token.ok_or("missing token parameter")?,
+        rp_id: rp_id.unwrap_or_else(|| "localhost".into()),
+        hostname: None,
+        worker_url,
+    })
+}
+
+fn b64url_to_b64(s: &str) -> String {
+    let mut out = s.replace('-', "+").replace('_', "/");
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
+    out
+}
+
+fn percent_decode_loose(s: &str) -> String {
+    let mut bytes = Vec::with_capacity(s.len());
+    let raw = s.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%'
+            && i + 2 < raw.len()
+            && let Ok(hex) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            bytes.push(hex);
+            i += 3;
+            continue;
+        }
+        bytes.push(if raw[i] == b'+' { b' ' } else { raw[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Where Quick Shell runs commands: paired workstation PTY over `/stream/1`
+/// or an isolated ephemeral `unkernel` edge check.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellTarget {
+    #[default]
+    HostIroh,
+    EdgeSandbox,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellLineKind {
+    Prompt,
+    Stdout,
+    DiffAdd,
+    DiffDel,
+    Stderr,
+    Meta,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellLine {
+    pub kind: ShellLineKind,
+    pub text: String,
+}
+
+/// Ghostty-style Quick Shell state (`shell-sheet`).
+#[derive(Clone, Debug)]
+pub struct ShellState {
+    pub target: ShellTarget,
+    pub session_id: Option<String>,
+    pub running: bool,
+    pub last_exit: Option<i32>,
+    pub lines: Vec<ShellLine>,
+    pub input: TextEdit,
+}
+
+impl Default for ShellState {
+    fn default() -> Self {
+        Self {
+            target: ShellTarget::HostIroh,
+            session_id: None,
+            running: false,
+            last_exit: Some(0),
+            lines: vec![
+                ShellLine { kind: ShellLineKind::Prompt, text: "$ git status -sb".into() },
+                ShellLine { kind: ShellLineKind::Stdout, text: "## main...origin/main [ahead 1]".into() },
+                ShellLine { kind: ShellLineKind::DiffAdd, text: "+ crates/daemon/src/iroh_node.rs (+166)".into() },
+                ShellLine { kind: ShellLineKind::DiffDel, text: "- legacy single-alpn mux (-42)".into() },
+                ShellLine { kind: ShellLineKind::Meta, text: "exit 0 · direct iroh /stream/1".into() },
+            ],
+            input: TextEdit::new(""),
+        }
+    }
+}
+
 /// How the device-auth plane currently reaches the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -337,6 +496,13 @@ pub struct App {
     pub rules: NotificationRules,
     pub discovered_apps: Vec<String>,
     pub push_subscribed: bool,
+    pub passkey_enrolled: bool,
+
+    // QR Pairing & Setup sheet + Quick Shell (Ghostty-style runner)
+    pub pair_sheet: rune_kit::SheetState,
+    pub pair_input: TextEdit,
+    pub shell_sheet: rune_kit::SheetState,
+    pub shell: ShellState,
 
     // Phase 3: the voxl Live Peek stream + its bottom sheet.
     pub stream: StreamState,
@@ -346,9 +512,11 @@ pub struct App {
     pub vm_gates: Vec<VmGate>,
     pub policy_edit: TextEdit,
 
-    /// The live iroh client, on the browser build.
+    /// The live iroh client + app handle, on the browser build.
     #[cfg(target_arch = "wasm32")]
     pub net: Option<crate::net_wasm::NetHandle>,
+    #[cfg(target_arch = "wasm32")]
+    pub app_handle: Option<rune::AppHandle<App>>,
 
     // Presentation
     pub toast: Option<Toast>,
@@ -594,12 +762,19 @@ pub fn sample() -> App {
             "Telegram".into(),
         ],
         push_subscribed: true,
+        passkey_enrolled: true,
+        pair_sheet: rune_kit::SheetState::new(),
+        pair_input: TextEdit::new(""),
+        shell_sheet: rune_kit::SheetState::new(),
+        shell: ShellState::default(),
         stream: StreamState::default(),
         live_peek_sheet: rune_kit::SheetState::new(),
         vm_gates,
         policy_edit: TextEdit::new(SAMPLE_POLICY_SCRIPT),
         #[cfg(target_arch = "wasm32")]
         net: None,
+        #[cfg(target_arch = "wasm32")]
+        app_handle: None,
         toast: None,
         clock: 0.0,
     }
@@ -702,8 +877,16 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     pub fn with_handle(handle: rune::AppHandle<App>) -> Self {
         let mut s = sample();
+        // Auto-apply a `#/pair?...` QR URL opened straight from iPhone Camera.
+        let hash = crate::bridge::read_pairing_hash();
+        if !hash.is_empty() {
+            s.pair_input.text = hash;
+            let _ = s.apply_pairing_text();
+        }
         let node = s.host.node_id.clone();
-        s.net = Some(crate::net_wasm::connect(&node, handle));
+        s.net = Some(crate::net_wasm::connect(&node, handle.clone()));
+        s.app_handle = Some(handle);
+        s.sync_app_badge();
         s
     }
 
@@ -802,6 +985,27 @@ impl App {
             .collect()
     }
 
+    /// Total unread notifications + pending sudo/VM approvals for the app icon badge.
+    pub fn badge_count(&self) -> u32 {
+        let unread_notifs = self.feed.iter().filter(|r| !r.notification.read).count();
+        (self.pending.len() + self.vm_gates.len() + unread_notifs) as u32
+    }
+
+    /// Push `badge_count()` to `navigator.setAppBadge` and the service worker.
+    pub fn sync_app_badge(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::bridge::set_app_badge(self.badge_count());
+    }
+
+    /// Mark all forwarded feed notifications read and clear/update the app icon badge.
+    pub fn mark_all_read(&mut self) {
+        for r in &mut self.feed {
+            r.notification.read = true;
+        }
+        self.sync_app_badge();
+        self.show_toast("Feed marked read — icon badge updated");
+    }
+
     pub fn set_app_rule(&mut self, app: &str, rule: AppRule) {
         self.rules.app_rules.insert(app.to_string(), rule);
     }
@@ -810,23 +1014,203 @@ impl App {
         self.toast = Some(Toast { text: text.into() });
     }
 
+    /// Parse & enroll `pair_input` cleanly into `hosts`, switch to it, and
+    /// send `PairComplete` on WASM.
+    pub fn pair_from_input(&mut self) {
+        match self.apply_pairing_text() {
+            Ok((node, token, name)) => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(handle) = self.app_handle.clone() {
+                    let net = crate::net_wasm::connect(&node, handle);
+                    crate::net_wasm::pair_complete(net.clone(), token, "sudo-touch Phone".into(), None, None);
+                    self.net = Some(net);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = (node, token);
+                self.pair_input.text.clear();
+                drop(self.pair_sheet.close());
+                self.show_toast(format!("Paired with {name} over /sudo-touch/auth/1"));
+            }
+            Err(err) => self.show_toast(err),
+        }
+    }
+
+    fn apply_pairing_text(&mut self) -> Result<(String, String, String), String> {
+        let parsed = parse_pairing_payload(&self.pair_input.text)?;
+        let node = parsed.node_id.trim().to_ascii_lowercase();
+        let name = parsed
+            .hostname
+            .clone()
+            .unwrap_or_else(|| format!("host-{}", node.chars().take(6).collect::<String>()));
+        if let Some(pos) = self.hosts.iter().position(|h| h.node_id == node) {
+            self.active_host_idx = pos;
+        } else {
+            self.hosts.push(HostSummary {
+                host_id: node.chars().take(12).collect(),
+                hostname: name.clone(),
+                node_id: node.clone(),
+                kind: HostKind::Physical,
+                link: Link::Direct { rtt_ms: 24 },
+            });
+            self.active_host_idx = self.hosts.len() - 1;
+        }
+        self.host = PairedHost { hostname: name.clone(), node_id: node.clone() };
+        self.link = Link::Direct { rtt_ms: 24 };
+        self.vault_unlocked = false;
+        self.vault_ttl_secs = 0;
+        Ok((node, parsed.pairing_token, name))
+    }
+
+    pub fn scan_qr(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(handle) = self.app_handle.clone() {
+            crate::net_wasm::scan_qr_into_app(handle);
+            return;
+        }
+        self.show_toast("Point your iPhone Camera at `sudo sudo-touchd pair` or paste URL below");
+    }
+
+    pub fn enroll_passkey(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(handle) = self.app_handle.clone() {
+            crate::net_wasm::enroll_passkey_in_app(handle, "sudo-touch".into());
+            return;
+        }
+        self.passkey_enrolled = true;
+        self.show_toast("Face ID passkey enrolled for sudo-touch");
+    }
+
+    pub fn enable_push_notifications(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(handle) = self.app_handle.clone() {
+            crate::net_wasm::subscribe_push_in_app(handle);
+            return;
+        }
+        self.push_subscribed = true;
+        self.sync_app_badge();
+        self.show_toast("Push & home-screen icon badges enabled");
+    }
+
+    pub fn open_quick_shell(&mut self, target: ShellTarget) {
+        self.shell.target = target;
+        drop(self.host_switcher_sheet.close());
+        drop(self.shell_sheet.open_at(rune_kit::SheetDetent::Large));
+    }
+
+    pub fn close_quick_shell(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(sid) = self.shell.session_id.take()
+            && let Some(net) = self.net.clone()
+        {
+            crate::net_wasm::shell_close(net, sid);
+        }
+        self.shell.running = false;
+        drop(self.shell_sheet.close());
+    }
+
+    pub fn set_shell_target(&mut self, target: ShellTarget) {
+        self.shell.target = target;
+    }
+
+    pub fn run_shell_command(&mut self) {
+        let cmd = self.shell.input.text.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        self.shell.input.text.clear();
+        self.shell.lines.push(ShellLine {
+            kind: ShellLineKind::Prompt,
+            text: format!("$ {cmd}"),
+        });
+        self.shell.running = true;
+        self.shell.last_exit = None;
+
+        #[cfg(target_arch = "wasm32")]
+        match self.shell.target {
+            ShellTarget::HostIroh => {
+                if let Some(net) = self.net.clone() {
+                    let sid = format!("sh-{}", crate::bridge::now_secs());
+                    self.shell.session_id = Some(sid.clone());
+                    crate::net_wasm::shell_open(net, sid, 80, 24, Some(cmd));
+                    return;
+                }
+            }
+            ShellTarget::EdgeSandbox => {
+                if let Some(handle) = self.app_handle.clone() {
+                    let box_id = self.host.hostname.clone();
+                    crate::net_wasm::run_sandbox_check(handle, cmd, box_id);
+                    return;
+                }
+            }
+        }
+
+        // Native preview / offline simulation so desktop tests exercise the flow.
+        let simulated = match self.shell.target {
+            ShellTarget::HostIroh => format!(
+                "{}: ran `{cmd}` over /sudo-touch/stream/1 (ok)",
+                self.host.hostname
+            ),
+            ShellTarget::EdgeSandbox => format!(
+                "[edge-check unkernel] dry-check `{cmd}`: isolated (no host keys)"
+            ),
+        };
+        self.push_shell_output(simulated, Some(0));
+    }
+
+    /// Append decoded shell stdout/stderr lines and classify diff prefixes for
+    /// Ghostty-style semantic coloring.
+    pub fn push_shell_output(&mut self, chunk: String, exited: Option<i32>) {
+        for raw in chunk.lines() {
+            let line = raw.trim_end_matches('\r');
+            let kind = if line.starts_with('+') {
+                ShellLineKind::DiffAdd
+            } else if line.starts_with('-') {
+                ShellLineKind::DiffDel
+            } else if line.to_ascii_lowercase().starts_with("err")
+                || line.to_ascii_lowercase().contains("failed")
+            {
+                ShellLineKind::Stderr
+            } else {
+                ShellLineKind::Stdout
+            };
+            self.shell.lines.push(ShellLine { kind, text: line.to_string() });
+        }
+        if let Some(code) = exited {
+            self.shell.running = false;
+            self.shell.last_exit = Some(code);
+            let lane = match self.shell.target {
+                ShellTarget::HostIroh => "/sudo-touch/stream/1",
+                ShellTarget::EdgeSandbox => "unkernel /api/sandbox/check",
+            };
+            self.shell.lines.push(ShellLine {
+                kind: ShellLineKind::Meta,
+                text: format!("exit {code} · {lane}"),
+            });
+        }
+        if self.shell.lines.len() > 120 {
+            let drain = self.shell.lines.len() - 120;
+            self.shell.lines.drain(..drain);
+        }
+    }
+
     /// The approve path: a WebAuthn assertion over the direct iroh stream on wasm,
     /// simulated locally in headless previews.
     pub fn approve_pending(&mut self, id: &str) {
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some(net) = self.net.clone() {
-                if let Some(p) = self.pending.iter_mut().find(|p| p.request.id == id) {
-                    p.approving = true;
-                    let challenge = p.request.webauthn_challenge_b64.clone();
-                    crate::net_wasm::approve(net, id.to_string(), challenge);
-                    return;
-                }
+            if let Some(net) = self.net.clone()
+                && let Some(p) = self.pending.iter_mut().find(|p| p.request.id == id)
+            {
+                p.approving = true;
+                let challenge = p.request.webauthn_challenge_b64.clone();
+                crate::net_wasm::approve(net, id.to_string(), challenge);
+                return;
             }
         }
         // Native / offline: simulate the daemon's DecisionResult.
         self.pending.retain(|p| p.request.id != id);
         self.deny_note.text.clear();
+        self.sync_app_badge();
         self.show_toast("Approved · Face ID — host verified the assertion");
     }
 
@@ -844,6 +1228,7 @@ impl App {
         }
         self.pending.retain(|p| p.request.id != id);
         self.deny_note.text.clear();
+        self.sync_app_badge();
         match reason {
             Some(note) => self.show_toast(format!("Denied ({note}) — host falls back to local auth")),
             None => self.show_toast("Denied — host falls back to local auth"),
@@ -936,10 +1321,10 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             crate::bridge::stream_set_input(self.stream.allow_remote_input);
-            if !offline {
-                if let Some(net) = self.net.clone() {
-                    crate::net_wasm::stream_start(net, mode, 60, 1280);
-                }
+            if !offline
+                && let Some(net) = self.net.clone()
+            {
+                crate::net_wasm::stream_start(net, mode, 60, 1280);
             }
         }
     }
@@ -968,10 +1353,11 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             crate::bridge::stream_hide();
-            if notify_host && !was_blocked {
-                if let Some(net) = self.net.clone() {
-                    crate::net_wasm::stream_stop(net);
-                }
+            if notify_host
+                && !was_blocked
+                && let Some(net) = self.net.clone()
+            {
+                crate::net_wasm::stream_stop(net);
             }
         }
     }
@@ -1128,6 +1514,17 @@ pub const SCENES: &[Scene] = &[
         };
         drop(s.live_peek_sheet.open_at(rune_kit::SheetDetent::Large));
     }),
+    ("shell", |s: &mut App| {
+        s.tab = Tab::Feed;
+        s.link = Link::Direct { rtt_ms: 23 };
+        s.shell.target = ShellTarget::HostIroh;
+        drop(s.shell_sheet.open_at(rune_kit::SheetDetent::Large));
+    }),
+    ("setup", |s: &mut App| {
+        s.tab = Tab::Settings;
+        s.link = Link::Direct { rtt_ms: 23 };
+        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+    }),
 ];
 
 #[cfg(test)]
@@ -1224,6 +1621,13 @@ mod tests {
                     assert!(!s.stream.allow_remote_input, "remote input is opt-in");
                     assert!(s.stream.frame_seq > 0, "frames should have flowed");
                 }
+                "shell" => {
+                    assert!(s.shell_sheet.is_open());
+                    assert!(!s.shell.lines.is_empty());
+                }
+                "setup" => {
+                    assert!(s.pair_sheet.is_open());
+                }
                 other => panic!("unknown scene {other}"),
             }
         }
@@ -1301,5 +1705,59 @@ mod tests {
         assert_eq!(s.host.hostname, "edge-check");
         assert!(!s.vault_unlocked);
         assert_eq!(s.vault_ttl_secs, 0);
+    }
+
+    #[test]
+    fn parse_pairing_payload_handles_qr_url_and_json() {
+        let url = "https://hub.example.workers.dev/#/pair?node=abc123&pub=aG9zdA&token=dG9rZW4&rp=hub.example.workers.dev";
+        let p = parse_pairing_payload(url).unwrap();
+        assert_eq!(p.node_id, "abc123");
+        assert_eq!(p.host_pubkey_b64, "aG9zdA==");
+        assert_eq!(p.pairing_token, "dG9rZW4=");
+        assert_eq!(p.rp_id, "hub.example.workers.dev");
+        assert_eq!(p.worker_url.as_deref(), Some("https://hub.example.workers.dev/"));
+
+        let json = r#"{"iroh_node_id":"def456","host_pubkey_b64":"cHVi","pairing_token":"dG9r","hostname":"box-2"}"#;
+        let p2 = parse_pairing_payload(json).unwrap();
+        assert_eq!(p2.node_id, "def456");
+        assert_eq!(p2.hostname.as_deref(), Some("box-2"));
+
+        assert!(parse_pairing_payload("").is_err());
+        assert!(parse_pairing_payload("not a payload").is_err());
+    }
+
+    #[test]
+    fn badge_count_tracks_pending_gates_and_unread_and_clears_on_read() {
+        let mut s = sample();
+        let before = s.badge_count();
+        assert!(before >= 2, "sample has pending + gate + unread notifications");
+        s.mark_all_read();
+        // Only pending + vm_gates remain once feed is marked read.
+        assert_eq!(s.badge_count(), (s.pending.len() + s.vm_gates.len()) as u32);
+    }
+
+    #[test]
+    fn quick_shell_runs_commands_on_host_and_edge_sandbox() {
+        let mut s = sample();
+        s.open_quick_shell(ShellTarget::HostIroh);
+        s.shell.input.text = "uname -a".into();
+        s.run_shell_command();
+        assert!(s.shell.lines.iter().any(|l| l.text.contains("$ uname -a")));
+        assert!(s.shell.lines.iter().any(|l| l.text.contains("/sudo-touch/stream/1")));
+
+        s.set_shell_target(ShellTarget::EdgeSandbox);
+        s.shell.input.text = "id".into();
+        s.run_shell_command();
+        assert!(s.shell.lines.iter().any(|l| l.text.contains("unkernel /api/sandbox/check")));
+    }
+
+    #[test]
+    fn pair_from_input_enrolls_new_host_and_selects_it() {
+        let mut s = sample();
+        s.pair_input.text = r#"{"iroh_node_id":"newnode999","host_pubkey_b64":"cHVi","pairing_token":"dG9r","hostname":"mini-box"}"#.into();
+        s.pair_from_input();
+        assert_eq!(s.host.hostname, "mini-box");
+        assert!(s.pair_input.text.is_empty());
+        assert!(s.hosts.iter().any(|h| h.hostname == "mini-box"));
     }
 }

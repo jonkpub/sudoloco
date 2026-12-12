@@ -22,7 +22,8 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use rand::Rng;
 use sudo_touch_protocol::{
-    IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage, PeerCapabilities,
+    AgentIpcMessage, IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage,
+    PeerCapabilities,
 };
 use tracing::{debug, info, warn};
 
@@ -439,6 +440,21 @@ async fn run_lane_connection(
         IrohLane::Stream => {
             ctx.stream_peers.remove(&peer);
             crate::stream::stop(&ctx, &peer_hex);
+            let closed_shells: Vec<String> = {
+                let mut shells = ctx.shell_sessions.lock().unwrap();
+                let owned: Vec<String> = shells
+                    .iter()
+                    .filter(|(_, owner)| *owner == &peer_hex)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in &owned {
+                    shells.remove(id);
+                }
+                owned
+            };
+            for session_id in closed_shells {
+                ctx.agent.broadcast(&AgentIpcMessage::ShellClose { session_id });
+            }
         }
         IrohLane::Vault => {
             ctx.vault_sessions.lock(&peer_hex);
@@ -634,6 +650,70 @@ async fn handle_lane_message(
             crate::stream::relay_input(ctx, event);
             Ok(())
         }
+        // ---- Quick Shell / PTY relay (Stream lane only + can_stream + can_terminal) ----
+        IrohMessage::ShellOpen { session_id, cols, rows, command } => {
+            if lane != IrohLane::Stream
+                || !peer_has_cap(ctx, peer_hex, |c| c.can_stream && c.can_terminal)
+            {
+                warn!(?lane, peer = %peer_hex, session = %session_id, "shell open rejected");
+                return sink
+                    .send(&IrohMessage::ShellOutput {
+                        session_id,
+                        data_b64: String::new(),
+                        exited: Some(126),
+                    })
+                    .await;
+            }
+            let inserted = {
+                let mut shells = ctx.shell_sessions.lock().unwrap();
+                if shells.len() >= 16 && !shells.contains_key(&session_id) {
+                    false
+                } else {
+                    shells.insert(session_id.clone(), peer_hex.to_string());
+                    true
+                }
+            };
+            if !inserted {
+                return sink
+                    .send(&IrohMessage::ShellOutput {
+                        session_id,
+                        data_b64: String::new(),
+                        exited: Some(126),
+                    })
+                    .await;
+            }
+            ctx.agent.broadcast(&AgentIpcMessage::ShellOpen {
+                session_id,
+                cols,
+                rows,
+                command,
+            });
+            Ok(())
+        }
+        IrohMessage::ShellInput { session_id, data_b64 } => {
+            if lane != IrohLane::Stream || !owns_shell_session(ctx, &session_id, peer_hex) {
+                return Ok(());
+            }
+            ctx.agent
+                .broadcast(&AgentIpcMessage::ShellInput { session_id, data_b64 });
+            Ok(())
+        }
+        IrohMessage::ShellResize { session_id, cols, rows } => {
+            if lane != IrohLane::Stream || !owns_shell_session(ctx, &session_id, peer_hex) {
+                return Ok(());
+            }
+            ctx.agent
+                .broadcast(&AgentIpcMessage::ShellResize { session_id, cols, rows });
+            Ok(())
+        }
+        IrohMessage::ShellClose { session_id } => {
+            if lane == IrohLane::Stream && owns_shell_session(ctx, &session_id, peer_hex) {
+                ctx.shell_sessions.lock().unwrap().remove(&session_id);
+                ctx.agent
+                    .broadcast(&AgentIpcMessage::ShellClose { session_id });
+            }
+            Ok(())
+        }
         // ---- Deadbolt Vault lane only + can_vault + Face ID TTL ----
         IrohMessage::VaultChallengeRequest => {
             if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
@@ -739,8 +819,49 @@ async fn handle_lane_message(
         | IrohMessage::VaultRpcResult { .. }
         | IrohMessage::PairAck { .. }
         | IrohMessage::ContextBlob { .. }
-        | IrohMessage::StreamFrame { .. } => Ok(()),
+        | IrohMessage::StreamFrame { .. }
+        | IrohMessage::ShellOutput { .. } => Ok(()),
     }
+}
+
+fn owns_shell_session(ctx: &std::sync::Arc<Ctx>, session_id: &str, peer_hex: &str) -> bool {
+    ctx.shell_sessions
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .is_some_and(|owner| owner == peer_hex)
+}
+
+/// Forward an agent-emitted `ShellOutput` chunk to its owning paired peer over
+/// `/sudo-touch/stream/1`.
+pub fn forward_shell_output(
+    ctx: &std::sync::Arc<Ctx>,
+    session_id: String,
+    data_b64: String,
+    exited: Option<i32>,
+) {
+    let owner = {
+        let mut shells = ctx.shell_sessions.lock().unwrap();
+        let owner = shells.get(&session_id).cloned();
+        if exited.is_some() {
+            shells.remove(&session_id);
+        }
+        owner
+    };
+    let Some(peer_hex) = owner else {
+        return;
+    };
+    let Some(conn) = ctx.stream_peers.find_by_hex(&peer_hex) else {
+        return;
+    };
+    let msg = IrohMessage::ShellOutput {
+        session_id,
+        data_b64,
+        exited,
+    };
+    tokio::spawn(async move {
+        let _ = send_to_peer(&conn, &msg).await;
+    });
 }
 
 fn peer_has_cap(
@@ -1316,5 +1437,52 @@ mod tests {
             &out[0],
             IrohMessage::VaultSessionState { unlocked: false, expires_in_secs: 0, .. }
         ));
+
+        // 6. ShellOpen is rejected on Auth and Vault lanes, accepted on Stream lane.
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Auth,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::ShellOpen {
+                session_id: "sh-auth".into(),
+                cols: 80,
+                rows: 24,
+                command: Some("pwd".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            &out[0],
+            IrohMessage::ShellOutput { exited: Some(126), .. }
+        ));
+        assert!(!ctx.shell_sessions.lock().unwrap().contains_key("sh-auth"));
+
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Stream,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::ShellOpen {
+                session_id: "sh-stream".into(),
+                cols: 80,
+                rows: 24,
+                command: Some("pwd".into()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.is_empty());
+        assert_eq!(
+            ctx.shell_sessions
+                .lock()
+                .unwrap()
+                .get("sh-stream")
+                .map(String::as_str),
+            Some(peer_hex.as_str())
+        );
     }
 }

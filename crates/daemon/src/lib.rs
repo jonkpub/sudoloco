@@ -135,6 +135,8 @@ pub struct Ctx {
     pub screens: Arc<screens::ScreenshotCache>,
     /// Phase 3: active Live Peek viewers keyed by peer NodeID.
     pub stream: Arc<stream::StreamSessions>,
+    /// Quick Shell session ownership (`session_id -> peer_hex`) on `/stream/1`.
+    pub shell_sessions: Arc<Mutex<HashMap<String, String>>>,
     /// Phase 2: routed peer-to-peer transfers keyed by transfer id.
     pub transfers: Arc<iroh_node::TransferTable>,
     pub rp_id: String,
@@ -173,6 +175,7 @@ impl Ctx {
             worker,
             screens: Arc::new(screens::ScreenshotCache::new()),
             stream: Arc::new(stream::StreamSessions::new()),
+            shell_sessions: Arc::new(Mutex::new(HashMap::new())),
             transfers: Arc::new(iroh_node::TransferTable::new()),
             rp_id: cfg.webauthn_rp_id.clone(),
             expected_origin,
@@ -254,6 +257,7 @@ impl Ctx {
             worker: base.worker.clone(),
             screens: base.screens.clone(),
             stream: base.stream.clone(),
+            shell_sessions: base.shell_sessions.clone(),
             transfers: base.transfers.clone(),
             rp_id: base.rp_id.clone(),
             expected_origin: base.expected_origin.clone(),

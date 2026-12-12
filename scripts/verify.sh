@@ -22,14 +22,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> 4/7 Rune + iroh WASM PWA build"
 ./scripts/build-web.sh
-for f in app.js app_bg.wasm bridge.js index.html manifest.webmanifest sw.js icon.svg; do
+for f in app.js app_bg.wasm bridge.js index.html manifest.webmanifest sw.js favicon.ico icon-192x192.png icon-512x512.png icon-512x512-maskable.png apple-touch-icon.png; do
     test -f "dist/web/$f" || { echo "missing dist/web/$f" >&2; exit 1; }
 done
 test -d "dist/web/snippets" || { echo "missing dist/web/snippets" >&2; exit 1; }
 
 echo "==> 5/7 Headless Rune preview renders"
 cargo run -p sudo-touch-app --bin headless_preview
-for img in feed.png audit.png deadbolt.png settings.png live_peek.png; do
+for img in feed.png audit.png deadbolt.png settings.png live_peek.png shell.png setup.png; do
     test -s "target/preview/$img" || { echo "missing target/preview/$img" >&2; exit 1; }
 done
 
@@ -41,7 +41,8 @@ echo "==> 6/7 Cloudflare Worker typecheck, tests & cf build"
     npx cf build
 )
 
-echo "==> 7/7 Installer / uninstaller dry-run checks"
+echo "==> 7/7 Installer / setup / uninstaller dry-run checks"
+./scripts/setup.sh --dry-run >/dev/null
 ./scripts/install.sh --dry-run >/dev/null
 ./scripts/uninstall.sh --dry-run >/dev/null
 

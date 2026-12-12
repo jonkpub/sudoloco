@@ -34,6 +34,8 @@ pub struct PeerCapabilities {
     #[serde(default = "default_true")]
     pub can_stream: bool,
     #[serde(default = "default_true")]
+    pub can_terminal: bool,
+    #[serde(default = "default_true")]
     pub can_vault: bool,
 }
 
@@ -42,6 +44,7 @@ impl Default for PeerCapabilities {
         Self {
             can_sudo: true,
             can_stream: true,
+            can_terminal: true,
             can_vault: true,
         }
     }
@@ -391,6 +394,32 @@ pub enum IrohMessage {
     StreamInput {
         event: InputEvent,
     },
+    // Ghostty-style Quick Shell / PTY relay (Stream lane only + can_terminal)
+    ShellOpen {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    ShellInput {
+        session_id: String,
+        data_b64: String,
+    },
+    ShellResize {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    ShellClose {
+        session_id: String,
+    },
+    ShellOutput {
+        session_id: String,
+        data_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exited: Option<i32>,
+    },
     // Phase 4: psychoscript suspend/resume VM teleport
     VmTeleport {
         vm_id: String,
@@ -509,6 +538,31 @@ pub enum AgentIpcMessage {
     },
     StreamInput {
         event: InputEvent,
+    },
+    ShellOpen {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    ShellInput {
+        session_id: String,
+        data_b64: String,
+    },
+    ShellResize {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    ShellClose {
+        session_id: String,
+    },
+    ShellOutput {
+        session_id: String,
+        data_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exited: Option<i32>,
     },
     VaultBridgeRequest {
         call_id: String,
@@ -843,7 +897,7 @@ mod tests {
     fn peer_capabilities_defaults_to_all_enabled_on_legacy_json() {
         let legacy: PeerCapabilities = serde_json::from_str("{}").unwrap();
         assert_eq!(legacy, PeerCapabilities::default());
-        assert!(legacy.can_sudo && legacy.can_stream && legacy.can_vault);
+        assert!(legacy.can_sudo && legacy.can_stream && legacy.can_terminal && legacy.can_vault);
     }
 
     #[test]
@@ -873,5 +927,25 @@ mod tests {
         };
         let vault_json = serde_json::to_string(&vault).unwrap();
         assert_eq!(serde_json::from_str::<IrohMessage>(&vault_json).unwrap(), vault);
+
+        let shell_open = IrohMessage::ShellOpen {
+            session_id: "sh-1".into(),
+            cols: 80,
+            rows: 24,
+            command: Some("git status -sb".into()),
+        };
+        let sh_json = serde_json::to_string(&shell_open).unwrap();
+        assert_eq!(serde_json::from_str::<IrohMessage>(&sh_json).unwrap(), shell_open);
+
+        let shell_out = AgentIpcMessage::ShellOutput {
+            session_id: "sh-1".into(),
+            data_b64: B64.encode(b"## master\n"),
+            exited: Some(0),
+        };
+        let ipc_json = serde_json::to_string(&shell_out).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AgentIpcMessage>(&ipc_json).unwrap(),
+            shell_out
+        );
     }
 }

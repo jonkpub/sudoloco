@@ -1218,6 +1218,7 @@ mod tests {
             capabilities: sudo_touch_protocol::PeerCapabilities {
                 can_sudo: false,
                 can_stream: true,
+                can_terminal: false,
                 can_vault: false,
             },
         });

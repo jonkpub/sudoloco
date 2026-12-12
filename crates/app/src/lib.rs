@@ -35,7 +35,7 @@ fn spec() -> rune::AppSpec<App> {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(state::App::poll),
-        ..rune::AppSpec::new("sudo-touch", (390.0, 844.0), App::default, ui::view)
+        ..rune::AppSpec::new("sudoloco", (390.0, 844.0), App::default, ui::view)
     }
 }
 

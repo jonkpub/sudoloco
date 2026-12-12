@@ -13,8 +13,42 @@ use rune_kit::{
 use rune_theme_opencode::icons as ic;
 use sudo_touch_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
 
-use crate::state::{self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, Tab, VmGate};
+use crate::state::{
+    self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, ShellLineKind, ShellTarget, Tab,
+    VmGate,
+};
 use crate::theme;
+
+/// Minimal terminal prompt mark (`>_`) for the Ghostty-style Quick Shell button.
+static TERMINAL_ICON: Icon = Icon {
+    name: "terminal",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2.2" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4.5 6.2L7 8.5L4.5 10.8M8.2 10.8H11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// Minimal QR corner mark for the Pairing CTA.
+static QR_ICON: Icon = Icon {
+    name: "qr-code",
+    view: 16.0,
+    body: r#"<path d="M2.5 2.5H6.5V6.5H2.5ZM9.5 2.5H13.5V6.5H9.5ZM2.5 9.5H6.5V13.5H2.5ZM9.5 9.5H11.5V11.5H9.5ZM11.5 11.5H13.5V13.5H11.5ZM9.5 13.5H10.5M13.5 9.5H12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+static BRAND_ICON_PNG: &[u8] = include_bytes!("../web/icon-192x192.png");
+
+/// Lazily decoded `sudoloco` brand mark (`icon-192x192.png`).
+fn brand_icon() -> &'static rune::Image {
+    static ICON: std::sync::OnceLock<(rune::ImageCache, rune::Image)> = std::sync::OnceLock::new();
+    let (_, img) = ICON.get_or_init(|| {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let img = cache.load(BRAND_ICON_PNG);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = img.wait();
+        }
+        (cache, img)
+    });
+    img
+}
 
 /// A minimal Face ID mark (scan brackets, eyes, smile) for the approve button.
 static FACE_ID: Icon = Icon {
@@ -87,28 +121,67 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .bind(|s: &mut App| &mut s.host_switcher_sheet)
         .build(k, cx, &mut overlays);
 
+    // Ghostty-style Quick Shell / Command Runner sheet (Host PTY or Edge Sandbox).
+    Sheet::new("quick-shell", &s.shell_sheet)
+        .title("Quick Shell")
+        .description("Ghostty-style runner · host PTY (/stream/1) or unkernel edge")
+        .grabber(true)
+        .child(quick_shell_body(s, k))
+        .footer(quick_shell_footer(s, k))
+        .bind(|s: &mut App| &mut s.shell_sheet)
+        .on_close_tx(|s: &mut App, tx: &mut Tx| {
+            s.close_quick_shell();
+            tx.instant();
+        })
+        .build(k, cx, &mut overlays);
+
+    // Guided 3-step QR Pairing, Passkey & Push Badges sheet.
+    Sheet::new("pair-sheet", &s.pair_sheet)
+        .title("Pair Host & Setup")
+        .description("Link host via QR, enroll Face ID, and enable push icon badges")
+        .grabber(true)
+        .child(pair_sheet_body(s, k))
+        .bind(|s: &mut App| &mut s.pair_sheet)
+        .build(k, cx, &mut overlays);
+
     rune_kit::root(frame, overlays)
 }
 
 /// The status header: wordmark, link pill, vault state.
 fn header(s: &App, k: &rune_kit::Kit) -> El {
     let mark = el()
-        .size(30.0, 30.0)
-        .radius(9.0)
-        .fill(k.c.bg_accent)
-        .center()
-        .child(icon(&ic::SHIELD, 15.0).color(k.c.icon_accent));
+        .key("brand-icon")
+        .size(28.0, 28.0)
+        .radius(7.0)
+        .clip_rounded(7.0)
+        .border(1.0, theme::c(theme::HAIRLINE))
+        .pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill);
     let wordmark = col().gap(1.0).child(
-        text("sudo touch")
+        text("sudoloco")
             .font(k.ty.ui_medium)
             .color(k.c.text_base),
     ).child(
-        text("zero-trust approvals")
+        text("zero-trust")
             .font(k.ty.small)
             .color(k.c.text_faint),
     );
 
     let link = host_switcher_pill(s, k);
+
+    let shell_btn = rune_kit::IconButton::new(&TERMINAL_ICON)
+        .label("Quick Shell")
+        .variant(rune_kit::IconButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let target = match s.hosts.get(s.active_host_idx).map(|h| h.kind) {
+                Some(HostKind::Sandbox) => ShellTarget::EdgeSandbox,
+                _ => ShellTarget::HostIroh,
+            };
+            s.open_quick_shell(target);
+            tx.instant();
+        })
+        .build(k)
+        .key("shell-header");
 
     // Phase 3: peek at the host's screen from anywhere — the stream rides the
     // same direct iroh connection as approvals.
@@ -127,12 +200,12 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
         .key("vault-state")
         .role("button")
         .label("Vault state")
-        .size(30.0, 30.0)
-        .radius(9.0)
+        .size(28.0, 28.0)
+        .radius(8.0)
         .fill(if s.vault_unlocked { k.c.success.bg } else { k.c.layer_02 })
         .center()
         .child(
-            icon(&ic::LOCK, 14.0)
+            icon(&ic::LOCK, 13.0)
                 .color(if s.vault_unlocked { k.c.success.fg } else { k.c.icon_muted }),
         )
         .on_press(|s: &mut App, tx: &mut Tx| {
@@ -144,12 +217,13 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
         .key("header")
         .role("banner")
         .w_full()
-        .gap(10.0)
+        .gap(6.0)
         .center_y()
         .child(mark)
         .child(wordmark)
         .child(el().grow(1.0))
         .child(link)
+        .child(shell_btn)
         .child(live_peek)
         .child(vault)
 }
@@ -170,19 +244,19 @@ fn host_switcher_pill(s: &App, k: &rune_kit::Kit) -> El {
         .key("link-pill")
         .role("button")
         .label(format!("Switch host ({rtt})"))
-        .h(30.0)
-        .px(10.0)
-        .radius(15.0)
+        .h(28.0)
+        .px(8.0)
+        .radius(14.0)
         .fill(k.c.layer_01)
         .border(1.0, theme::c(theme::HAIRLINE))
         .center()
-        .gap(6.0)
+        .gap(5.0)
         .on_press(|s: &mut App, tx: &mut Tx| {
             drop(s.host_switcher_sheet.open_at(rune_kit::SheetDetent::Medium));
             tx.instant();
         })
         .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-        .child(text(rtt).font(k.ty.small).color(k.c.text_muted))
+        .child(text(rtt).font(k.ty.small).color(k.c.text_muted).truncate_middle())
 }
 
 fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
@@ -240,12 +314,425 @@ fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
             );
         body = body.child(entry);
     }
+    body = body.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(
+                Button::new("Pair via QR Code")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Regular)
+                    .icon(&QR_ICON)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        drop(s.host_switcher_sheet.close());
+                        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+                        tx.instant();
+                    })
+                    .build(k)
+                    .grow(1.0)
+                    .key("pair-qr-cta"),
+            )
+            .child(
+                Button::new("Quick Shell")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .icon(&TERMINAL_ICON)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        let target = match s.hosts.get(s.active_host_idx).map(|h| h.kind) {
+                            Some(HostKind::Sandbox) => ShellTarget::EdgeSandbox,
+                            _ => ShellTarget::HostIroh,
+                        };
+                        s.open_quick_shell(target);
+                        tx.instant();
+                    })
+                    .build(k)
+                    .key("switcher-shell-cta"),
+            ),
+    );
+
     body.child(
         Callout::info()
             .title("Zero cross-lane leakage")
-            .description("Auth, Live Peek streaming, and Deadbolt Vault each run on isolated iroh ALPNs.")
+            .description("Auth, Live Peek/Shell streaming, and Deadbolt Vault run on isolated iroh ALPNs.")
             .build(k),
     )
+}
+
+/// Ghostty-style Quick Shell viewport (`#050608` surface, semantic diff & prompt ink).
+fn quick_shell_body(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(10.0);
+
+    let target_switch = row()
+        .w_full()
+        .gap(8.0)
+        .child(
+            el()
+                .key("shell-target-host")
+                .role("radio")
+                .label("Workstation PTY")
+                .checked(s.shell.target == ShellTarget::HostIroh)
+                .px(10.0)
+                .py(6.0)
+                .radius(8.0)
+                .fill(if s.shell.target == ShellTarget::HostIroh {
+                    k.c.layer_03
+                } else {
+                    k.c.layer_01
+                })
+                .border(
+                    1.0,
+                    if s.shell.target == ShellTarget::HostIroh {
+                        k.c.border_active
+                    } else {
+                        theme::c(theme::HAIRLINE)
+                    },
+                )
+                .grow(1.0)
+                .center()
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.set_shell_target(ShellTarget::HostIroh);
+                    tx.instant();
+                })
+                .child(
+                    text(format!("{} · /stream/1", s.host.hostname))
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base)
+                        .truncate_middle(),
+                ),
+        )
+        .child(
+            el()
+                .key("shell-target-sandbox")
+                .role("radio")
+                .label("Unkernel Edge Check")
+                .checked(s.shell.target == ShellTarget::EdgeSandbox)
+                .px(10.0)
+                .py(6.0)
+                .radius(8.0)
+                .fill(if s.shell.target == ShellTarget::EdgeSandbox {
+                    k.c.layer_03
+                } else {
+                    k.c.layer_01
+                })
+                .border(
+                    1.0,
+                    if s.shell.target == ShellTarget::EdgeSandbox {
+                        k.c.border_active
+                    } else {
+                        theme::c(theme::HAIRLINE)
+                    },
+                )
+                .grow(1.0)
+                .center()
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.set_shell_target(ShellTarget::EdgeSandbox);
+                    tx.instant();
+                })
+                .child(
+                    text("edge-check · unkernel")
+                        .font(k.ty.small_medium)
+                        .color(k.c.warning.fg)
+                        .truncate_middle(),
+                ),
+        );
+    body = body.child(target_switch);
+
+    let mut term_lines = col()
+        .key("shell-terminal")
+        .w_full()
+        .gap(5.0)
+        .px(12.0)
+        .py(12.0)
+        .radius(k.radius.lg)
+        .fill(theme::c("#050608"))
+        .border(1.0, theme::c(theme::HAIRLINE));
+
+    let status_chip = if s.shell.running {
+        Badge::new("RUNNING").variant(BadgeVariant::Warning).build(k)
+    } else if let Some(code) = s.shell.last_exit {
+        Badge::new(format!("EXIT {code}"))
+            .variant(if code == 0 { BadgeVariant::Success } else { BadgeVariant::Warning })
+            .build(k)
+    } else {
+        Badge::new("IDLE").variant(BadgeVariant::Neutral).build(k)
+    };
+    term_lines = term_lines.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .pb(4.0)
+            .child(el().size(7.0, 7.0).radius(4.0).fill(k.c.success.fg))
+            .child(
+                text(format!("ghostty · {}", s.host.hostname))
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted),
+            )
+            .child(el().grow(1.0))
+            .child(status_chip),
+    );
+
+    for line in &s.shell.lines {
+        let color = match line.kind {
+            ShellLineKind::Prompt => theme::c("#93c5fd"),
+            ShellLineKind::DiffAdd => k.c.success.fg,
+            ShellLineKind::DiffDel => k.c.danger.fg,
+            ShellLineKind::Stderr => k.c.warning.fg,
+            ShellLineKind::Meta => k.c.text_faint,
+            ShellLineKind::Stdout => k.c.text_base,
+        };
+        term_lines = term_lines.child(text(line.text.clone()).font(k.ty.mono).color(color).wrap());
+    }
+    body = body.child(term_lines);
+
+    let mut chips = row().w_full().gap(6.0).wrap();
+    for preset in ["git status -sb", "df -h", "uptime"] {
+        let cmd = preset.to_string();
+        chips = chips.child(
+            el()
+                .key(format!("shell-chip-{}", app_name_key(preset)))
+                .role("button")
+                .label(cmd.clone())
+                .px(8.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(k.c.layer_01)
+                .border(1.0, theme::c(theme::HAIRLINE))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.shell.input.text = cmd.clone();
+                    tx.instant();
+                })
+                .child(text(preset).font(k.ty.mono).color(k.c.text_muted)),
+        );
+    }
+    chips = chips.child(
+        el()
+            .key("shell-chip-clear")
+            .role("button")
+            .label("Clear terminal")
+            .px(8.0)
+            .py(5.0)
+            .radius(6.0)
+            .fill(k.c.layer_01)
+            .border(1.0, theme::c(theme::HAIRLINE))
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.shell.lines.clear();
+                tx.instant();
+            })
+            .child(text("Clear").font(k.ty.small).color(k.c.text_faint)),
+    );
+    body.child(chips)
+}
+
+fn quick_shell_footer(s: &App, k: &rune_kit::Kit) -> El {
+    let input = TextInput::new(&s.shell.input)
+        .placeholder("$ command (runs in user session or unkernel)…")
+        .on_edit(|s: &mut App| &mut s.shell.input)
+        .width(None)
+        .build(k)
+        .key("shell-cmd-input")
+        .grow(1.0);
+
+    let run_btn = Button::new("Run")
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.run_shell_command();
+            tx.instant();
+        })
+        .build(k)
+        .key("shell-run-btn");
+
+    row().w_full().gap(8.0).center_y().child(input).child(run_btn)
+}
+
+/// Guided 3-step setup sheet: 1. QR Link Host, 2. Face ID Passkey, 3. Push & App Badges.
+fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().key("pair-sheet-body").w_full().gap(12.0);
+
+    body = body.child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .px(10.0)
+            .py(8.0)
+            .radius(k.radius.md)
+            .fill(k.c.layer_01)
+            .border(1.0, theme::c(theme::HAIRLINE))
+            .child(
+                el()
+                    .size(40.0, 40.0)
+                    .radius(9.0)
+                    .clip_rounded(9.0)
+                    .border(1.0, theme::c(theme::HAIRLINE))
+                    .pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill),
+            )
+            .child(
+                col()
+                    .gap(2.0)
+                    .grow(1.0)
+                    .child(
+                        text("sudoloco · zero-trust host link")
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text("Pair direct iroh P2P hosts, Face ID passkeys, and home-screen badges.")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .wrap(),
+                    ),
+            ),
+    );
+
+    // Step 1: QR Pairing
+    let s1_badge = Badge::new(format!("{} HOST(S)", s.hosts.len()))
+        .variant(BadgeVariant::Success)
+        .build(k);
+    let paste = TextInput::new(&s.pair_input)
+        .placeholder("Paste #/pair?node=… URL or JSON from terminal…")
+        .on_edit(|s: &mut App| &mut s.pair_input)
+        .width(None)
+        .build(k)
+        .key("pair-url-input")
+        .w_full();
+    let step1 = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text("1 · Link Host via QR").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(el().grow(1.0))
+                .child(s1_badge),
+        )
+        .child(
+            text("Run `sudo sudo-touchd pair` on your machine, then scan with iPhone Camera or tap Scan QR below.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(paste)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    Button::new("Scan QR Code")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .icon(&QR_ICON)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.scan_qr();
+                            tx.instant();
+                        })
+                        .build(k)
+                        .grow(1.0)
+                        .key("pair-scan-btn"),
+                )
+                .child(
+                    Button::new("Link Host")
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.pair_from_input();
+                            tx.instant();
+                        })
+                        .build(k)
+                        .key("pair-submit-btn"),
+                ),
+        );
+    body = body.child(card(step1, k));
+
+    // Step 2: Face ID Passkey
+    let step2 = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text("2 · Face ID Passkey").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(el().grow(1.0))
+                .child(
+                    Badge::new(if s.passkey_enrolled { "ENROLLED" } else { "NEEDED" })
+                        .variant(if s.passkey_enrolled {
+                            BadgeVariant::Success
+                        } else {
+                            BadgeVariant::Warning
+                        })
+                        .build(k),
+                ),
+        )
+        .child(
+            text("Approvals & Deadbolt Vault unlock use WebAuthn ES256 keys locked in your phone's Secure Enclave.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(
+            Button::new(if s.passkey_enrolled { "Re-enroll Face ID Passkey" } else { "Enroll Face ID Passkey" })
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .icon(&FACE_ID)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.enroll_passkey();
+                    tx.instant();
+                })
+                .build(k)
+                .key("enroll-passkey-btn"),
+        );
+    body = body.child(card(step2, k));
+
+    // Step 3: Push & App Icon Badges
+    let step3 = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text("3 · Push & App Icon Badges").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(el().grow(1.0))
+                .child(
+                    Badge::new(if s.push_subscribed {
+                        format!("ON · BADGE {}", s.badge_count())
+                    } else {
+                        "OFF".into()
+                    })
+                    .variant(if s.push_subscribed {
+                        BadgeVariant::Success
+                    } else {
+                        BadgeVariant::Warning
+                    })
+                    .build(k),
+                ),
+        )
+        .child(
+            text("iPhone: Safari Share → Add to Home Screen first, then open the installed icon and tap Enable.")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(
+            Button::new(if s.push_subscribed { "Refresh Push & Badge Sync" } else { "Enable Push & Badges" })
+                .variant(ButtonVariant::Submit)
+                .control_size(ControlSize::Regular)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.enable_push_notifications();
+                    tx.instant();
+                })
+                .build(k)
+                .key("enable-push-btn"),
+        );
+    body.child(card(step3, k))
 }
 
 fn toast_row(message: String, k: &rune_kit::Kit) -> El {
@@ -1003,9 +1490,15 @@ fn stream_mode_label(mode: StreamMode) -> &'static str {
     }
 }
 
-/// All / Priority / Approvals pills.
+/// All / Priority / Approvals pills + numeric app-badge & Mark Read button.
 fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
-    let mut bar = row().key("filter-bar").role("group").label("Feed filters").w_full().gap(8.0);
+    let mut bar = row()
+        .key("filter-bar")
+        .role("group")
+        .label("Feed filters")
+        .w_full()
+        .gap(6.0)
+        .center_y();
     for (filter, key, label) in [
         (FeedFilter::All, "filter-all", "All"),
         (FeedFilter::Priority, "filter-priority", "Priority"),
@@ -1018,7 +1511,7 @@ fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
                 .role("radio")
                 .label(label)
                 .checked(selected)
-                .px(14.0)
+                .px(12.0)
                 .py(6.0)
                 .radius(14.0)
                 .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
@@ -1033,6 +1526,30 @@ fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
                     s.feed_filter = filter;
                     tx.instant();
                 }),
+        );
+    }
+    let badge = s.badge_count();
+    bar = bar.child(el().grow(1.0));
+    if badge > 0 {
+        bar = bar.child(
+            el()
+                .key("feed-badge-clear")
+                .role("button")
+                .label(format!("Mark read ({badge})"))
+                .px(10.0)
+                .py(5.0)
+                .radius(12.0)
+                .fill(k.c.danger.bg)
+                .center()
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.mark_all_read();
+                    tx.instant();
+                })
+                .child(
+                    text(format!("{badge} · Clear"))
+                        .font(k.ty.small_medium)
+                        .color(k.c.danger.fg),
+                ),
         );
     }
     bar
@@ -1551,6 +2068,75 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
 fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().w_full().gap(14.0).py(14.0);
 
+    // Quick Setup & Pairing card (QR hosts, Face ID Passkey, Push Badges)
+    let setup = col()
+        .key("setup-card")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text("Setup & Pairing").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(el().grow(1.0))
+                .child(
+                    Badge::new(if s.passkey_enrolled && s.push_subscribed {
+                        "READY"
+                    } else {
+                        "INCOMPLETE"
+                    })
+                    .variant(if s.passkey_enrolled && s.push_subscribed {
+                        BadgeVariant::Success
+                    } else {
+                        BadgeVariant::Warning
+                    })
+                    .build(k),
+                ),
+        )
+        .child(
+            text(format!(
+                "{} paired host(s) · Passkey {} · Push Badges {} ({})",
+                s.hosts.len(),
+                if s.passkey_enrolled { "on" } else { "off" },
+                if s.push_subscribed { "on" } else { "off" },
+                s.badge_count()
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    Button::new("Pair / Setup (QR)")
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .icon(&QR_ICON)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+                            tx.instant();
+                        })
+                        .build(k)
+                        .grow(1.0)
+                        .key("settings-pair-btn"),
+                )
+                .child(
+                    Button::new("Clear Badges")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.mark_all_read();
+                            tx.instant();
+                        })
+                        .build(k)
+                        .key("settings-clear-badges"),
+                ),
+        );
+    body = body.child(card(setup, k));
+
     // Master switches
     let mut master = col().w_full().gap(12.0);
     master = master.child(switch_row(
@@ -1808,7 +2394,7 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
             .py(10.0)
             .center()
             .child(
-                text("sudo-touch v0.2 · two-plane zero-trust · iroh + Cloudflare DO")
+                text("sudoloco · sudo-touch v0.2 · iroh + Cloudflare DO")
                     .font(k.ty.small)
                     .color(k.c.text_faint),
             ),
@@ -2076,6 +2662,8 @@ mod tests {
                 "deadbolt" => "vault-list",
                 "settings" => "host-card",
                 "live_peek" => "voxl-frame",
+                "shell" => "shell-terminal",
+                "setup" => "pair-sheet-body",
                 other => panic!("unknown scene {other}"),
             };
             assert!(
@@ -2357,6 +2945,19 @@ mod tests {
     fn archive_switch_flips_the_rules_blob() {
         let mut rt = settled(Some("settings"));
         assert!(!rt.state.rules.archive_screenshots_offline);
+        let ([_, py, _, ph], _) = rt.presented("tabpanel").unwrap();
+        for _ in 0..10 {
+            if let Some(([_, sy, _, sh], _)) = rt.presented("switch-archive-screenshots")
+                && sy >= py + 8.0
+                && sy + sh <= py + ph - 8.0
+            {
+                break;
+            }
+            rt.wheel(195.0, py + 300.0, -140.0);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
         let (x, y) = rt.find("switch-archive-screenshots").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

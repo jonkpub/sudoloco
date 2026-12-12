@@ -1,5 +1,6 @@
 import type { Env } from "./env.ts";
 import { UserHubDO } from "./hub_do.ts";
+import { handleSandboxCheck } from "./sandbox.ts";
 import type { PushSubscriptionInput } from "./wire.ts";
 import {
   isDecisionLabel,
@@ -345,6 +346,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (pathname === "/api/push/vapid" && method === "GET") {
     // The public key the PWA feeds to PushManager.subscribe({ applicationServerKey }).
     return json({ public_key: env.VAPID_PUBLIC_KEY ?? null });
+  }
+
+  // -- Isolated Spore / unkernel edge check (no UserHubDO access) -----------
+  if (pathname === "/api/sandbox/check" && method === "POST") {
+    return handleSandboxCheck(request, env);
   }
 
   // Unknown /api/* — includes, permanently, /api/approve, /api/deny,

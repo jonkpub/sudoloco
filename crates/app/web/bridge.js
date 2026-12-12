@@ -257,10 +257,136 @@
     }
   }
 
+  async function sandboxCheck(command, boxId) {
+    const res = await fetch('/api/sandbox/check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command, box_id: boxId || 'edge-check' }),
+    });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`sandbox(${res.status}): ${text}`);
+    return text;
+  }
+
+  async function setAppBadge(count) {
+    const n = Math.max(0, Number(count) || 0);
+    try {
+      if (n > 0 && typeof navigator.setAppBadge === 'function') {
+        await navigator.setAppBadge(n);
+      } else if (n === 0 && typeof navigator.clearAppBadge === 'function') {
+        await navigator.clearAppBadge();
+      }
+    } catch { /* ignore unsupported browsers */ }
+    try {
+      navigator.serviceWorker?.controller?.postMessage({ type: 'badge', count: n });
+    } catch { /* ignore */ }
+  }
+
+  async function enrollPasskey(rpId) {
+    const host = rpId && rpId !== 'localhost' ? rpId : location.hostname;
+    const credential = await navigator.credentials.create({
+      publicKey: {
+        challenge: crypto.getRandomValues(new Uint8Array(32)),
+        rp: { name: 'sudo-touch', id: host },
+        user: {
+          id: crypto.getRandomValues(new Uint8Array(16)),
+          name: 'sudo-touch device',
+          displayName: 'sudo-touch Face ID',
+        },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'required',
+        },
+        timeout: 60_000,
+        attestation: 'none',
+      },
+    });
+    localStorage.setItem(CRED_KEY, b64.enc(credential.rawId));
+    const spki = credential.response?.getPublicKey?.();
+    return JSON.stringify({
+      credentialId: b64.raw(credential.rawId),
+      publicKeyB64: spki ? b64.raw(new Uint8Array(spki)) : '',
+    });
+  }
+
+  function notificationStatus() {
+    const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    if (isIos && navigator.standalone === false) return 'needs-homescreen';
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) return 'unsupported';
+    return Notification.permission;
+  }
+
+  function readPairingHash() {
+    const h = window.location.hash || '';
+    if (!h.startsWith('#/pair?')) return '';
+    try {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch { /* ignore */ }
+    return h;
+  }
+
+  async function scanQrCode() {
+    if (typeof BarcodeDetector === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Use your iPhone Camera app on the terminal QR, or paste the pairing URL.');
+    }
+    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const overlay = document.createElement('div');
+    Object.assign(overlay.style, {
+      position: 'fixed', inset: '0', background: 'rgba(5,6,8,0.92)', zIndex: '90',
+      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px',
+      fontFamily: 'system-ui, sans-serif', color: '#e8e8e8',
+    });
+    const video = document.createElement('video');
+    video.playsInline = true;
+    video.muted = true;
+    video.srcObject = stream;
+    Object.assign(video.style, { width: 'min(82vw, 320px)', borderRadius: '16px', border: '1px solid #3f3f46' });
+    const cancel = document.createElement('button');
+    cancel.textContent = 'Cancel Scan';
+    Object.assign(cancel.style, {
+      padding: '10px 18px', borderRadius: '10px', border: '1px solid #3f3f46',
+      background: '#161616', color: '#e8e8e8', fontSize: '14px',
+    });
+    overlay.append(video, cancel);
+    document.body.appendChild(overlay);
+    await video.play();
+    return await new Promise((resolve, reject) => {
+      let done = false;
+      const cleanup = () => {
+        done = true;
+        stream.getTracks().forEach((t) => t.stop());
+        overlay.remove();
+      };
+      cancel.onclick = () => { cleanup(); reject(new Error('Scan cancelled')); };
+      const tick = async () => {
+        if (done) return;
+        try {
+          const hits = await detector.detect(video);
+          if (hits.length > 0 && hits[0].rawValue) {
+            cleanup();
+            resolve(hits[0].rawValue);
+            return;
+          }
+        } catch { /* ignore frame error */ }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
   globalThis.stBridge = {
     webauthnAssert,
+    enrollPasskey,
     pushSubscribe,
     pushWake,
+    notificationStatus,
+    setAppBadge,
+    readPairingHash,
+    scanQrCode,
+    sandboxCheck,
     decryptEnvelope,
     // voxl Live Peek: Rust drives the overlay canvas through these.
     streamLayout: (x, y, w, h) => voxlRectCss(x, y, w, h),

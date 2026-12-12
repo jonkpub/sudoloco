@@ -103,7 +103,18 @@ fi
 cp "$root/crates/app/web/index.html" \
    "$root/crates/app/web/manifest.webmanifest" \
    "$root/crates/app/web/sw.js" \
-   "$root/crates/app/web/icon.svg" \
+   "$root/crates/app/web/favicon.ico" \
+   "$root/crates/app/web/favicon-16x16.png" \
+   "$root/crates/app/web/favicon-32x32.png" \
+   "$root/crates/app/web/favicon-48x48.png" \
+   "$root/crates/app/web/icon-192x192.png" \
+   "$root/crates/app/web/icon-512x512.png" \
+   "$root/crates/app/web/icon-512x512-maskable.png" \
+   "$root/crates/app/web/apple-touch-icon.png" \
+   "$root/crates/app/web/apple-touch-icon-120x120.png" \
+   "$root/crates/app/web/apple-touch-icon-152x152.png" \
+   "$root/crates/app/web/apple-touch-icon-167x167.png" \
+   "$root/crates/app/web/apple-touch-icon-180x180.png" \
    "$root/crates/app/web/bridge.js" \
    "$next/"
 

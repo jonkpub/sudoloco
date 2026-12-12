@@ -26,6 +26,7 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::screenshot::{self, CaptureDecision};
+use crate::shell::ShellManager;
 use crate::stream::{self, StreamManager};
 use crate::{deadbolt, hyprland, log_info, log_warn, AgentState};
 
@@ -147,6 +148,7 @@ async fn run_session(
     // the daemon hangs up is stopped at session end, so nothing keeps
     // capturing (or burning CPU) against a dead connection.
     let mut stream_manager = StreamManager::new();
+    let mut shell_manager = ShellManager::new();
     let (stop_tx, mut stop_rx) = mpsc::channel::<()>(1);
 
     // Single writer task: every producer funnels through the channel, so the
@@ -169,15 +171,22 @@ async fn run_session(
         out_rx
     });
 
-    let session_result = read_loop(reader, state, out_tx, &mut stream_manager).await;
+    let session_result = read_loop(
+        reader,
+        state,
+        out_tx,
+        &mut stream_manager,
+        &mut shell_manager,
+    )
+    .await;
     match &session_result {
         Ok(()) => log_warn("agent.sock closed by peer"),
         Err(err) => log_warn(&format!("agent.sock read failed: {err}")),
     }
 
-    // Stop any live stream BEFORE tearing down the writer, so the pump's
-    // final messages (e.g. StreamBlocked) still flush out.
+    // Stop any live stream and child shells BEFORE tearing down the writer.
     stream_manager.shutdown().await;
+    shell_manager.shutdown().await;
 
     let _ = stop_tx.send(()).await;
     writer_task.await.unwrap_or_else(|join_err| {
@@ -191,10 +200,11 @@ async fn read_loop(
     state: &Arc<AgentState>,
     out_tx: &mpsc::Sender<AgentIpcMessage>,
     stream_manager: &mut StreamManager,
+    shell_manager: &mut ShellManager,
 ) -> anyhow::Result<()> {
     loop {
         let msg = read_frame(&mut reader).await?;
-        dispatch(state, out_tx, stream_manager, msg).await?;
+        dispatch(state, out_tx, stream_manager, shell_manager, msg).await?;
     }
 }
 
@@ -203,6 +213,7 @@ async fn dispatch(
     state: &Arc<AgentState>,
     out_tx: &mpsc::Sender<AgentIpcMessage>,
     stream_manager: &mut StreamManager,
+    shell_manager: &mut ShellManager,
     msg: AgentIpcMessage,
 ) -> anyhow::Result<()> {
     match msg {
@@ -276,10 +287,23 @@ async fn dispatch(
                 stream::handle_stream_input(state, event).await;
             });
         }
+        AgentIpcMessage::ShellOpen { session_id, cols, rows, command } => {
+            shell_manager.open(session_id, cols, rows, command, out_tx.clone());
+        }
+        AgentIpcMessage::ShellInput { session_id, data_b64 } => {
+            shell_manager.send_input(&session_id, &data_b64).await;
+        }
+        AgentIpcMessage::ShellResize { .. } => {
+            // Best-effort pipe mode does not hold a kernel TIOCSWINSZ ioctl.
+        }
+        AgentIpcMessage::ShellClose { session_id } => {
+            shell_manager.close(&session_id);
+        }
         AgentIpcMessage::NotificationEvent(_)
         | AgentIpcMessage::ContextResponse { .. }
         | AgentIpcMessage::StreamFrame { .. }
         | AgentIpcMessage::StreamBlocked { .. }
+        | AgentIpcMessage::ShellOutput { .. }
         | AgentIpcMessage::VaultBridgeResponse { .. } => {
             log_warn("unexpected message from sudo-touchd (the agent sends these, never receives them)");
         }

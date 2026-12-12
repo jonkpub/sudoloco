@@ -985,3 +985,48 @@ describe("web push", () => {
     expect(empty.body.skipped).toBe("no_subscriptions");
   });
 });
+
+describe("ephemeral unkernel edge check (/api/sandbox/check)", () => {
+  it("rejects empty, oversized, invalid box_id, and unexpected fields", async () => {
+    const empty = await api("/api/sandbox/check", {
+      method: "POST",
+      body: JSON.stringify({ command: "   " }),
+    });
+    expect(empty.status).toBe(400);
+    expect(empty.body.error).toBe("invalid_command");
+
+    const huge = await api("/api/sandbox/check", {
+      method: "POST",
+      body: JSON.stringify({ command: "x".repeat(600) }),
+    });
+    expect(huge.status).toBe(400);
+    expect(huge.body.error).toBe("invalid_command");
+
+    const badBox = await api("/api/sandbox/check", {
+      method: "POST",
+      body: JSON.stringify({ command: "uname -a", box_id: "../etc" }),
+    });
+    expect(badBox.status).toBe(400);
+    expect(badBox.body.error).toBe("invalid_box_id");
+
+    const extra = await api("/api/sandbox/check", {
+      method: "POST",
+      body: JSON.stringify({ command: "uname -a", token: "evil" }),
+    });
+    expect(extra.status).toBe(400);
+    expect(extra.body.error).toBe("unexpected_field");
+  });
+
+  it("returns an isolated dry-check response when UNKERNEL_SANDBOX_URL is unset", async () => {
+    const res = await api("/api/sandbox/check", {
+      method: "POST",
+      body: JSON.stringify({ command: "uname -a", box_id: "edge-check" }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.engine).toBe("edge-stub");
+    expect(res.body.box_id).toBe("edge-check");
+    expect(res.body.exit_code).toBe(0);
+    expect(String(res.body.stdout)).toContain("uname -a");
+  });
+});

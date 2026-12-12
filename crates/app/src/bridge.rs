@@ -17,17 +17,29 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "webauthnAssert")]
     fn webauthn_assert_js(challenge_b64: &str, rp_id: &str) -> js_sys::Promise;
 
-    /// `stBridge.pushSubscribe() -> Promise<summary>`: fetches the VAPID key from
-    /// `/api/push/vapid`, subscribes via the PushManager, and POSTs the
-    /// subscription to `/api/push/subscribe`.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "enrollPasskey")]
+    fn enroll_passkey_js(rp_id: &str) -> js_sys::Promise;
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = "pushSubscribe")]
     fn push_subscribe_js() -> js_sys::Promise;
 
-    /// `stBridge.pushWake() -> Promise<summary>`: POSTs a blind test wake to
-    /// `/api/push/wake` — `{ type: "wake", kind: "notification", id }` and
-    /// nothing else.
     #[wasm_bindgen(js_namespace = stBridge, js_name = "pushWake")]
     fn push_wake_js() -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "notificationStatus")]
+    fn notification_status_js() -> String;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "setAppBadge")]
+    fn set_app_badge_js(count: f64);
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "readPairingHash")]
+    fn read_pairing_hash_js() -> String;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "scanQrCode")]
+    fn scan_qr_code_js() -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "sandboxCheck")]
+    fn sandbox_check_js(command: &str, box_id: &str) -> js_sys::Promise;
 
     /// `stBridge.decryptEnvelope(rawKeyB64, nonceB64, ctB64) -> Promise<plaintext>`:
     /// AES-256-GCM decryption of an `EncryptedEnvelope` with the browser's
@@ -95,6 +107,36 @@ async fn await_promise(p: js_sys::Promise) -> Result<String, String> {
 /// Runs the platform authenticator (Face ID) for a pending challenge.
 pub async fn webauthn_assert(challenge_b64: &str, rp_id: &str) -> Result<String, String> {
     await_promise(webauthn_assert_js(challenge_b64, rp_id)).await
+}
+
+/// Enrolls a platform Face ID / Touch ID resident passkey.
+pub async fn enroll_passkey(rp_id: &str) -> Result<String, String> {
+    await_promise(enroll_passkey_js(rp_id)).await
+}
+
+/// Returns browser notification readiness (`granted` / `needs-homescreen` / etc.).
+pub fn notification_status() -> String {
+    notification_status_js()
+}
+
+/// Syncs the numeric home-screen app icon badge (0 clears it).
+pub fn set_app_badge(count: u32) {
+    set_app_badge_js(count as f64);
+}
+
+/// Reads and scrubs any `#/pair?...` hash from `window.location`.
+pub fn read_pairing_hash() -> String {
+    read_pairing_hash_js()
+}
+
+/// Opens the camera QR scanner if supported by the browser.
+pub async fn scan_qr_code() -> Result<String, String> {
+    await_promise(scan_qr_code_js()).await
+}
+
+/// Runs an isolated check command against `POST /api/sandbox/check`.
+pub async fn sandbox_check(command: &str, box_id: &str) -> Result<String, String> {
+    await_promise(sandbox_check_js(command, box_id)).await
 }
 
 /// Subscribes this browser to blind Web Push wakes.
@@ -171,7 +213,6 @@ pub fn stream_set_input(enabled: bool) {
 
 /// Fire-and-forget helpers the UI calls from press handlers; outcomes go to the
 /// browser console (the UI already toasts optimistically at the press).
-
 fn console_log(message: &str) {
     web_sys::console::log_1(&JsValue::from_str(message));
 }

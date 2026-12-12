@@ -274,13 +274,21 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
             AgentIpcMessage::StreamBlocked { reason } => {
                 warn!("live peek blocked by policy: {reason}");
             }
-            // The agent never receives these over its own socket; ignore.
+            // Quick Shell output from the unprivileged user session -> stream lane.
+            AgentIpcMessage::ShellOutput { session_id, data_b64, exited } => {
+                crate::iroh_node::forward_shell_output(&ctx, session_id, data_b64, exited);
+            }
+            // The agent never sends these over its own socket; ignore.
             AgentIpcMessage::ContextRequest { .. }
             | AgentIpcMessage::RulesUpdated(_)
             | AgentIpcMessage::VaultBridgeRequest { .. }
             | AgentIpcMessage::StreamStart { .. }
             | AgentIpcMessage::StreamStop
-            | AgentIpcMessage::StreamInput { .. } => {}
+            | AgentIpcMessage::StreamInput { .. }
+            | AgentIpcMessage::ShellOpen { .. }
+            | AgentIpcMessage::ShellInput { .. }
+            | AgentIpcMessage::ShellResize { .. }
+            | AgentIpcMessage::ShellClose { .. } => {}
         }
     }
 

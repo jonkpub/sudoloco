@@ -21,6 +21,8 @@
 
 use std::cell::{Cell, RefCell};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use sudo_touch_protocol::{
     IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, InputEvent, IrohMessage, StreamMode,
 };
@@ -54,6 +56,17 @@ enum Cmd {
     StreamStart { mode: StreamMode, max_fps: u8, max_width: u16 },
     StreamStop,
     StreamInput { event: InputEvent },
+    /// Quick Shell over `/sudo-touch/stream/1`.
+    ShellOpen { session_id: String, cols: u16, rows: u16, command: Option<String> },
+    ShellInput { session_id: String, data_b64: String },
+    ShellClose { session_id: String },
+    /// Pairing completion over `/sudo-touch/auth/1`.
+    PairComplete {
+        pairing_token: String,
+        device_name: String,
+        webauthn_cred_id: Option<String>,
+        webauthn_pubkey_b64: Option<String>,
+    },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
     VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
     Ping,
@@ -184,6 +197,23 @@ async fn run(
                     apply_event(&app, &auth_conn, reply);
                 }
             }
+            Cmd::PairComplete {
+                pairing_token,
+                device_name,
+                webauthn_cred_id,
+                webauthn_pubkey_b64,
+            } => {
+                let msg = IrohMessage::PairComplete {
+                    pairing_token,
+                    device_name,
+                    peer_node_id: endpoint.id().to_string(),
+                    webauthn_cred_id,
+                    webauthn_pubkey_b64,
+                };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
+                }
+            }
             Cmd::Ping => {
                 let msg = IrohMessage::Ping { ts: bridge::now_secs() };
                 if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
@@ -224,6 +254,45 @@ async fn run(
                 }
                 if let Some(conn) = &stream_conn {
                     let _ = request(conn, &IrohMessage::StreamInput { event }).await;
+                }
+            }
+            Cmd::ShellOpen { session_id, cols, rows, command } => {
+                let conn = match &stream_conn {
+                    Some(c) => c.clone(),
+                    None => {
+                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_STREAM).await {
+                            Ok(c) => {
+                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone()));
+                                stream_conn = Some(c.clone());
+                                c
+                            }
+                            Err(e) => {
+                                app.update(move |s, tx| {
+                                    s.push_shell_output(format!("stream lane failed: {e}"), Some(1));
+                                    tx.instant();
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                };
+                if let Ok(Some(reply)) = request(
+                    &conn,
+                    &IrohMessage::ShellOpen { session_id, cols, rows, command },
+                )
+                .await
+                {
+                    apply_event(&app, &conn, reply);
+                }
+            }
+            Cmd::ShellInput { session_id, data_b64 } => {
+                if let Some(conn) = &stream_conn {
+                    let _ = request(conn, &IrohMessage::ShellInput { session_id, data_b64 }).await;
+                }
+            }
+            Cmd::ShellClose { session_id } => {
+                if let Some(conn) = &stream_conn {
+                    let _ = request(conn, &IrohMessage::ShellClose { session_id }).await;
                 }
             }
             Cmd::VaultUnlock => {
@@ -389,6 +458,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     })
                     .collect();
                 s.tab = crate::state::Tab::Feed;
+                s.sync_app_badge();
                 s.show_toast("sudo approval requested");
                 tx.instant();
             });
@@ -396,6 +466,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::DecisionResult { request_id, accepted, message } => {
             app.update(move |s, tx| {
                 s.pending.retain(|p| p.request.id != request_id);
+                s.sync_app_badge();
                 s.show_toast(if accepted {
                     format!("Approved — {message}")
                 } else {
@@ -474,7 +545,18 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     snapshot_b64,
                 });
                 s.tab = crate::state::Tab::Feed;
+                s.sync_app_badge();
                 s.show_toast("psychoscript gate paused — VM teleported to this device");
+                tx.instant();
+            });
+        }
+        IrohMessage::ShellOutput { session_id: _, data_b64, exited } => {
+            let text = B64
+                .decode(data_b64)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            app.update(move |s, tx| {
+                s.push_shell_output(text, exited);
                 tx.instant();
             });
         }
@@ -607,6 +689,128 @@ pub fn stream_stop(net: NetHandle) {
 /// Phase 3: forward one remote-input event (gated by the opt-in again in `run`).
 pub fn stream_input(net: NetHandle, event: InputEvent) {
     let _ = net.tx.send(Cmd::StreamInput { event });
+}
+
+/// Start a Quick Shell command or session over `/sudo-touch/stream/1`.
+pub fn shell_open(net: NetHandle, session_id: String, cols: u16, rows: u16, command: Option<String>) {
+    let _ = net.tx.send(Cmd::ShellOpen { session_id, cols, rows, command });
+}
+
+/// Forward base64-encoded stdin bytes to an open Quick Shell session.
+pub fn shell_input(net: NetHandle, session_id: String, data_b64: String) {
+    let _ = net.tx.send(Cmd::ShellInput { session_id, data_b64 });
+}
+
+/// Close an open Quick Shell session.
+pub fn shell_close(net: NetHandle, session_id: String) {
+    let _ = net.tx.send(Cmd::ShellClose { session_id });
+}
+
+/// Complete QR pairing over `/sudo-touch/auth/1`.
+pub fn pair_complete(
+    net: NetHandle,
+    pairing_token: String,
+    device_name: String,
+    webauthn_cred_id: Option<String>,
+    webauthn_pubkey_b64: Option<String>,
+) {
+    let _ = net.tx.send(Cmd::PairComplete {
+        pairing_token,
+        device_name,
+        webauthn_cred_id,
+        webauthn_pubkey_b64,
+    });
+}
+
+/// Run an ephemeral edge check via Worker `POST /api/sandbox/check`.
+pub fn run_sandbox_check(app: rune::AppHandle<App>, command: String, box_id: String) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let out = match bridge::sandbox_check(&command, &box_id).await {
+            Ok(json) => {
+                let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+                let stdout = v["stdout"].as_str().unwrap_or(&json).to_string();
+                let exit = v["exit_code"].as_i64().map(|c| c as i32);
+                (stdout, exit)
+            }
+            Err(err) => (err, Some(1)),
+        };
+        app.update(move |s, tx| {
+            s.push_shell_output(out.0, out.1);
+            tx.instant();
+        });
+    });
+}
+
+/// Trigger browser QR scanner and auto-pair from result.
+pub fn scan_qr_into_app(app: rune::AppHandle<App>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        match bridge::scan_qr_code().await {
+            Ok(raw) => {
+                app.update(move |s, tx| {
+                    s.pair_input.text = raw;
+                    s.pair_from_input();
+                    tx.instant();
+                });
+            }
+            Err(e) => {
+                app.update(move |s, tx| {
+                    s.show_toast(e);
+                    tx.instant();
+                });
+            }
+        }
+    });
+}
+
+/// Enroll platform Face ID / Touch ID passkey from Setup sheet.
+pub fn enroll_passkey_in_app(app: rune::AppHandle<App>, rp_id: String) {
+    wasm_bindgen_futures::spawn_local(async move {
+        match bridge::enroll_passkey(&rp_id).await {
+            Ok(_) => {
+                app.update(|s, tx| {
+                    s.passkey_enrolled = true;
+                    s.show_toast("Face ID passkey enrolled on this device");
+                    tx.instant();
+                });
+            }
+            Err(e) => {
+                app.update(move |s, tx| {
+                    s.show_toast(format!("Passkey enrollment failed: {e}"));
+                    tx.instant();
+                });
+            }
+        }
+    });
+}
+
+/// Subscribe to blind push notifications and show the real browser result.
+pub fn subscribe_push_in_app(app: rune::AppHandle<App>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let status = bridge::notification_status();
+        if status == "needs-homescreen" {
+            app.update(|s, tx| {
+                s.show_toast("iPhone: Share -> Add to Home Screen first for Web Push & badges");
+                tx.instant();
+            });
+            return;
+        }
+        match bridge::push_subscribe().await {
+            Ok(endpoint) => {
+                app.update(move |s, tx| {
+                    s.push_subscribed = true;
+                    s.sync_app_badge();
+                    s.show_toast(format!("Push & icon badges enabled ({endpoint})"));
+                    tx.instant();
+                });
+            }
+            Err(e) => {
+                app.update(move |s, tx| {
+                    s.show_toast(format!("Push setup failed: {e}"));
+                    tx.instant();
+                });
+            }
+        }
+    });
 }
 
 /// Phase 4: resume (Face ID) or abort a paused psychoscript VM gate.

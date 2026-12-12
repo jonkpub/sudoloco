@@ -21,4 +21,6 @@ export interface Env {
   VAPID_PRIVATE_KEY: string;
   /** `mailto:` contact embedded in VAPID JWTs. */
   VAPID_SUBJECT: string;
+  /** Optional HTTPS (or loopback dev) endpoint of a Spore / unkernel DO for isolated `/api/sandbox/check` runs. */
+  UNKERNEL_SANDBOX_URL?: string;
 }
