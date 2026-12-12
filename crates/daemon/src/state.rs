@@ -189,6 +189,13 @@ impl State {
             .map_err(|_| anyhow!("iroh secret key must be 32 bytes"))
     }
 
+    /// Derive the public iroh NodeID (64-char lowercase hex) from the persisted
+    /// `iroh_secret_key_b64`.
+    pub fn iroh_node_id(&self) -> anyhow::Result<String> {
+        let bytes = self.iroh_secret_key()?;
+        Ok(iroh::SecretKey::from_bytes(&bytes).public().to_string())
+    }
+
     pub fn find_peer(&self, node_id_hex: &str) -> Option<&PairedPeer> {
         let needle = node_id_hex.trim().to_ascii_lowercase();
         self.paired_peers

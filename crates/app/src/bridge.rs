@@ -29,6 +29,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "notificationStatus")]
     fn notification_status_js() -> String;
 
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "isStandalonePwa")]
+    fn is_standalone_pwa_js() -> bool;
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = "setAppBadge")]
     fn set_app_badge_js(count: f64);
 
@@ -117,6 +120,11 @@ pub async fn enroll_passkey(rp_id: &str) -> Result<String, String> {
 /// Returns browser notification readiness (`granted` / `needs-homescreen` / etc.).
 pub fn notification_status() -> String {
     notification_status_js()
+}
+
+/// Returns `true` when running inside an installed standalone PWA window.
+pub fn is_standalone_pwa() -> bool {
+    is_standalone_pwa_js()
 }
 
 /// Syncs the numeric home-screen app icon badge (0 clears it).

@@ -1,22 +1,27 @@
-# <img src="assets/icons/web_pwa/icon-192x192.png" width="36" align="absmiddle" /> sudoloco (`sudo-touch`)
+# <img src="assets/icons/web_pwa/icon-192x192.png" width="44" align="absmiddle" /> sudoloco
 
-**Zero-trust remote `sudo` Face ID / WebAuthn approvals, signed audit history, rule-filtered desktop notifications, Live Peek window streaming, Ghostty-style Quick Shell, and resumable PsychoScript gates.**
+Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications, Ghostty-style Quick Shell, Live Peek window streaming, and Deadbolt secrets — straight over direct `iroh` P2P.
 
-`sudoloco` (repo crates `sudo-touch-*`) splits authority cleanly across **two planes**:
+<p align="center">
+  <img src="docs/images/showcase-hero.png" alt="sudoloco showcase" width="100%" />
+</p>
 
-1. **Control & History Plane (Always-Live Cloudflare Worker + SQLite `UserHubDO` + optional R2):**
-   Serves the **Rune** (`wasm32-unknown-unknown`) PWA over HTTPS, fans out encrypted events over WebSocket Hibernation, stores an E2EE Ed25519 hash-chained audit log and notification history in `UserHubDO`, syncs encrypted `NotificationRules`, and sends **blind** RFC 8291/8292 Web Push wakeups. **Zero auth tokens, WebAuthn assertions, `sudo` approvals, or password manager secrets ever touch Cloudflare.**
-2. **Direct Device Auth, Stream & Vault Lanes (`iroh` 1.7 QUIC P2P, 3 Isolated ALPNs):**
-   Connects the Rune + `iroh` WASM client running in your phone's browser directly to the host daemon (`sudo-touchd`) by pinned cryptographic `NodeID` across three dedicated ALPNs:
-   - `/sudo-touch/auth/1`: live `sudo` challenges, Face ID ES256 assertions, sanitized optional deny reasons, Skip-R2 live screenshots (`ContextFetch`), Brain P2P transfers, and PsychoScript VM gates (`VmTeleport`/`VmResume`).
-   - `/sudo-touch/stream/1`: `voxl`-style Live Peek window streams (`StreamStart` / WebCodecs `VideoDecoder`) + opt-in remote input.
-   - `/sudo-touch/vault/1`: optional Deadbolt vault RPCs, separately gated by `can_vault` and a 5-minute WebAuthn Face ID unlock session.
+<p align="center">
+  <img src="docs/images/demo-preview.gif" alt="sudoloco live demo preview" width="820" />
+</p>
+
+[Watch the 1080p Launch Video](docs/media/sudoloco-launch.mp4)
 
 ---
 
-## Architecture Overview
+## Why Two Planes?
 
-```
+`sudoloco` separates **live authority** from **background reachability** so no cloud service can forge a `sudo` approval or inspect a secret:
+
+1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`sudo-touchd`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
+2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare.**
+
+```text
 +-------------------------------------------------------------------------+
 | Phone PWA (Rust -> Rune + iroh 1.7 WASM + sudo-touch-policy, WebAuthn)  |
 +---------------------------+--------------------------+------------------+
@@ -49,149 +54,102 @@
                                             +-----------------------------+
 ```
 
-### Privilege Split & Local Binaries
+### Privilege Split
 
 | Crate | Binary | Runs as | Responsibility |
 | --- | --- | --- | --- |
-| `crates/pam-helper` | `sudo-touch-pam` | invoked by `pam_exec` | Captures `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, and `/proc` 5-ancestor `process_chain`; talks to `/run/sudo-touch/pam.sock` (`0600`); exits `0` only on `{ approved: true }`. |
-| `crates/daemon` | `sudo-touchd` | `root` systemd service | Owns `/run/sudo-touch/pam.sock`, `/run/sudo-touch/agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn assertions, signs Ed25519 hash-chained audit records, evaluates PsychoScript `evaluateSudo`, and manages `vm-gate` suspends. |
-| `crates/agent` | `sudo-touch-agent` | desktop user systemd unit | Passively mirrors `org.freedesktop.Notifications` via D-Bus `BecomeMonitor` (without replacing Quickshell/Mako/Dunst), drops muted notifications locally before encryption, captures active-window/display screenshots & Live Peek streams with strict secret-manager blocking, and optionally bridges `--features deadbolt-plugin`. |
-| `crates/policy` | library (native + WASM) | daemon, agent, PWA | Sandboxed PsychoScript (`0.5.1`) evaluator with CPU/heap/output limits, structural `ForbiddenAutoAllow` enforcement, and `vm-gate` snapshot suspend/resume. |
-| `crates/app` | `app_bg.wasm` + `headless_preview` | Browser PWA / Native preview | Single-codebase **Rune** UI (`Feed`, `Audit`, `Vault`, `Prefs`, plus `Live Peek`, `Quick Shell`, `Hosts`, and `Setup` sheets) embedding `iroh` 1.7 WASM (`tls-ring`). |
-| `worker` | Cloudflare Worker | Cloudflare Edge | `UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind RFC 8291/8292 VAPID push, R2 TTL purge `alarm()`. |
+| `crates/pam-helper` | `sudo-touch-pam` | `pam_exec` | Captures `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, and 5-ancestor `process_chain`; queries `/run/sudo-touch/pam.sock` (`0600`); exits `0` only on `{ approved: true }`. |
+| `crates/daemon` | `sudo-touchd` | `root` | Authority root owning `pam.sock`, `agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
+| `crates/agent` | `sudo-touch-agent` | desktop user | Passively monitors `org.freedesktop.Notifications` via D-Bus, filters muted apps locally, captures Hyprland/`grim` frames with secret-manager blocking, and bridges optional `--features deadbolt-plugin`. |
+| `crates/policy` | library | daemon, agent, PWA | `#![forbid(unsafe_code)]` PsychoScript sandbox (`150ms` CPU, `4 MiB` heap, `32 KiB` output caps), `ForbiddenAutoAllow` guard, and `vm-gate` suspend/resume. |
+| `crates/app` | `app_bg.wasm` | Browser PWA | Single-codebase **Rune** UI + `iroh` 1.7 WASM (`tls-ring`) + native `headless_preview`. |
+| `worker` | Cloudflare Worker | Cloudflare Edge | `UserHubDO` SQLite store, WebSocket Hibernation fanout, blind VAPID Web Push, R2 TTL purge, `/api/sandbox/check`. |
 
 ---
 
-## Quick Start (2-Minute BYO Cloudflare Hub)
+## Do I Need to Sign In to Cloudflare?
+
+**No — Cloudflare is optional.** Choose the deployment mode that fits how you use your machine:
+
+| Mode | Account / Sign-In | What Runs | What You Get |
+| --- | --- | --- | --- |
+| **Option A — Direct P2P Only** | **Zero Cloudflare, Zero Sign-In** | Static `dist/web/` hosted anywhere (GitHub Pages or local HTTPS) + `sudo-touchd` | Live `sudo` Face ID approvals, deny notes, Quick Shell, Live Peek, and Deadbolt Vault straight over `iroh`. |
+| **Option B — Always-Live Control Plane** | **Free-Tier Cloudflare (`npx cf login`)** | Your private Cloudflare Worker + SQLite `UserHubDO` + optional R2 | Adds background iOS Web Push wakeups, Home Screen numeric App Icon Badges, and E2EE audit/notification history while your host is asleep or you're off-LAN. |
+
+- **Direct P2P Only (`./scripts/setup.sh --skip-deploy`)**: No Cloudflare account, no Worker deploy, and no `SUDO_TOUCH_WORKER_URL` required.
+- **Always-Live Control Plane (`./scripts/setup.sh`)**: Deploys to your own Cloudflare account under free-tier Workers/DO limits.
+- **Zero Trust in Either Mode**: Cloudflare never sees auth tokens, WebAuthn assertions, `sudo` verdicts, or Deadbolt secrets — only `AES-256-GCM` envelopes and blind wake triggers.
+
+---
+
+## Quick Start & Two-Step Phone Pairing
 
 ### Prerequisites
 
-- Rust toolchain with `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`)
-- `wasm-bindgen-cli` matching `Cargo.lock` (`cargo install wasm-bindgen-cli --version 0.2.130 --locked`)
-- Node.js 22+ and Cloudflare `cf` CLI (`npx cf --version`)
-- Linux host with systemd, PAM, and (for screenshots / Live Peek on Wayland) Hyprland (`hyprctl`) + `grim`
+- Linux host with `systemd`, `pam`, Rust + `wasm32-unknown-unknown`, `wasm-bindgen-cli` (`0.2.130`), Node.js 22+, and `cf` CLI (`npx cf --version`).
+- Wayland screenshots and Live Peek use Hyprland (`hyprctl`) and `grim`.
 
-### One-Command Guided Setup
+### 1. Build & Install the Host
 
-Preview everything safely without touching the system or deploying first:
+Preview every action safely first, then run setup:
 
 ```bash
 ./scripts/setup.sh --dry-run
-```
-
-Then run the full guided setup (builds WASM PWA, generates VAPID keys if missing, deploys Worker, and installs `sudo-touchd` / `sudo-touch-agent` / PAM):
-
-```bash
 ./scripts/setup.sh
-# optional flags:
-#   --skip-deploy     Build PWA & install host units without running `cf deploy`
-#   --with-deadbolt   Build sudo-touch-agent with `--features deadbolt-plugin`
 ```
 
-Or run the steps individually below:
+Useful flags:
 
-### 1. Build the Rune + iroh WASM PWA
+- `--skip-deploy`: build the PWA (`dist/web/`) and install host services without running `cf deploy` (Direct P2P Only).
+- `--with-deadbolt`: compile `sudo-touch-agent` with `--features deadbolt-plugin`.
+
+If you use Omarchy / Quickshell, install the optional desktop top-bar widget from `desktop-plugin/jon.sudoloco/`:
 
 ```bash
-./scripts/build-web.sh
+omarchy bar put jon.sudoloco --section right
 ```
 
-This compiles `crates/app` for `wasm32-unknown-unknown` (combining Rune, `iroh` 1.7 `tls-ring`, and `sudo-touch-policy` in one WASM module) and stages `dist/web/`.
-
-### 2. Deploy the Cloudflare Control & History Worker
-
-Generate a P-256 VAPID keypair and write `worker/.dev.vars`:
+Next, generate a pairing QR code on the host (or open it from the `jon.sudoloco` top-bar widget):
 
 ```bash
-cd worker
-npm install
-cp .dev.vars.example .dev.vars
-node -e "const {generateKeyPairSync}=require('crypto');const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});console.log('VAPID_PRIVATE_KEY='+privateKey.export({type:'pkcs8',format:'der'}).toString('base64'));const spki=publicKey.export({type:'spki',format:'der'});console.log('VAPID_PUBLIC_KEY='+spki.subarray(spki.length-65).toString('base64url'));console.log('VAPID_SUBJECT=mailto:you@example.com')" > .dev.vars
-```
-
-Verify and build/deploy the Worker:
-
-```bash
-npm run typecheck
-npm test
-npx cf build
-npx cf deploy --secrets-file .dev.vars
-```
-
-> **Note:** Enable WebSocket Hibernation and the `sudo-touch-screenshots` R2 bucket binding if you opt into `archive_screenshots_offline`. Live captures skip R2 by default (`archive_screenshots_offline = false`) and flow directly over `iroh`.
-
-### 3. Install Host Binaries, Services, and PAM Module
-
-Preview every file and unit that would be touched first:
-
-```bash
-./scripts/install.sh --dry-run
-```
-
-Then install on the target Linux workstation (add `--with-deadbolt` if you use the local Deadbolt CLI):
-
-```bash
-./scripts/install.sh
-```
-
-Configure your Worker origin and WebAuthn Relying Party ID in `/etc/sudo-touch/env` (or systemd drop-in for `sudo-touchd`):
-
-```ini
-SUDO_TOUCH_WORKER_URL=https://sudo-touch-hub.<your-subdomain>.workers.dev
-SUDO_TOUCH_RP_ID=sudo-touch-hub.<your-subdomain>.workers.dev
-```
-
-Restart `sudo-touchd` and launch QR pairing:
-
-```bash
-sudo systemctl restart sudo-touchd
 sudo sudo-touchd pair
 ```
 
-Scan the printed QR code or pairing URL from the PWA on your phone to enroll the pinned `NodeID`, E2EE key, and WebAuthn Face ID credential.
+### 2. Phone Scan 1 — Install PWA
+
+Scan the QR code with your phone's camera from the terminal (`sudo sudo-touchd pair`) or the desktop top-bar dropdown widget. Your mobile browser opens **Step 1 of 2**:
+
+- **iPhone / iPad (Safari):** Tap **Share** (`↑`) → **Add to Home Screen**.
+- **Android (Chrome):** Tap **Install App** from the prompt or browser menu.
+
+> Installing to the Home Screen is required on iOS so `Notification`, `PushManager`, and numeric **App Icon Badges** are available.
+
+### 3. Phone Scan 2 — Direct `iroh` + Face ID Auth
+
+Open **sudoloco** from your new **Home Screen icon** (not the browser tab) and scan the QR code **one more time** (or tap **Scan QR Code** in Setup):
+
+1. Binds the host's pinned `iroh` `NodeID` and E2EE shared key.
+2. Enrolls your device WebAuthn **Face ID / Touch ID Passkey** (verified locally by `sudo-touchd` over `/sudo-touch/auth/1`).
+3. Enables blind **Push & App Icon Badges** (Option B) for pending `sudo` requests, `vm-gate` prompts, and unread priority notifications.
 
 ---
 
-## Phone Setup Guide (QR Linking, Face ID Passkey, Push Badges)
+## Key Features
 
-Open your deployed Worker URL (`https://sudo-touch-hub.<your-subdomain>.workers.dev`) on iOS Safari, Android Chrome, or desktop Chromium:
-
-1. **Install on Home Screen (Required on iOS for Web Push & App Icon Badges):**
-   - On **iPhone / iPad (Safari)**: tap **Share** (`↑`) → **Add to Home Screen**, then launch **sudoloco** from the Home Screen icon. Apple iOS only exposes `Notification`, `PushManager`, and numeric home-screen **App Icon Badges** (`navigator.setAppBadge`) inside an installed Home Screen Web App.
-   - On **Android Chrome / Desktop Chromium**: accept the browser **Install App** prompt or install via the address-bar icon.
-2. **Link Host via QR Code:**
-   - Run `sudo sudo-touchd pair` on your Linux computer.
-   - Either point your **iPhone Camera** at the QR code (which opens the PWA with `#/pair?node=...`) OR open **Prefs → Pair / Setup (QR)** and tap **Scan QR Code** / paste the pairing URL or JSON.
-   - Repeat for additional hosts or unkernel sandboxes; switch targets anytime from the header pill.
-3. **Enroll Face ID / Touch ID Passkey:**
-   - Inside **Pair Host & Setup** (`Step 2`), tap **Enroll Face ID Passkey** so ES256 WebAuthn assertions are bound directly to your device Secure Enclave and verified locally by `sudo-touchd` over `iroh`.
-4. **Enable Push Notifications & Home-Screen Icon Badge Numbers:**
-   - Inside **Pair Host & Setup** (`Step 3`), tap **Enable Push & Badges** to subscribe the service worker (`sw.js`) for blind RFC 8291/8292 wakeup pushes and live numeric badge counts (`pending sudo` + `waiting vm-gates` + `unread priority notifications`). Tapping **Mark read** on the Feed or **Clear Badges** resets the unread count on your phone icon.
-
----
-
-## Features & Usage Notes
-
-- **Ghostty-Style Quick Shell & Ephemeral `unkernel` Edge Check:**
-  - Tap the **>_** button in the top bar (or open any host card) to launch **Quick Shell** in `#050608` obsidian terminal chrome.
-  - **`host · /stream/1`**: runs commands inside an unprivileged shell child on the paired `sudo-touch-agent` over the pinned `iroh` stream lane (`can_stream && can_terminal`).
-  - **`edge-check · unkernel`**: sends a quick ephemeral command check to `/api/sandbox/check` on Cloudflare. Set the optional `UNKERNEL_SANDBOX_URL` Worker binding to forward checks to an isolated [Spore / unkernel](https://spore.customer0.dev/) Linux sandbox Durable Object (otherwise runs in isolated `edge-stub` mode with zero access to `UserHubDO`).
-
-- **Skip-R2 Live Screenshots:** Pending `sudo` cards show the active window metadata and fetch the compressed screenshot on tap directly over `iroh` (`ContextFetch` / `ContextBlob`). R2 is skipped unless `archive_screenshots_offline` is explicitly enabled in `Prefs`.
-- **`voxl`-Style Live Peek:** Tap **Live Peek** on any `sudo` card or header button to stream active-window or display frames over `iroh`. If `SUDO_TOUCH_VOXL_WS` is set on the desktop agent (loopback only, e.g. `ws://127.0.0.1:4808`), it bridges a local `voxl-server`; otherwise it captures on-demand Wayland frames via `grim`. Remote touch/key input (`allow_remote_input`) is **off by default** and double-gated on both daemon and agent.
-- **PsychoScript Policies & `vm-gate` Teleport:**
-  - `Prefs` lets you edit and dry-run custom PsychoScript notification routing (`routeNotification(ctx)`) and `sudo` scrutiny policies (`evaluateSudo(ctx)`).
-  - Structural sandbox rule: returning `"allow"`, `"bypass"`, `"skip_auth"`, or `"auto_approve"` fails immediately with `ForbiddenAutoAllow` — policy scripts can demand extra context or deny, **never** bypass Face ID.
-  - Suspend/resume deployment gates can pause inside a PsychoScript VM on the host and teleport to your phone for Face ID confirmation:
-    ```bash
-    sudo sudo-touchd vm-gate --script ./gate.ps --title "Nginx rolling restart"
-    ```
-- **Offline Fail-Fast:** When `sudo-touchd` is disarmed, no device is paired, or neither a live `iroh` peer nor a push wake succeeds, `sudo-touchd` immediately returns `offline_fail_fast` so PAM falls through to your local password/Touch ID prompt in under a second instead of hanging for 60 seconds.
-- **Optional Deadbolt Vault Plugin:** Keep the `deadbolt-plugin` cargo feature off for public builds, or enable `--with-deadbolt` during install to let verified `iroh` peers query Deadbolt over stdin (never argv) while the PWA **Vault** tab remains locked whenever Direct P2P is disconnected.
+- **WebAuthn Face ID `sudo` Approvals + Deny Notes:** Hardware-backed ES256 assertions verified on-host over `iroh`, with optional deny notes sanitized (`sanitize_deny_reason`) and printed back to your terminal.
+- **Strict Dual-Plane Security:** Three isolated `iroh` ALPNs (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`) and zero approval/auth/vault routes on the Worker.
+- **Omarchy / Quickshell Bar Widget:** Live `iroh` mesh status, quick feature toggles, and one-click QR pairing popup (`desktop-plugin/jon.sudoloco/`, [screenshot](docs/images/desktop-bar-widget.png)).
+- **Ghostty-Style Quick Shell:** Runs commands over `/sudo-touch/stream/1` inside an unprivileged host runner, plus an isolated `unkernel` edge check via `/api/sandbox/check` ([screenshot](docs/images/shell.png)).
+- **`voxl`-Style Live Peek + Secret-App Blocklist:** Streams active-window or display frames over `iroh` (`grim` or loopback `SUDO_TOUCH_VOXL_WS`), automatically blocking `deadbolt`, `1password`, `keepassxc`, `bitwarden`, and `gnome-keyring`. Remote input (`allow_remote_input`) is off by default.
+- **Sandboxed PsychoScript Policies & `vm-gate` Teleport:** Edit and dry-run `routeNotification` / `evaluateSudo` rules (`ForbiddenAutoAllow` rejects any auto-approve attempt), and suspend host deployment scripts mid-VM until confirmed by Face ID on your phone (`sudo sudo-touchd vm-gate`).
+- **Optional Deadbolt Vault Plugin:** Enable via `--with-deadbolt`; RPCs arrive only on `/sudo-touch/vault/1` after a 5-minute WebAuthn `VaultUnlock`, pass secrets exclusively over `stdin`, and seal immediately when P2P disconnects ([screenshot](docs/images/deadbolt.png)).
+- **Sub-Millisecond Offline Fail-Fast:** When disarmed, unpaired, or unreachable, `sudo-touchd` returns `offline_fail_fast` immediately so PAM falls back to local Touch ID or password without hanging.
 
 ---
 
 ## Configuration Reference
+
+Configure `/etc/sudo-touch/env` (or systemd drop-ins) as needed:
 
 | Variable | Component | Default | Purpose |
 | --- | --- | --- | --- |
@@ -207,12 +165,63 @@ Open your deployed Worker URL (`https://sudo-touch-hub.<your-subdomain>.workers.
 
 ---
 
-## Verification
+## Benchmarks
 
-Run the full workspace, WASM PWA, headless UI preview, Worker, and install dry-run suite via:
+<!-- BENCHMARKS_START -->
+Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--release`, loopback `RelayMode::Disabled`). Full methodology and raw logs are in [BENCHMARKS.md](BENCHMARKS.md):
 
-```bash
-./scripts/verify.sh
-```
+| Benchmark | Measured (`p50` / Throughput) | Notes |
+| --- | --- | --- |
+| Direct `iroh` 1.7 QUIC cold handshake | `10.636 ms` | Local bind + QUIC connect + first signed verdict |
+| Direct `iroh` signed `/auth/1` round-trip (`N=30`) | `0.487 ms` p50 (`0.671 ms` p95) | WebAuthn ES256 challenge + verdict over QUIC |
+| Direct `iroh` 64 KiB screenshot transfer (`N=20`) | `0.586 ms` p50 (`106.65 MiB/s`) | Skip-R2 `ContextFetch` -> `ContextBlob` |
+| Ed25519 audit sign + hash-chain verify (`N=1000`) | `62.54 us` p50 (`15,753 ops/s`) | Canonical JSON + Ed25519 signature + chain check |
+| AES-256-GCM 1 KiB envelope seal + open (`N=1000`) | `22.08 us` p50 (`44,872 ops/s`) | Envelope cipher round-trip |
+| PsychoScript `evaluateSudo` / `routeNotification` (`N=500`) | `36.12 us` / `32.96 us` p50 | `ForbiddenAutoAllow` guard: `27.46 us` p50 |
+| Offline fail-fast PAM fallback (`N=100`) | `47.42 us` p50 | `1,265,396x` faster than 60 s PAM timeout |
+| Rune + `iroh` WASM PWA (`app_bg.wasm`) | `8.12 MiB` gzip (`21.99 MiB` raw) | Cached offline by `sw.js` |
+<!-- BENCHMARKS_END -->
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for wire protocol schemas and [SECURITY.md](SECURITY.md) for the threat model and verified invariants.
+---
+
+## Screenshots
+
+| View | Preview | View | Preview |
+| --- | --- | --- | --- |
+| **Step 1: Install PWA** | [<img src="docs/images/install_pwa.png" width="240" />](docs/images/install_pwa.png) | **Step 2: Pair & Face ID** | [<img src="docs/images/setup.png" width="240" />](docs/images/setup.png) |
+| **Notification & Sudo Feed** | [<img src="docs/images/feed.png" width="240" />](docs/images/feed.png) | **Quick Shell** | [<img src="docs/images/shell.png" width="240" />](docs/images/shell.png) |
+| **Omarchy Bar Widget** | [<img src="docs/images/desktop-bar-widget.png" width="240" />](docs/images/desktop-bar-widget.png) | **Live Peek** | [<img src="docs/images/live_peek.png" width="240" />](docs/images/live_peek.png) |
+| **Deadbolt Vault** | [<img src="docs/images/deadbolt.png" width="240" />](docs/images/deadbolt.png) | **Policy & Prefs** | [<img src="docs/images/settings.png" width="240" />](docs/images/settings.png) |
+| **Tamper-Evident Audit** | [<img src="docs/images/audit.png" width="240" />](docs/images/audit.png) | | |
+
+---
+
+## Architecture & Security
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Two-plane topology, privilege separation, canonical `EncryptedEnvelope` / `AuditRecord` contracts, and Worker endpoints.
+- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, seven verified security invariants, Deadbolt bridge hardening, and vulnerability reporting.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Toolchain prerequisites, verification (`CARGO_PROFILE_DEV_DEBUG=0 ./scripts/verify.sh`), and crate layout.
+
+---
+
+## Technologies & Credits
+
+| Project / Standard | Author / Organization | Role in sudoloco |
+| --- | --- | --- |
+| [**iroh**](https://www.iroh.computer/) | n0 | QUIC P2P mesh & browser WASM transport (`/auth/1`, `/stream/1`, `/vault/1`) |
+| [**Rune & PsychoScript**](https://github.com/anomalyco/rune) | Anomaly / OpenCode (`anomalyco/rune`, `anomalyco/psychoscript`) | Single-codebase Rust WebGPU/WASM UI toolkit & sandboxed policy/teleport VM |
+| **Cloudflare Workers, Durable Objects (SQLite) & R2** | Cloudflare | Optional serverless edge relay, WebSocket Hibernation, alarm TTL purge |
+| **Ghostty** | Mitchell Hashimoto | Terminal UX inspiration for Quick Shell & obsidian minimalism |
+| **Rex** | Superlogical | Multi-host & clean mobile sheet UX inspiration |
+| [**voxl**](https://github.com/tembo/voxl) | Tembo | Live stream protocol design |
+| [**Spore / unkernel**](https://spore.customer0.dev/) | Spore | Ephemeral Linux edge sandbox target for `/api/sandbox/check` |
+| [**Omarchy, Hyprland & Quickshell**](https://github.com/omacom/omarchy) | Omacom / Hyprland / Quickshell | Wayland desktop, bar widget shell, & `grim` capture pipeline |
+| **Deadbolt** | Deadbolt | Optional local password vault CLI (`--features deadbolt-plugin`) |
+| **RustCrypto (`ed25519-dalek`, `aes-gcm`, `sha2`)** | RustCrypto | Host audit chain signatures, `EncryptedEnvelope` AEAD, canonical hashing |
+| **WebAuthn / FIDO2 & RFC 8291 / 8292 Web Push** | W3C / IETF | Hardware Face ID / Passkey ES256 assertions & blind encrypted push wakes |
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,4 +1,4 @@
-//! sudo-touchd CLI: `serve`, `pair`, `status`, `reset`.
+//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `reset`, `vm-gate`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,8 +31,35 @@ enum Command {
     /// Generate a pairing token, print a QR/URL, then serve until pairing
     /// completes (and beyond; Ctrl+C stops the daemon).
     Pair,
+    /// Generate/rotate a pairing token, print QR/URL/JSON, and optionally
+    /// render a crisp QR PNG without keeping the daemon running.
+    Qr {
+        /// Render a crisp QR PNG to the given path.
+        #[arg(long)]
+        png: Option<PathBuf>,
+        /// Output machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update armed / notification forwarding / screenshot rules in state.json
+    /// and print the updated status JSON.
+    Toggle {
+        /// Arm (`true`) or disarm (`false`) remote sudo approvals.
+        #[arg(long)]
+        armed: Option<bool>,
+        /// Enable (`true`) or disable (`false`) desktop notification forwarding.
+        #[arg(long)]
+        forward: Option<bool>,
+        /// Context screenshot mode (`off`, `window`, `display`).
+        #[arg(long)]
+        screenshots: Option<String>,
+    },
     /// Print a summary of the persisted state without binding anything.
-    Status,
+    Status {
+        /// Output machine-readable JSON on stdout (works even before init).
+        #[arg(long)]
+        json: bool,
+    },
     /// Wipe the persisted state: unpairs every device and rotates all keys.
     Reset,
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
@@ -54,13 +81,20 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     let cli = Cli::parse();
     let cfg = Config::from_env();
 
     match cli.command {
-        Command::Status => status(&cfg),
+        Command::Status { json } => status(&cfg, json),
+        Command::Qr { png, json } => qr(&cfg, png, json),
+        Command::Toggle { armed, forward, screenshots } => {
+            toggle(&cfg, armed, forward, screenshots.as_deref())
+        }
         Command::Reset => reset(&cfg),
         Command::Pair => run(cfg, Mode::Pair).await,
         Command::Serve => run(cfg, Mode::Serve).await,
@@ -252,7 +286,12 @@ async fn wait_for_shutdown() {
     }
 }
 
-fn status(cfg: &Config) -> anyhow::Result<()> {
+fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
+    if json {
+        let st = sudo_touchd::build_status(cfg)?;
+        println!("{}", serde_json::to_string_pretty(&st)?);
+        return Ok(());
+    }
     let path = cfg.state_path();
     if !path.exists() {
         println!(
@@ -264,6 +303,7 @@ fn status(cfg: &Config) -> anyhow::Result<()> {
     let state = State::load(&path)?;
     println!("host_id          : {}", state.host_id);
     println!("hostname         : {}", state.hostname);
+    println!("iroh_node_id     : {}", state.iroh_node_id()?);
     println!("disarmed         : {}", state.disarmed);
     println!("audit_seq        : {}", state.audit_seq);
     println!("last_audit_hash  : {}", &state.last_audit_hash[..16.min(state.last_audit_hash.len())]);
@@ -288,6 +328,31 @@ fn status(cfg: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn qr(cfg: &Config, png: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
+    let info = sudo_touchd::generate_qr(cfg, png.as_deref())?;
+    if json {
+        let doc = pairing::qr_output_json(&info, png.as_deref());
+        println!("{}", serde_json::to_string_pretty(&doc)?);
+    } else {
+        println!("{}", pairing::format_pairing_output(&info));
+        if let Some(path) = png {
+            println!("qr_png          : {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+fn toggle(
+    cfg: &Config,
+    armed: Option<bool>,
+    forward: Option<bool>,
+    screenshots: Option<&str>,
+) -> anyhow::Result<()> {
+    let st = sudo_touchd::toggle_state(cfg, armed, forward, screenshots)?;
+    println!("{}", serde_json::to_string_pretty(&st)?);
+    Ok(())
+}
+
 fn reset(cfg: &Config) -> anyhow::Result<()> {
     let path = cfg.state_path();
     if path.exists() {
@@ -304,4 +369,48 @@ fn reset(cfg: &Config) -> anyhow::Result<()> {
         println!("note: paired-device history in the Worker becomes stale");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_status_qr_and_toggle() {
+        let cli = Cli::try_parse_from(["sudo-touchd", "status", "--json"]).unwrap();
+        assert!(matches!(cli.command, Command::Status { json: true }));
+
+        let cli = Cli::try_parse_from([
+            "sudo-touchd",
+            "qr",
+            "--png",
+            "/tmp/qr.png",
+            "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Qr { png: Some(_), json: true }
+        ));
+
+        let cli = Cli::try_parse_from([
+            "sudo-touchd",
+            "toggle",
+            "--armed",
+            "false",
+            "--forward",
+            "true",
+            "--screenshots",
+            "display",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Toggle { armed, forward, screenshots } => {
+                assert_eq!(armed, Some(false));
+                assert_eq!(forward, Some(true));
+                assert_eq!(screenshots.as_deref(), Some("display"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
 }

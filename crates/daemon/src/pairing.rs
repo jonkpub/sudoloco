@@ -86,6 +86,61 @@ pub fn render_qr(payload: &str) -> anyhow::Result<String> {
     Ok(text)
 }
 
+/// Render the payload as a crisp QR PNG image at `path` via `/usr/bin/qrencode`.
+pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let mut child = Command::new("/usr/bin/qrencode")
+        .arg("-s")
+        .arg("8")
+        .arg("-m")
+        .arg("2")
+        .arg("-o")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| anyhow!("spawning /usr/bin/qrencode: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(payload.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("qrencode failed ({}): {}", out.status, stderr.trim());
+    }
+    Ok(())
+}
+
+/// Structured JSON output for `sudo-touchd qr --json`.
+pub fn qr_output_json(
+    info: &PairingInfo,
+    png_path: Option<&std::path::Path>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "host_id": info.host_id,
+        "hostname": info.hostname,
+        "worker_url": info.worker_url,
+        "iroh_node_id": info.iroh_node_id,
+        "host_pubkey_b64": info.host_pubkey_b64,
+        "pairing_token": info.pairing_token,
+        "webauthn_rp_id": info.webauthn_rp_id,
+        "pairing_url": pairing_url(info),
+        "pairing_json": pairing_json(info),
+        "qr_payload": qr_payload(info),
+        "png_path": png_path.map(|p| p.display().to_string()),
+    })
+}
+
 /// Human-facing pairing banner.
 pub fn format_pairing_output(info: &PairingInfo) -> String {
     let mut out = String::new();

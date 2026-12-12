@@ -501,6 +501,8 @@ pub struct App {
     // QR Pairing & Setup sheet + Quick Shell (Ghostty-style runner)
     pub pair_sheet: rune_kit::SheetState,
     pub pair_input: TextEdit,
+    pub pwa_installed: bool,
+    pub browser_override: bool,
     pub shell_sheet: rune_kit::SheetState,
     pub shell: ShellState,
 
@@ -765,6 +767,8 @@ pub fn sample() -> App {
         passkey_enrolled: true,
         pair_sheet: rune_kit::SheetState::new(),
         pair_input: TextEdit::new(""),
+        pwa_installed: false,
+        browser_override: false,
         shell_sheet: rune_kit::SheetState::new(),
         shell: ShellState::default(),
         stream: StreamState::default(),
@@ -877,11 +881,17 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     pub fn with_handle(handle: rune::AppHandle<App>) -> Self {
         let mut s = sample();
-        // Auto-apply a `#/pair?...` QR URL opened straight from iPhone Camera.
+        s.pwa_installed = crate::bridge::is_standalone_pwa();
+        // Auto-apply a `#/pair?...` QR URL opened straight from iPhone Camera
+        // once inside the installed PWA; otherwise guide through Step 1 first.
         let hash = crate::bridge::read_pairing_hash();
         if !hash.is_empty() {
             s.pair_input.text = hash;
-            let _ = s.apply_pairing_text();
+            if s.in_pwa_pair_stage() {
+                let _ = s.apply_pairing_text();
+            } else {
+                drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+            }
         }
         let node = s.host.node_id.clone();
         s.net = Some(crate::net_wasm::connect(&node, handle.clone()));
@@ -1012,6 +1022,31 @@ impl App {
 
     pub fn show_toast(&mut self, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into() });
+    }
+
+    /// True once the user is running inside the installed PWA or explicitly
+    /// bypassed Step 1 via `continue_in_browser()`.
+    pub fn in_pwa_pair_stage(&self) -> bool {
+        self.pwa_installed || self.browser_override
+    }
+
+    /// Allow pairing directly from a browser tab without installing the PWA first.
+    pub fn continue_in_browser(&mut self) {
+        self.browser_override = true;
+        self.show_toast("Direct iroh mode — install PWA anytime for Push & Badges");
+    }
+
+    /// Re-check standalone PWA status (browser build) and report readiness.
+    pub fn refresh_pwa_status(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.pwa_installed = crate::bridge::is_standalone_pwa();
+        }
+        if self.in_pwa_pair_stage() {
+            self.show_toast("Installed PWA detected — scan QR again for direct iroh auth");
+        } else {
+            self.show_toast("Browser tab detected — Add to Home Screen for Push & Badges");
+        }
     }
 
     /// Parse & enroll `pair_input` cleanly into `hosts`, switch to it, and
@@ -1523,6 +1558,14 @@ pub const SCENES: &[Scene] = &[
     ("setup", |s: &mut App| {
         s.tab = Tab::Settings;
         s.link = Link::Direct { rtt_ms: 23 };
+        s.pwa_installed = true;
+        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+    }),
+    ("install_pwa", |s: &mut App| {
+        s.tab = Tab::Settings;
+        s.link = Link::Direct { rtt_ms: 23 };
+        s.pwa_installed = false;
+        s.browser_override = false;
         drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
     }),
 ];
@@ -1627,6 +1670,13 @@ mod tests {
                 }
                 "setup" => {
                     assert!(s.pair_sheet.is_open());
+                    assert!(s.in_pwa_pair_stage());
+                }
+                "install_pwa" => {
+                    assert!(s.pair_sheet.is_open());
+                    assert!(!s.pwa_installed);
+                    assert!(!s.browser_override);
+                    assert!(!s.in_pwa_pair_stage());
                 }
                 other => panic!("unknown scene {other}"),
             }
@@ -1759,5 +1809,26 @@ mod tests {
         assert_eq!(s.host.hostname, "mini-box");
         assert!(s.pair_input.text.is_empty());
         assert!(s.hosts.iter().any(|h| h.hostname == "mini-box"));
+    }
+
+    #[test]
+    fn onboarding_stage_one_to_browser_override_and_installed_pwa_stage_two() {
+        let mut s = sample();
+        assert!(!s.pwa_installed);
+        assert!(!s.browser_override);
+        assert!(!s.in_pwa_pair_stage());
+
+        s.continue_in_browser();
+        assert!(s.browser_override);
+        assert!(s.in_pwa_pair_stage());
+        assert_eq!(
+            s.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Direct iroh mode — install PWA anytime for Push & Badges")
+        );
+
+        // Installed standalone PWA enters Stage 2 directly.
+        let mut s2 = sample();
+        s2.pwa_installed = true;
+        assert!(s2.in_pwa_pair_stage());
     }
 }

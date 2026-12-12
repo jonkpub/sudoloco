@@ -326,3 +326,271 @@ pub fn unix_now() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+/// Paired device summary emitted by `sudo-touchd status --json` and `toggle`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PairedPeerStatus {
+    pub peer_node_id: String,
+    pub device_name: String,
+    pub webauthn_enrolled: bool,
+    pub capabilities: sudo_touch_protocol::PeerCapabilities,
+}
+
+/// Machine-readable status snapshot for `sudo-touchd status --json` and `toggle`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct DaemonStatus {
+    pub initialized: bool,
+    pub host_id: Option<String>,
+    pub hostname: String,
+    pub iroh_node_id: Option<String>,
+    pub disarmed: bool,
+    pub audit_seq: u64,
+    pub last_audit_hash: Option<String>,
+    pub active_pairing: bool,
+    pub worker_url: Option<String>,
+    pub webauthn_rp_id: String,
+    pub paired_peers: Vec<PairedPeerStatus>,
+    pub rules: NotificationRules,
+}
+
+impl DaemonStatus {
+    pub fn from_state(cfg: &Config, state: &state::State) -> anyhow::Result<Self> {
+        Ok(Self {
+            initialized: true,
+            host_id: Some(state.host_id.clone()),
+            hostname: state.hostname.clone(),
+            iroh_node_id: Some(state.iroh_node_id()?),
+            disarmed: state.disarmed,
+            audit_seq: state.audit_seq,
+            last_audit_hash: Some(state.last_audit_hash.clone()),
+            active_pairing: state.active_pairing_token.is_some(),
+            worker_url: cfg.worker_url.clone(),
+            webauthn_rp_id: cfg.webauthn_rp_id.clone(),
+            paired_peers: state
+                .paired_peers
+                .iter()
+                .map(|p| PairedPeerStatus {
+                    peer_node_id: p.peer_node_id.clone(),
+                    device_name: p.device_name.clone(),
+                    webauthn_enrolled: p.webauthn_cred_id.is_some(),
+                    capabilities: p.capabilities,
+                })
+                .collect(),
+            rules: state.rules.clone(),
+        })
+    }
+
+    pub fn uninitialized(cfg: &Config) -> Self {
+        Self {
+            initialized: false,
+            host_id: None,
+            hostname: cfg
+                .hostname_override
+                .clone()
+                .unwrap_or_else(system_hostname),
+            iroh_node_id: None,
+            disarmed: cfg.disarmed,
+            audit_seq: 0,
+            last_audit_hash: None,
+            active_pairing: false,
+            worker_url: cfg.worker_url.clone(),
+            webauthn_rp_id: cfg.webauthn_rp_id.clone(),
+            paired_peers: Vec::new(),
+            rules: NotificationRules::default(),
+        }
+    }
+}
+
+/// Build the daemon status without creating `state.json` if uninitialized.
+pub fn build_status(cfg: &Config) -> anyhow::Result<DaemonStatus> {
+    let path = cfg.state_path();
+    if !path.exists() {
+        return Ok(DaemonStatus::uninitialized(cfg));
+    }
+    let state = state::State::load(&path)?;
+    DaemonStatus::from_state(cfg, &state)
+}
+
+/// Parse `--screenshots <off|window|display>` into `ScreenshotMode`.
+pub fn parse_screenshot_mode(raw: &str) -> anyhow::Result<sudo_touch_protocol::ScreenshotMode> {
+    use sudo_touch_protocol::ScreenshotMode;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "disabled" => Ok(ScreenshotMode::Off),
+        "window" | "active_window" | "active-window" => Ok(ScreenshotMode::ActiveWindow),
+        "display" | "full_display" | "full-display" => Ok(ScreenshotMode::FullDisplay),
+        other => anyhow::bail!("invalid screenshot mode `{other}` (expected off|window|display)"),
+    }
+}
+
+fn load_or_init_cli_state(cfg: &Config) -> anyhow::Result<state::State> {
+    let hostname = cfg
+        .hostname_override
+        .clone()
+        .unwrap_or_else(system_hostname);
+    let mut state = state::State::load_or_init(&cfg.state_path(), &hostname)?;
+    if let Some(name) = &cfg.hostname_override
+        && state.hostname != *name
+    {
+        state.hostname = name.clone();
+    }
+    Ok(state)
+}
+
+/// Rotate the active pairing token, persist `state.json`, build `PairingInfo`,
+/// and optionally render a crisp QR PNG via `/usr/bin/qrencode`.
+pub fn generate_qr(
+    cfg: &Config,
+    png_path: Option<&std::path::Path>,
+) -> anyhow::Result<pairing::PairingInfo> {
+    let mut state = load_or_init_cli_state(cfg)?;
+    let token = state.new_pairing_token();
+    state.save(&cfg.state_path())?;
+    let info = pairing::PairingInfo {
+        host_id: state.host_id.clone(),
+        hostname: state.hostname.clone(),
+        worker_url: cfg.worker_url.clone(),
+        iroh_node_id: state.iroh_node_id()?,
+        host_pubkey_b64: state.host_pubkey_b64()?,
+        pairing_token: token,
+        webauthn_rp_id: cfg.webauthn_rp_id.clone(),
+    };
+    if let Some(path) = png_path {
+        let payload = pairing::qr_payload(&info);
+        pairing::render_qr_png(&payload, path)?;
+    }
+    Ok(info)
+}
+
+/// Update `disarmed`, `rules.forward_enabled`, and/or `rules.screenshot_mode`,
+/// persist `state.json`, and return the updated `DaemonStatus`.
+pub fn toggle_state(
+    cfg: &Config,
+    armed: Option<bool>,
+    forward: Option<bool>,
+    screenshots: Option<&str>,
+) -> anyhow::Result<DaemonStatus> {
+    let mut state = load_or_init_cli_state(cfg)?;
+    if let Some(armed) = armed {
+        state.disarmed = !armed;
+    }
+    if let Some(forward) = forward {
+        state.rules.forward_enabled = forward;
+    }
+    if let Some(mode) = screenshots {
+        state.rules.screenshot_mode = parse_screenshot_mode(mode)?;
+    }
+    state.save(&cfg.state_path())?;
+    DaemonStatus::from_state(cfg, &state)
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use sudo_touch_protocol::{PeerCapabilities, ScreenshotMode};
+
+    fn test_cfg(tag: &str) -> (PathBuf, Config) {
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-cli-{tag}-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: Some("https://hub.example.workers.dev".into()),
+            webauthn_rp_id: "hub.example.workers.dev".into(),
+            hostname_override: Some("semac-test".into()),
+            disarmed: false,
+        };
+        (dir, cfg)
+    }
+
+    #[test]
+    fn status_json_works_when_uninitialized_and_initialized() {
+        let (dir, cfg) = test_cfg("status");
+        let uninit = build_status(&cfg).unwrap();
+        assert!(!uninit.initialized);
+        assert!(uninit.host_id.is_none());
+        assert!(uninit.iroh_node_id.is_none());
+        assert_eq!(uninit.hostname, "semac-test");
+        assert_eq!(uninit.audit_seq, 0);
+        assert!(uninit.paired_peers.is_empty());
+        let val: serde_json::Value = serde_json::to_value(&uninit).unwrap();
+        assert_eq!(val["initialized"], false);
+        assert!(val["host_id"].is_null());
+        assert!(val["iroh_node_id"].is_null());
+
+        // Initialize state and add a peer
+        let mut st = state::State::new("semac-test").unwrap();
+        let expected_node_id = st.iroh_node_id().unwrap();
+        assert_eq!(expected_node_id.len(), 64);
+        st.upsert_peer(state::PairedPeer {
+            peer_node_id: "ab".repeat(32),
+            device_name: "iPhone".into(),
+            webauthn_cred_id: Some("cred-1".into()),
+            webauthn_pubkey_b64: None,
+            capabilities: PeerCapabilities::default(),
+        });
+        st.save(&cfg.state_path()).unwrap();
+
+        let init = build_status(&cfg).unwrap();
+        assert!(init.initialized);
+        assert_eq!(init.host_id.as_deref(), Some(st.host_id.as_str()));
+        assert_eq!(init.iroh_node_id.as_deref(), Some(expected_node_id.as_str()));
+        assert_eq!(init.paired_peers.len(), 1);
+        assert!(init.paired_peers[0].webauthn_enrolled);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qr_command_initializes_rotates_token_and_writes_png() {
+        let (dir, cfg) = test_cfg("qr");
+        let png = dir.join("out/pair.png");
+
+        let info1 = generate_qr(&cfg, Some(&png)).unwrap();
+        assert!(cfg.state_path().exists());
+        assert!(png.exists());
+        let png_bytes = std::fs::read(&png).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let json_out = pairing::qr_output_json(&info1, Some(&png));
+        assert_eq!(json_out["iroh_node_id"], info1.iroh_node_id);
+        assert!(json_out["pairing_url"].as_str().unwrap().contains(&info1.iroh_node_id));
+        assert_eq!(json_out["qr_payload"], pairing::qr_payload(&info1));
+        assert_eq!(json_out["png_path"], png.display().to_string());
+
+        // Rotating QR updates active_pairing_token while keeping node_id stable.
+        let info2 = generate_qr(&cfg, None).unwrap();
+        assert_eq!(info1.iroh_node_id, info2.iroh_node_id);
+        assert_ne!(info1.pairing_token, info2.pairing_token);
+        let loaded = state::State::load(&cfg.state_path()).unwrap();
+        assert!(loaded.pairing_token_matches(&info2.pairing_token));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_updates_disarmed_forward_and_screenshots_and_persists() {
+        let (dir, cfg) = test_cfg("toggle");
+        let s1 = toggle_state(&cfg, Some(false), Some(false), Some("off")).unwrap();
+        assert!(s1.initialized);
+        assert!(s1.disarmed);
+        assert!(!s1.rules.forward_enabled);
+        assert_eq!(s1.rules.screenshot_mode, ScreenshotMode::Off);
+
+        let s2 = toggle_state(&cfg, Some(true), None, Some("display")).unwrap();
+        assert!(!s2.disarmed);
+        assert!(!s2.rules.forward_enabled);
+        assert_eq!(s2.rules.screenshot_mode, ScreenshotMode::FullDisplay);
+
+        let s3 = toggle_state(&cfg, None, Some(true), Some("window")).unwrap();
+        assert!(!s3.disarmed);
+        assert!(s3.rules.forward_enabled);
+        assert_eq!(s3.rules.screenshot_mode, ScreenshotMode::ActiveWindow);
+
+        assert!(toggle_state(&cfg, None, None, Some("invalid")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

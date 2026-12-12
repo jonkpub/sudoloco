@@ -318,6 +318,13 @@
     return Notification.permission;
   }
 
+  function isStandalonePwa() {
+    return Boolean(
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      navigator.standalone === true,
+    );
+  }
+
   function readPairingHash() {
     const h = window.location.hash || '';
     if (!h.startsWith('#/pair?')) return '';
@@ -383,6 +390,7 @@
     pushSubscribe,
     pushWake,
     notificationStatus,
+    isStandalonePwa,
     setAppBadge,
     readPairingHash,
     scanQrCode,

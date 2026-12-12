@@ -546,7 +546,9 @@ fn quick_shell_footer(s: &App, k: &rune_kit::Kit) -> El {
     row().w_full().gap(8.0).center_y().child(input).child(run_btn)
 }
 
-/// Guided 3-step setup sheet: 1. QR Link Host, 2. Face ID Passkey, 3. Push & App Badges.
+/// Guided two-step phone onboarding sheet:
+/// - Step 1 (`!s.in_pwa_pair_stage()`): Browser Tab → Install PWA.
+/// - Step 2 (`s.in_pwa_pair_stage()`): Installed PWA → Scan QR Again for Direct iroh Auth + Face ID + Push.
 fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().key("pair-sheet-body").w_full().gap(12.0);
 
@@ -586,7 +588,65 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
             ),
     );
 
-    // Step 1: QR Pairing
+    if !s.in_pwa_pair_stage() {
+        let guide = col()
+            .key("install-pwa-guide")
+            .w_full()
+            .gap(10.0)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text("Step 1 of 2 · Install PWA")
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base)
+                            .wrap()
+                            .grow(1.0),
+                    )
+                    .child(Badge::new("BROWSER TAB").variant(BadgeVariant::Warning).build(k)),
+            )
+            .child(
+                text("Open in iOS Safari: tap Share (↑) → Add to Home Screen (required by iOS for push wakes, persistent auth keys, and app icon badges), or Android/Desktop Chrome: Install App.")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap(),
+            )
+            .child(
+                text("Next: Launch sudoloco from your Home Screen and scan the terminal QR one more time to bind direct iroh + Face ID auth.")
+                    .font(k.ty.small)
+                    .color(k.c.text_base)
+                    .wrap(),
+            )
+            .child(
+                Button::new("Check Install Status / Refresh")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Regular)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.refresh_pwa_status();
+                        tx.instant();
+                    })
+                    .build(k)
+                    .key("pwa-recheck-btn"),
+            )
+            .child(
+                Button::new("Continue in browser (no push badges)")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.continue_in_browser();
+                        tx.instant();
+                    })
+                    .build(k)
+                    .key("browser-continue-btn"),
+            );
+        return body.child(card(guide, k));
+    }
+
+    // Step 1 (of Stage 2): Scan QR Again for Direct iroh Auth
     let s1_badge = Badge::new(format!("{} HOST(S)", s.hosts.len()))
         .variant(BadgeVariant::Success)
         .build(k);
@@ -605,7 +665,12 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("1 · Link Host via QR").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(
+                    text("1 · Scan QR Again for Direct iroh Auth")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .wrap(),
+                )
                 .child(el().grow(1.0))
                 .child(s1_badge),
         )
@@ -647,7 +712,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
         );
     body = body.child(card(step1, k));
 
-    // Step 2: Face ID Passkey
+    // Step 2: Enroll Face ID Passkey
     let step2 = col()
         .w_full()
         .gap(8.0)
@@ -656,7 +721,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("2 · Face ID Passkey").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text("2 · Enroll Face ID Passkey").font(k.ty.ui_medium).color(k.c.text_base))
                 .child(el().grow(1.0))
                 .child(
                     Badge::new(if s.passkey_enrolled { "ENROLLED" } else { "NEEDED" })
@@ -689,7 +754,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
         );
     body = body.child(card(step2, k));
 
-    // Step 3: Push & App Icon Badges
+    // Step 3: Enable Push & App Icon Badges
     let step3 = col()
         .w_full()
         .gap(8.0)
@@ -698,7 +763,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text("3 · Push & App Icon Badges").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text("3 · Enable Push & App Icon Badges").font(k.ty.ui_medium).color(k.c.text_base))
                 .child(el().grow(1.0))
                 .child(
                     Badge::new(if s.push_subscribed {
@@ -2664,6 +2729,7 @@ mod tests {
                 "live_peek" => "voxl-frame",
                 "shell" => "shell-terminal",
                 "setup" => "pair-sheet-body",
+                "install_pwa" => "install-pwa-guide",
                 other => panic!("unknown scene {other}"),
             };
             assert!(
@@ -2979,5 +3045,26 @@ mod tests {
         // Native previews simulate the instant direct-iroh fetch.
         assert!(rt.state.pending[0].context.complete());
         assert!(rt.state.pending[0].context.approx_bytes > 0);
+    }
+
+    #[test]
+    fn install_pwa_step_one_transitions_to_stage_two_via_browser_override() {
+        let mut rt = settled(Some("install_pwa"));
+        assert!(rt.presented("install-pwa-guide").is_some());
+        assert!(rt.presented("pwa-recheck-btn").is_some());
+        assert!(rt.presented("pair-url-input").is_none());
+
+        let (x, y) = rt.find("browser-continue-btn").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.browser_override);
+        assert!(rt.state.in_pwa_pair_stage());
+        assert!(rt.presented("install-pwa-guide").is_none());
+        assert!(rt.presented("pair-url-input").is_some());
+        assert!(rt.presented("enroll-passkey-btn").is_some());
+        assert!(rt.presented("enable-push-btn").is_some());
     }
 }
