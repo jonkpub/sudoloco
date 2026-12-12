@@ -1,0 +1,713 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+pub const IROH_ALPN: &[u8] = b"/sudo-touch/1";
+pub const ENVELOPE_VERSION: u8 = 1;
+pub const GENESIS_HASH: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+#[derive(Debug, Error)]
+pub enum ProtocolError {
+    #[error("invalid base64: {0}")]
+    Base64(#[from] base64::DecodeError),
+    #[error("invalid json: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("crypto error: {0}")]
+    Crypto(String),
+    #[error("audit chain error: {0}")]
+    AuditChain(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncryptedEnvelope {
+    pub version: u8,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+    pub sender_pubkey_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowContext {
+    pub class_name: String,
+    pub title: String,
+    pub workspace: Option<String>,
+    pub at: Option<[i32; 2]>,
+    pub size: Option<[i32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SudoRequestPayload {
+    pub id: String,
+    pub host_id: String,
+    pub hostname: String,
+    pub user: String,
+    pub ruser: String,
+    pub command: String,
+    pub cwd: String,
+    pub process_chain: Vec<String>,
+    pub active_window: Option<WindowContext>,
+    pub screenshot_id: Option<String>,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub webauthn_challenge_b64: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionMethod {
+    FaceIdIroh,
+    DeniedByUser,
+    Timeout,
+    OfflineFailFast,
+    Disarmed,
+    NoPasskey,
+    LocalFallback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SudoDecision {
+    pub request_id: String,
+    pub approved: bool,
+    pub reason: String,
+    pub method: DecisionMethod,
+    pub decided_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuditRecord {
+    pub seq: u64,
+    pub prev_hash: String,
+    pub hash: String,
+    pub host_sig: String,
+    pub request: SudoRequestPayload,
+    pub decision: SudoDecision,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationPriority {
+    Priority,
+    Normal,
+    Muted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DesktopNotification {
+    pub id: String,
+    pub host_id: String,
+    pub app_name: String,
+    pub summary: String,
+    pub body: String,
+    pub urgency: u8,
+    pub priority: NotificationPriority,
+    pub timestamp: u64,
+    pub read: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotMode {
+    Off,
+    ActiveWindow,
+    FullDisplay,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRule {
+    Priority,
+    Normal,
+    Muted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuietHours {
+    pub enabled: bool,
+    pub start_hour: u8,
+    pub end_hour: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NotificationRules {
+    pub forward_enabled: bool,
+    pub fail_fast_offline: bool,
+    pub quiet_hours: Option<QuietHours>,
+    pub screenshot_mode: ScreenshotMode,
+    pub screenshot_blocklist: Vec<String>,
+    pub screenshot_ttl_hours: u32,
+    pub app_rules: BTreeMap<String, AppRule>,
+    #[serde(default)]
+    pub archive_screenshots_offline: bool,
+    #[serde(default)]
+    pub allow_remote_input: bool,
+    #[serde(default)]
+    pub policy_script: Option<String>,
+}
+
+impl Default for NotificationRules {
+    fn default() -> Self {
+        Self {
+            forward_enabled: true,
+            fail_fast_offline: true,
+            quiet_hours: Some(QuietHours {
+                enabled: false,
+                start_hour: 23,
+                end_hour: 7,
+            }),
+            screenshot_mode: ScreenshotMode::ActiveWindow,
+            screenshot_blocklist: vec![
+                "deadbolt".to_string(),
+                "1password".to_string(),
+                "keepassxc".to_string(),
+                "bitwarden".to_string(),
+                "gnome-keyring".to_string(),
+            ],
+            screenshot_ttl_hours: 24,
+            app_rules: BTreeMap::new(),
+            archive_screenshots_offline: false,
+            allow_remote_input: false,
+            policy_script: None,
+        }
+    }
+}
+
+impl NotificationRules {
+    pub fn classify_app(&self, app_name: &str) -> AppRule {
+        let key = app_name.trim().to_ascii_lowercase();
+        for (rule_key, rule) in &self.app_rules {
+            if rule_key.to_ascii_lowercase() == key {
+                return *rule;
+            }
+        }
+        AppRule::Normal
+    }
+
+    pub fn is_window_blocked(&self, window: Option<&WindowContext>) -> bool {
+        let Some(win) = window else {
+            return false;
+        };
+        let class_l = win.class_name.to_ascii_lowercase();
+        let title_l = win.title.to_ascii_lowercase();
+        self.screenshot_blocklist.iter().any(|pat| {
+            let p = pat.trim().to_ascii_lowercase();
+            !p.is_empty() && (class_l.contains(&p) || title_l.contains(&p))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamMode {
+    ActiveWindow,
+    FullDisplay,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InputEvent {
+    PointerMove { x_norm: f32, y_norm: f32 },
+    PointerDown { x_norm: f32, y_norm: f32, button: u8 },
+    PointerUp { x_norm: f32, y_norm: f32, button: u8 },
+    Scroll { dx: f32, dy: f32 },
+    KeyDown { key: String },
+    KeyUp { key: String },
+    ClipboardPaste { text: String },
+}
+
+/// Messages carried strictly over the direct `iroh` QUIC stream (ALPN `/sudo-touch/1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IrohMessage {
+    Hello {
+        peer_name: String,
+        protocol_version: u8,
+    },
+    PendingRequests {
+        requests: Vec<SudoRequestPayload>,
+    },
+    ApproveWebAuthn {
+        request_id: String,
+        credential_id: String,
+        authenticator_data_b64: String,
+        client_data_json_b64: String,
+        signature_b64: String,
+    },
+    DenyRequest {
+        request_id: String,
+    },
+    DecisionResult {
+        request_id: String,
+        accepted: bool,
+        message: String,
+    },
+    // Phase 2: Skip-R2 direct context & Brain-coordinated P2P transfer
+    ContextFetch {
+        request_id: String,
+    },
+    ContextBlob {
+        request_id: String,
+        mime: String,
+        chunk_idx: u32,
+        total_chunks: u32,
+        data_b64: String,
+    },
+    PeerTransferOffer {
+        transfer_id: String,
+        from_node_id: String,
+        to_node_id: String,
+        filename: String,
+        size_bytes: u64,
+        sha256: String,
+    },
+    PeerTransferAccept {
+        transfer_id: String,
+    },
+    PeerTransferChunk {
+        transfer_id: String,
+        chunk_idx: u32,
+        total_chunks: u32,
+        data_b64: String,
+    },
+    // Phase 3: voxl-style Live Peek stream over iroh
+    StreamStart {
+        mode: StreamMode,
+        max_fps: u8,
+        max_width: u16,
+    },
+    StreamStop,
+    StreamFrame {
+        seq: u64,
+        ts_us: u64,
+        width: u16,
+        height: u16,
+        keyframe: bool,
+        codec: String,
+        data_b64: String,
+    },
+    StreamInput {
+        event: InputEvent,
+    },
+    // Phase 4: psychoscript suspend/resume VM teleport
+    VmTeleport {
+        vm_id: String,
+        title: String,
+        snapshot_b64: String,
+        metadata_json: String,
+    },
+    VmResume {
+        vm_id: String,
+        snapshot_b64: String,
+        approved: bool,
+    },
+    VaultRpc {
+        call_id: String,
+        action: String,
+        payload_json: String,
+    },
+    VaultRpcResult {
+        call_id: String,
+        ok: bool,
+        payload_json: String,
+    },
+    PairComplete {
+        pairing_token: String,
+        device_name: String,
+        peer_node_id: String,
+        webauthn_cred_id: Option<String>,
+        webauthn_pubkey_b64: Option<String>,
+    },
+    PairAck {
+        host_id: String,
+        hostname: String,
+        e2ee_key_b64: String,
+    },
+    Ping {
+        ts: u64,
+    },
+    Pong {
+        ts: u64,
+    },
+}
+
+/// PAM Unix socket IPC request (`pam-helper` -> `sudo-touchd`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PamSocketRequest {
+    pub user: String,
+    pub ruser: String,
+    pub tty: String,
+    pub command: String,
+    pub cwd: String,
+    pub pid: u32,
+    pub process_chain: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PamSocketResponse {
+    pub approved: bool,
+    pub reason: String,
+}
+
+/// User agent IPC (`sudo-touchd` <-> `sudo-touch-agent`)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentIpcMessage {
+    NotificationEvent(DesktopNotification),
+    ContextRequest {
+        request_id: String,
+        screenshot_mode: ScreenshotMode,
+        blocklist: Vec<String>,
+    },
+    ContextResponse {
+        request_id: String,
+        active_window: Option<WindowContext>,
+        screenshot_bytes_b64: Option<String>,
+        blocked_by_policy: bool,
+    },
+    RulesUpdated(NotificationRules),
+    StreamStart {
+        mode: StreamMode,
+        max_fps: u8,
+        max_width: u16,
+        blocklist: Vec<String>,
+    },
+    StreamStop,
+    StreamFrame {
+        seq: u64,
+        ts_us: u64,
+        width: u16,
+        height: u16,
+        keyframe: bool,
+        codec: String,
+        data_b64: String,
+    },
+    StreamBlocked {
+        reason: String,
+    },
+    StreamInput {
+        event: InputEvent,
+    },
+    VaultBridgeRequest {
+        call_id: String,
+        action: String,
+        payload_json: String,
+    },
+    VaultBridgeResponse {
+        call_id: String,
+        ok: bool,
+        payload_json: String,
+    },
+}
+
+pub fn seal_bytes(
+    key_bytes: &[u8; 32],
+    sender_pubkey: &[u8; 32],
+    plaintext: &[u8],
+) -> Result<EncryptedEnvelope, ProtocolError> {
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key_bytes));
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|e| ProtocolError::Crypto(format!("rng failed: {e}")))?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| ProtocolError::Crypto(format!("encrypt failed: {e}")))?;
+
+    Ok(EncryptedEnvelope {
+        version: ENVELOPE_VERSION,
+        nonce_b64: B64.encode(nonce_bytes),
+        ciphertext_b64: B64.encode(ciphertext),
+        sender_pubkey_b64: B64.encode(sender_pubkey),
+    })
+}
+
+pub fn open_bytes(
+    key_bytes: &[u8; 32],
+    env: &EncryptedEnvelope,
+) -> Result<Vec<u8>, ProtocolError> {
+    if env.version != ENVELOPE_VERSION {
+        return Err(ProtocolError::Crypto(format!(
+            "unsupported envelope version {}",
+            env.version
+        )));
+    }
+    let nonce_vec = B64.decode(&env.nonce_b64)?;
+    if nonce_vec.len() != 12 {
+        return Err(ProtocolError::Crypto("invalid nonce length".into()));
+    }
+    let ct = B64.decode(&env.ciphertext_b64)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key_bytes));
+    cipher
+        .decrypt(Nonce::from_slice(&nonce_vec), ct.as_slice())
+        .map_err(|_| ProtocolError::Crypto("decryption failed".into()))
+}
+
+pub fn seal_json<T: Serialize>(
+    key_bytes: &[u8; 32],
+    sender_pubkey: &[u8; 32],
+    value: &T,
+) -> Result<EncryptedEnvelope, ProtocolError> {
+    let raw = serde_json::to_vec(value)?;
+    seal_bytes(key_bytes, sender_pubkey, &raw)
+}
+
+pub fn open_json<T: for<'de> Deserialize<'de>>(
+    key_bytes: &[u8; 32],
+    env: &EncryptedEnvelope,
+) -> Result<T, ProtocolError> {
+    let raw = open_bytes(key_bytes, env)?;
+    Ok(serde_json::from_slice(&raw)?)
+}
+
+#[derive(Serialize)]
+struct AuditHashBody<'a> {
+    seq: u64,
+    prev_hash: &'a str,
+    request: &'a SudoRequestPayload,
+    decision: &'a SudoDecision,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+}
+
+pub fn compute_audit_hash(
+    seq: u64,
+    prev_hash: &str,
+    request: &SudoRequestPayload,
+    decision: &SudoDecision,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+) -> Result<String, ProtocolError> {
+    let body = serde_json::to_vec(&AuditHashBody {
+        seq,
+        prev_hash,
+        request,
+        decision,
+        exit_code,
+        duration_ms,
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(&body);
+    let digest = hasher.finalize();
+    Ok(hex_encode(&digest))
+}
+
+pub fn sign_audit_record(
+    signing_key: &SigningKey,
+    seq: u64,
+    prev_hash: &str,
+    request: SudoRequestPayload,
+    decision: SudoDecision,
+    exit_code: Option<i32>,
+    duration_ms: Option<u64>,
+) -> Result<AuditRecord, ProtocolError> {
+    let hash = compute_audit_hash(seq, prev_hash, &request, &decision, exit_code, duration_ms)?;
+    let sig: Signature = signing_key.sign(hash.as_bytes());
+    Ok(AuditRecord {
+        seq,
+        prev_hash: prev_hash.to_string(),
+        hash,
+        host_sig: B64.encode(sig.to_bytes()),
+        request,
+        decision,
+        exit_code,
+        duration_ms,
+    })
+}
+
+pub fn verify_chain(
+    records: &[AuditRecord],
+    host_pubkey: &VerifyingKey,
+) -> Result<(), ProtocolError> {
+    let mut expected_prev = GENESIS_HASH.to_string();
+    let base_seq = records.first().map_or(1, |r| r.seq);
+
+    for (idx, rec) in records.iter().enumerate() {
+        let expected_seq = base_seq + idx as u64;
+        if idx == 0 && rec.seq == 1 && rec.prev_hash != GENESIS_HASH {
+            return Err(ProtocolError::AuditChain(
+                "first record must link to genesis hash".into(),
+            ));
+        }
+        if idx > 0 && rec.prev_hash != expected_prev {
+            return Err(ProtocolError::AuditChain(format!(
+                "broken prev_hash at seq {}",
+                rec.seq
+            )));
+        }
+        if rec.seq != expected_seq {
+            return Err(ProtocolError::AuditChain(format!(
+                "non-contiguous seq: expected {}, got {}",
+                expected_seq, rec.seq
+            )));
+        }
+        let recomputed = compute_audit_hash(
+            rec.seq,
+            &rec.prev_hash,
+            &rec.request,
+            &rec.decision,
+            rec.exit_code,
+            rec.duration_ms,
+        )?;
+        if recomputed != rec.hash {
+            return Err(ProtocolError::AuditChain(format!(
+                "hash mismatch at seq {}",
+                rec.seq
+            )));
+        }
+        let sig_bytes = B64.decode(&rec.host_sig)?;
+        let sig_arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| ProtocolError::AuditChain("invalid signature length".into()))?;
+        let sig = Signature::from_bytes(&sig_arr);
+        host_pubkey
+            .verify(rec.hash.as_bytes(), &sig)
+            .map_err(|_| {
+                ProtocolError::AuditChain(format!("invalid host signature at seq {}", rec.seq))
+            })?;
+
+        expected_prev = rec.hash.clone();
+    }
+    Ok(())
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_req(id: &str) -> SudoRequestPayload {
+        SudoRequestPayload {
+            id: id.into(),
+            host_id: "host-1".into(),
+            hostname: "semac".into(),
+            user: "root".into(),
+            ruser: "jon".into(),
+            command: "sudo id".into(),
+            cwd: "/home/jon".into(),
+            process_chain: vec!["antigravity".into(), "bash".into(), "sudo id".into()],
+            active_window: Some(WindowContext {
+                class_name: "ghostty".into(),
+                title: "jon@semac".into(),
+                workspace: Some("1".into()),
+                at: Some([0, 0]),
+                size: Some([1200, 800]),
+            }),
+            screenshot_id: None,
+            created_at: 1_700_000_000,
+            expires_at: 1_700_000_060,
+            webauthn_challenge_b64: "Y2hhbGxlbmdl".into(),
+        }
+    }
+
+    fn sample_dec(id: &str, approved: bool) -> SudoDecision {
+        SudoDecision {
+            request_id: id.into(),
+            approved,
+            reason: if approved { "ok".into() } else { "denied".into() },
+            method: if approved {
+                DecisionMethod::FaceIdIroh
+            } else {
+                DecisionMethod::DeniedByUser
+            },
+            decided_at: 1_700_000_005,
+        }
+    }
+
+    #[test]
+    fn e2ee_round_trip_and_tamper_detection() {
+        let key = [42u8; 32];
+        let pubkey = [7u8; 32];
+        let req = sample_req("req-1");
+        let mut env = seal_json(&key, &pubkey, &req).unwrap();
+        let decoded: SudoRequestPayload = open_json(&key, &env).unwrap();
+        assert_eq!(decoded, req);
+
+        // Tamper ciphertext
+        let mut bytes = B64.decode(&env.ciphertext_b64).unwrap();
+        bytes[0] ^= 0xff;
+        env.ciphertext_b64 = B64.encode(bytes);
+        assert!(open_json::<SudoRequestPayload>(&key, &env).is_err());
+    }
+
+    #[test]
+    fn audit_chain_verifies_and_detects_tamper() {
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let pk = sk.verifying_key();
+
+        let r1 = sign_audit_record(
+            &sk,
+            1,
+            GENESIS_HASH,
+            sample_req("r1"),
+            sample_dec("r1", true),
+            Some(0),
+            Some(42),
+        )
+        .unwrap();
+        let r2 = sign_audit_record(
+            &sk,
+            2,
+            &r1.hash,
+            sample_req("r2"),
+            sample_dec("r2", false),
+            None,
+            None,
+        )
+        .unwrap();
+
+        verify_chain(&[r1.clone(), r2.clone()], &pk).unwrap();
+
+        let mut tampered = r2.clone();
+        tampered.request.command = "sudo rm -rf /".into();
+        assert!(verify_chain(&[r1, tampered], &pk).is_err());
+    }
+
+    #[test]
+    fn screenshot_blocklist_and_app_rules() {
+        let mut rules = NotificationRules::default();
+        rules.app_rules.insert("Slack".into(), AppRule::Muted);
+        rules.app_rules.insert("Antigravity".into(), AppRule::Priority);
+
+        assert_eq!(rules.classify_app("slack"), AppRule::Muted);
+        assert_eq!(rules.classify_app("antigravity"), AppRule::Priority);
+        assert_eq!(rules.classify_app("Firefox"), AppRule::Normal);
+
+        let blocked_win = WindowContext {
+            class_name: "Deadbolt".into(),
+            title: "Vault".into(),
+            workspace: None,
+            at: None,
+            size: None,
+        };
+        assert!(rules.is_window_blocked(Some(&blocked_win)));
+
+        let safe_win = WindowContext {
+            class_name: "ghostty".into(),
+            title: "cargo test".into(),
+            workspace: None,
+            at: None,
+            size: None,
+        };
+        assert!(!rules.is_window_blocked(Some(&safe_win)));
+    }
+}

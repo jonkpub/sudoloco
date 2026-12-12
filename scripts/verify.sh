@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# End-to-end verification suite for sudo-touch-v2.
+# Runs Rust unit/integration tests, optional deadbolt-plugin tests, workspace
+# clippy, the Rune+iroh WASM PWA build, headless UI preview renders, Cloudflare
+# Worker checks, and installer dry-runs.
+
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+export CARGO_PROFILE_DEV_DEBUG=0
+
+echo "==> 1/7 Rust workspace tests"
+cargo test --workspace
+
+echo "==> 2/7 Agent Deadbolt plugin tests"
+cargo test -p sudo-touch-agent --features deadbolt-plugin
+
+echo "==> 3/7 Workspace clippy"
+cargo clippy --workspace --all-targets -- -D warnings
+
+echo "==> 4/7 Rune + iroh WASM PWA build"
+./scripts/build-web.sh
+for f in app.js app_bg.wasm bridge.js index.html manifest.webmanifest sw.js icon.svg; do
+    test -f "dist/web/$f" || { echo "missing dist/web/$f" >&2; exit 1; }
+done
+test -d "dist/web/snippets" || { echo "missing dist/web/snippets" >&2; exit 1; }
+
+echo "==> 5/7 Headless Rune preview renders"
+cargo run -p sudo-touch-app --bin headless_preview
+for img in feed.png audit.png deadbolt.png settings.png live_peek.png; do
+    test -s "target/preview/$img" || { echo "missing target/preview/$img" >&2; exit 1; }
+done
+
+echo "==> 6/7 Cloudflare Worker typecheck, tests & cf build"
+(
+    cd worker
+    npm run typecheck
+    npm test
+    npx cf build
+)
+
+echo "==> 7/7 Installer / uninstaller dry-run checks"
+./scripts/install.sh --dry-run >/dev/null
+./scripts/uninstall.sh --dry-run >/dev/null
+
+echo "ALL CHECKS PASSED."

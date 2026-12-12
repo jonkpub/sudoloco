@@ -1,0 +1,24 @@
+import type { UserHubDO } from "./hub_do.ts";
+
+/**
+ * Bindings for the sudo-touch control & history plane.
+ *
+ * SECURITY INVARIANT: nothing in this plane carries sudo approval commands,
+ * WebAuthn assertions, auth tokens, or Deadbolt secrets. All persisted and
+ * relayed payloads are opaque AES-256-GCM `EncryptedEnvelope`s produced by
+ * the host; the Worker and `UserHubDO` never hold the key.
+ */
+export interface Env {
+  /** Per-user hub: SQLite audit log, notifications, rules, push subs. */
+  USER_HUB: DurableObjectNamespace<UserHubDO>;
+  /** Opaque encrypted screenshot blobs (`screenshots/<host_id>/<id>.enc`). */
+  SCREENSHOTS_R2: R2Bucket;
+  /** Static PWA assets served from ../dist/web. */
+  ASSETS: Fetcher;
+  /** base64url 65-byte raw EC P-256 public key (also served at /api/push/vapid). */
+  VAPID_PUBLIC_KEY: string;
+  /** base64(DER PKCS#8) EC P-256 private key used to sign VAPID JWTs. */
+  VAPID_PRIVATE_KEY: string;
+  /** `mailto:` contact embedded in VAPID JWTs. */
+  VAPID_SUBJECT: string;
+}

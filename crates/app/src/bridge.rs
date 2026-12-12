@@ -1,0 +1,221 @@
+//! The browser JS bridge: WebAuthn (Face ID) assertions, Web Push (blind wakes),
+//! WebCrypto AES-256-GCM envelope decryption, and the service worker.
+//!
+//! The JavaScript implementations live in `web/bridge.js`, loaded by `index.html`
+//! before `app.js`; this module only declares the surface Rust calls.
+
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen]
+extern "C" {
+    /// `stBridge.webauthnAssert(challengeB64, rpId) -> Promise<json>`.
+    ///
+    /// Produces a platform-authenticator assertion for the paired host's
+    /// WebAuthn challenge. Resolves with a JSON object of base64 fields:
+    /// `credentialId`, `authenticatorData`, `clientDataJSON`, `signature`.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "webauthnAssert")]
+    fn webauthn_assert_js(challenge_b64: &str, rp_id: &str) -> js_sys::Promise;
+
+    /// `stBridge.pushSubscribe() -> Promise<summary>`: fetches the VAPID key from
+    /// `/api/push/vapid`, subscribes via the PushManager, and POSTs the
+    /// subscription to `/api/push/subscribe`.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "pushSubscribe")]
+    fn push_subscribe_js() -> js_sys::Promise;
+
+    /// `stBridge.pushWake() -> Promise<summary>`: POSTs a blind test wake to
+    /// `/api/push/wake` — `{ type: "wake", kind: "notification", id }` and
+    /// nothing else.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "pushWake")]
+    fn push_wake_js() -> js_sys::Promise;
+
+    /// `stBridge.decryptEnvelope(rawKeyB64, nonceB64, ctB64) -> Promise<plaintext>`:
+    /// AES-256-GCM decryption of an `EncryptedEnvelope` with the browser's
+    /// `crypto.subtle`, for data fanned out through the Cloudflare DO.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "decryptEnvelope")]
+    fn decrypt_envelope_js(raw_key_b64: &str, nonce_b64: &str, ct_b64: &str) -> js_sys::Promise;
+
+    /// `stBridge.sleep(ms) -> Promise`: a `setTimeout` promise for keepalive loops.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "sleep")]
+    fn sleep_js(ms: f64) -> js_sys::Promise;
+
+    /// `stBridge.nowSecs() -> number`: `Date.now() / 1000`, for expiry math.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "nowSecs")]
+    fn now_secs_js() -> f64;
+
+    // # voxl Live Peek (Phase 3)
+
+    /// `stBridge.streamLayout(x, y, w, h)`: positions — and shows, on first call —
+    /// the overlay `<canvas id="voxl-canvas">` exactly over the Live Peek sheet's
+    /// frame area. The rect comes from `El::on_layout_tx` in view points, which on
+    /// the web host are CSS pixels, so no further mapping is needed.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamLayout")]
+    fn stream_layout_js(x: f32, y: f32, w: f32, h: f32);
+
+    /// `stBridge.streamFrame(seq, tsUs, width, height, keyframe, codec, dataB64)`:
+    /// decodes one `IrohMessage::StreamFrame` onto the overlay canvas — H.264 via a
+    /// WebCodecs `VideoDecoder` (`avc1.42001f`), JPEG via `createImageBitmap`.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamFrame")]
+    fn stream_frame_js(
+        seq: f64,
+        ts_us: f64,
+        width: f32,
+        height: f32,
+        keyframe: bool,
+        codec: &str,
+        data_b64: &str,
+    );
+
+    /// `stBridge.streamHide()`: hides the overlay canvas and closes the decoder.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamHide")]
+    fn stream_hide_js();
+
+    /// `stBridge.streamSetInput(enabled)`: gates remote-input capture on the canvas.
+    /// Also mirrored into the net task so `StreamInput` commands are dropped there
+    /// even if a JS hook ever slips past this gate.
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamSetInput")]
+    fn stream_set_input_js(enabled: bool);
+}
+
+/// A readable message from a rejected `JsValue`.
+fn js_err(e: JsValue) -> String {
+    e.as_string()
+        .or_else(|| {
+            let err = js_sys::Error::from(e);
+            err.to_string().as_string()
+        })
+        .unwrap_or_else(|| "unknown browser error".into())
+}
+
+async fn await_promise(p: js_sys::Promise) -> Result<String, String> {
+    let value = JsFuture::from(p).await.map_err(js_err)?;
+    Ok(value.as_string().unwrap_or_default())
+}
+
+/// Runs the platform authenticator (Face ID) for a pending challenge.
+pub async fn webauthn_assert(challenge_b64: &str, rp_id: &str) -> Result<String, String> {
+    await_promise(webauthn_assert_js(challenge_b64, rp_id)).await
+}
+
+/// Subscribes this browser to blind Web Push wakes.
+pub async fn push_subscribe() -> Result<String, String> {
+    await_promise(push_subscribe_js()).await
+}
+
+/// Sends a blind test wake through the Worker's push plane.
+pub async fn send_test_wake() -> Result<String, String> {
+    await_promise(push_wake_js()).await
+}
+
+/// Decrypts an `EncryptedEnvelope` with WebCrypto AES-256-GCM.
+pub async fn decrypt_envelope(
+    raw_key_b64: &str,
+    nonce_b64: &str,
+    ct_b64: &str,
+) -> Result<String, String> {
+    await_promise(decrypt_envelope_js(raw_key_b64, nonce_b64, ct_b64)).await
+}
+
+/// `Date.now()/1000` — the browser's clock, for challenge expiry math.
+pub fn now_secs() -> u64 {
+    now_secs_js().max(0.0) as u64
+}
+
+/// Waits `ms` milliseconds on the browser event loop.
+pub async fn sleep(ms: f64) {
+    let _ = await_promise(sleep_js(ms)).await;
+}
+
+// # voxl Live Peek — the JS half lives in `web/bridge.js`.
+
+/// Positions (and shows) the Live Peek overlay canvas over the sheet's frame
+/// area. Called from the frame area's `on_layout_tx`, so the canvas follows the
+/// sheet across detents and reopens.
+pub fn stream_layout(rect: [f32; 4]) {
+    stream_layout_js(rect[0], rect[1], rect[2], rect[3]);
+}
+
+/// Decodes one `StreamFrame` onto the overlay canvas.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_frame(
+    seq: u64,
+    ts_us: u64,
+    width: u16,
+    height: u16,
+    keyframe: bool,
+    codec: &str,
+    data_b64: &str,
+) {
+    stream_frame_js(
+        seq as f64,
+        ts_us as f64,
+        f32::from(width),
+        f32::from(height),
+        keyframe,
+        codec,
+        data_b64,
+    );
+}
+
+/// Hides the overlay canvas and closes the decoder (stream stopped).
+pub fn stream_hide() {
+    stream_hide_js();
+}
+
+/// Mirrors the Remote Input opt-in into the browser canvas *and* the net task's
+/// `StreamInput` gate — defense in depth on both sides of the JS boundary.
+pub fn stream_set_input(enabled: bool) {
+    crate::net_wasm::set_remote_input(enabled);
+    stream_set_input_js(enabled);
+}
+
+/// Fire-and-forget helpers the UI calls from press handlers; outcomes go to the
+/// browser console (the UI already toasts optimistically at the press).
+
+fn console_log(message: &str) {
+    web_sys::console::log_1(&JsValue::from_str(message));
+}
+
+/// Subscribe to push wakes.
+pub fn subscribe_push() {
+    wasm_bindgen_futures::spawn_local(async move {
+        match push_subscribe().await {
+            Ok(summary) => console_log(&format!("push subscribed: {summary}")),
+            Err(e) => console_log(&format!("push subscribe failed: {e}")),
+        }
+    });
+}
+
+/// Queue a blind test wake.
+pub fn push_wake() {
+    wasm_bindgen_futures::spawn_local(async move {
+        match send_test_wake().await {
+            Ok(summary) => console_log(&format!("wake queued: {summary}")),
+            Err(e) => console_log(&format!("wake failed: {e}")),
+        }
+    });
+}
+
+/// Registers the PWA service worker (`sw.js`) from Rust via web-sys.
+pub fn register_service_worker() {
+    use wasm_bindgen::JsCast;
+
+    let Some(window) = web_sys::window() else {
+        console_log("no window: service worker skipped");
+        return;
+    };
+    let sw = window.navigator().service_worker();
+    let promise = sw.register("sw.js");
+    wasm_bindgen_futures::spawn_local(async move {
+        match JsFuture::from(promise).await {
+            Ok(reg) => {
+                let scope = reg
+                    .dyn_ref::<web_sys::ServiceWorkerRegistration>()
+                    .map(|r| r.scope())
+                    .unwrap_or_default();
+                console_log(&format!("service worker ready: {scope}"));
+            }
+            Err(e) => console_log(&format!("service worker failed: {}", js_err(e))),
+        }
+    });
+}

@@ -1,0 +1,59 @@
+//! sudo-touch-app — the phone-side Rune UI for the two-plane zero-trust system.
+//!
+//! One crate, two targets:
+//!
+//! - **`wasm32-unknown-unknown`** — the installable PWA. Rune renders to
+//!   WebGPU/WebGL2 on a `390x844` mobile canvas with `cx.safe_area()` insets;
+//!   the direct device-auth plane is a browser `iroh` endpoint
+//!   ([`net_wasm`]) that dials the paired host's pinned `NodeID`; WebAuthn,
+//!   Web Push and WebCrypto live behind [`bridge`].
+//! - **native** — the `headless_preview` binary renders PNG screenshots of the
+//!   five scenes (`feed`, `audit`, `deadbolt`, `settings`, `live_peek`) plus
+//!   element-tree dumps, and `cargo test` drives the same view through Rune's
+//!   [`Runtime`](rune::Runtime).
+//!
+//! The Cloudflare plane never sees a secret: this app talks to the Worker/DO
+//! only for E2EE history and blind push wakes.
+
+#![forbid(unsafe_code)]
+
+pub mod state;
+pub mod theme;
+pub mod ui;
+
+/// Browser JS bridge (WebAuthn / Web Push / WebCrypto) and the iroh wasm client.
+#[cfg(target_arch = "wasm32")]
+pub mod bridge;
+#[cfg(target_arch = "wasm32")]
+pub mod net_wasm;
+
+pub use state::{App, SCENES};
+
+fn spec() -> rune::AppSpec<App> {
+    rune::AppSpec {
+        scenes: SCENES,
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(state::App::poll),
+        ..rune::AppSpec::new("sudo-touch", (390.0, 844.0), App::default, ui::view)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
+pub fn start() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let app = rune::App::new(spec());
+        // The state constructor captures the app handle so the spawned iroh
+        // client can feed events back onto the UI thread (WEB.md's
+        // `spawn_local` + `AppHandle::update` pattern).
+        let handle = app.handle();
+        let app = app.init(move || App::with_handle(handle.clone()));
+        bridge::register_service_worker();
+        app.run();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rune::run(spec());
+    }
+}

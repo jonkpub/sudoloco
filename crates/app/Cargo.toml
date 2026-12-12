@@ -1,0 +1,43 @@
+[package]
+name = "sudo-touch-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "sudo-touch PWA: Rune UI (wasm32 + native headless previews), iroh device-auth client"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sudo-touch-protocol = { workspace = true }
+# Phase 4: in-app `psychoscript` policy dry-runs (`evaluate_notification_policy` /
+# `evaluate_sudo_policy`) — pure interpreter, so the same code runs natively in
+# previews/tests and in the browser PWA.
+sudo-touch-policy = { workspace = true }
+rune = { workspace = true, default-features = true }
+rune-kit = { workspace = true }
+rune-theme-opencode = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+# Signs and verifies the sample audit chain with the same primitives the
+# protocol's `sign_audit_record`/`verify_chain` take (also what the real app
+# needs to verify audit rows fetched from the Cloudflare DO).
+ed25519-dalek = { workspace = true }
+
+# Browser-only plane: the iroh QUIC P2P client (device auth), the JS bridge for
+# WebAuthn / Web Push / WebCrypto, and the service-worker glue. The native build
+# (headless previews, unit tests) keeps none of this.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+iroh = { workspace = true, features = ["tls-ring"] }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true, features = ["Window", "Navigator", "ServiceWorkerContainer", "ServiceWorkerRegistration", "console"] }
+# Only the parts of tokio that exist on the browser target: channels between the
+# iroh client task (spawn_local) and the UI loop. No rt/net/process here.
+tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+
+[[bin]]
+name = "headless_preview"
+path = "src/bin/headless_preview.rs"

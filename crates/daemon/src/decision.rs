@@ -1,0 +1,1673 @@
+//! The sudo decision engine: fail-fast offline precheck, live iroh approval
+//! wait, audit hash-chain bookkeeping, and the E2EE uplink of results.
+//!
+//! `sudo` must NEVER hang when no device can possibly approve:
+//!
+//! | condition                                           | immediate reply |
+//! |-----------------------------------------------------|-----------------|
+//! | daemon disarmed                                     | `Disarmed`     |
+//! | no paired peers (no passkey anywhere)               | `NoPasskey`    |
+//! | no live peer AND (no worker URL OR wake failed)     | `OfflineFailFast` |
+//!
+//! Only when a paired peer is connected, or a blind Web Push wake was
+//! successfully delivered (the PWA will now connect over iroh), does the
+//! request stay open for the full approval window.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::bail;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use sudo_touch_policy::{PolicyError, SudoPolicyAction};
+use sudo_touch_protocol::{
+    AgentIpcMessage, AuditRecord, DecisionMethod, EncryptedEnvelope, IrohMessage,
+    NotificationRules, PamSocketRequest, PamSocketResponse, ScreenshotMode, SudoDecision,
+    SudoRequestPayload, seal_json,
+};
+use tokio::sync::oneshot;
+use tracing::{debug, info, warn};
+
+use crate::worker::WorkerClient;
+use crate::{Ctx, AGENT_CONTEXT_TIMEOUT, PUSH_WAKE_TIMEOUT, SCREENSHOT_UPLOAD_TIMEOUT};
+
+/// Best-effort budget for uploading one audit record to the Worker.
+const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Verdicts a paired device can deliver over the iroh plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerVerdict {
+    Approve,
+    Deny,
+}
+
+/// A live sudo request awaiting a device decision.
+///
+/// The verdict sender sits behind an `Arc<Mutex<Option<_>>>` so a FAILED
+/// WebAuthn attempt (wrong challenge, glitched signature, ...) leaves the
+/// request pending: the device can retry, and only a verified verdict (or the
+/// engine's timeout) consumes it.
+#[derive(Debug)]
+pub struct PendingEntry {
+    pub request: SudoRequestPayload,
+    /// Raw challenge bytes bound into the WebAuthn assertion.
+    pub challenge: [u8; 32],
+    pub tx: Arc<Mutex<Option<oneshot::Sender<PeerVerdict>>>>,
+}
+
+impl PendingEntry {
+    /// Take the verdict sender (first successful verdict wins; `None` when the
+    /// request was already decided).
+    pub fn take_tx(&self) -> Option<oneshot::Sender<PeerVerdict>> {
+        self.tx.lock().unwrap().take()
+    }
+}
+
+/// Reasons for immediate (fail-fast) decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImmediateDecision {
+    Disarmed,
+    NoPasskey,
+    OfflineFailFast,
+}
+
+impl ImmediateDecision {
+    pub fn method(self) -> DecisionMethod {
+        match self {
+            ImmediateDecision::Disarmed => DecisionMethod::Disarmed,
+            ImmediateDecision::NoPasskey => DecisionMethod::NoPasskey,
+            ImmediateDecision::OfflineFailFast => DecisionMethod::OfflineFailFast,
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            ImmediateDecision::Disarmed => "disarmed",
+            ImmediateDecision::NoPasskey => "no_passkey",
+            ImmediateDecision::OfflineFailFast => "offline_fail_fast",
+        }
+    }
+}
+
+/// Pure fail-fast precheck. The order matters: a disarmed daemon and a
+/// passkey-less daemon reply immediately regardless of connectivity, and an
+/// offline daemon with no reachable wake never waits out the full window.
+///
+/// Returns `None` when the request should proceed to the live approval phase.
+pub fn precheck(
+    disarmed: bool,
+    paired_peers: usize,
+    fail_fast: bool,
+    peer_connected: bool,
+    worker_set: bool,
+    wake_ok: bool,
+) -> Option<ImmediateDecision> {
+    if disarmed {
+        return Some(ImmediateDecision::Disarmed);
+    }
+    if paired_peers == 0 {
+        return Some(ImmediateDecision::NoPasskey);
+    }
+    if fail_fast && !peer_connected && !(worker_set && wake_ok) {
+        return Some(ImmediateDecision::OfflineFailFast);
+    }
+    None
+}
+
+/// Random request/challenge identifier.
+pub fn new_request_id() -> String {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let mut bytes = [0u8; 16];
+    rng.fill(&mut bytes);
+    crate::hex_encode(&bytes)
+}
+
+fn random_challenge() -> [u8; 32] {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let mut challenge = [0u8; 32];
+    rng.fill(&mut challenge);
+    challenge
+}
+
+/// Run a sudo request to completion and produce the PAM reply plus the signed
+/// audit record. Bounded by `ctx.sudo_wait` (plus at most ~10s of best-effort
+/// context/upload/wake work before the wait).
+pub async fn decide_sudo(
+    ctx: &Arc<Ctx>,
+    pam: &PamSocketRequest,
+) -> (PamSocketResponse, AuditRecord) {
+    let started = Instant::now();
+    let rules = ctx.rules();
+    let host_id = ctx.host_id();
+    let hostname = ctx.hostname();
+    let disarmed = ctx.disarmed();
+    let paired_peers = ctx.state.lock().unwrap().paired_peers.len();
+
+    let request_id = new_request_id();
+    let challenge = random_challenge();
+    let now = crate::unix_now();
+
+    let mut request = SudoRequestPayload {
+        id: request_id.clone(),
+        host_id,
+        hostname,
+        user: pam.user.clone(),
+        ruser: pam.ruser.clone(),
+        command: pam.command.clone(),
+        cwd: pam.cwd.clone(),
+        process_chain: pam.process_chain.clone(),
+        active_window: None,
+        screenshot_id: None,
+        created_at: now,
+        expires_at: now + ctx.sudo_wait.as_secs().max(1),
+        webauthn_challenge_b64: B64.encode(challenge),
+    };
+
+    // Master kill-switch: a DISARMED daemon does no context, policy, or
+    // network work at all — it replies before touching anything else.
+    if disarmed {
+        info!(request = %request_id, "fail-fast decision: daemon is disarmed");
+        return immediate_decision(
+            ctx,
+            request,
+            ImmediateDecision::Disarmed.reason(),
+            ImmediateDecision::Disarmed.method(),
+            started,
+        )
+        .await;
+    }
+
+    // Advisory desktop context (never blocks the decision for long).
+    let (active_window, mut screenshot_bytes) =
+        fetch_advisory_context(ctx, &request_id, &rules).await;
+    request.active_window = active_window;
+
+    // Phase 4: the user's policy script gates the request BEFORE any wake
+    // probe or live wait (a doomed request never burns the wake budget).
+    match policy_gate(&rules, &request).await {
+        PolicyGate::Deny => {
+            info!(request = %request_id, "fail-fast decision: denied by policy script");
+            return immediate_decision(
+                ctx,
+                request,
+                POLICY_DENIED_REASON,
+                DecisionMethod::Disarmed,
+                started,
+            )
+            .await;
+        }
+        PolicyGate::RequireFaceIdAndScreenshot => {
+            if screenshot_bytes.is_none() {
+                screenshot_bytes = force_screenshot_capture(
+                    ctx,
+                    &request_id,
+                    &rules,
+                    request.active_window.as_ref(),
+                )
+                .await;
+            }
+        }
+        PolicyGate::RequireFaceId => {}
+    }
+
+    // Phase 2: the live capture is always cached for iroh `ContextFetch`;
+    // the encrypted R2 archive happens only when the rules ask for it.
+    request.screenshot_id =
+        publish_screenshot(ctx, screenshot_bytes.as_deref(), &rules, &request_id).await;
+
+    // Connectivity facts + (if needed) the blind Web Push wake, measured
+    // BEFORE the precheck so fail-fast can fail on the wake's result.
+    let peer_connected = ctx.has_connected_paired_peer();
+    let worker_set = ctx.worker.is_some();
+    let mut wake_ok = true;
+    if !peer_connected {
+        wake_ok = match &ctx.worker {
+            Some(worker) => {
+                worker
+                    .push_wake("sudo", &request_id, PUSH_WAKE_TIMEOUT)
+                    .await
+                    .is_ok()
+            }
+            None => false,
+        };
+    }
+
+    if let Some(immediate) = precheck(
+        disarmed,
+        paired_peers,
+        rules.fail_fast_offline,
+        peer_connected,
+        worker_set,
+        wake_ok,
+    ) {
+        info!(request = %request_id, immediate = ?immediate, "fail-fast decision");
+        return immediate_decision(
+            ctx,
+            request,
+            immediate.reason(),
+            immediate.method(),
+            started,
+        )
+        .await;
+    }
+
+    // Live phase: register the pending request and fan it out to every
+    // connected paired peer over the iroh plane.
+    let (tx, rx) = oneshot::channel();
+    ctx.pending.lock().unwrap().insert(
+        request.id.clone(),
+        PendingEntry {
+            request: request.clone(),
+            challenge,
+            tx: Arc::new(Mutex::new(Some(tx))),
+        },
+    );
+    broadcast_pending_requests(ctx).await;
+
+    let deadline = started + ctx.sudo_wait;
+    let verdict = tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        rx,
+    )
+    .await;
+    ctx.pending.lock().unwrap().remove(&request.id);
+
+    let (approved, reason, method) = match verdict {
+        Ok(Ok(PeerVerdict::Approve)) => (true, "approved", DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::Deny)) => (false, "denied_by_user", DecisionMethod::DeniedByUser),
+        Ok(Err(_dropped)) => (false, "timeout", DecisionMethod::Timeout),
+        Err(_elapsed) => (false, "timeout", DecisionMethod::Timeout),
+    };
+
+    let decision = SudoDecision {
+        request_id: request.id.clone(),
+        approved,
+        reason: reason.to_string(),
+        method,
+        decided_at: crate::unix_now(),
+    };
+    let record = finalize(ctx, request, decision, started).await;
+    info!(request = %request_id, approved, reason, "sudo decision complete");
+    (
+        PamSocketResponse {
+            approved,
+            reason: reason.to_string(),
+        },
+        record,
+    )
+}
+
+/// Reply to PAM immediately with a denial and audit it: disarmed,
+/// no-passkey, offline-fail-fast, and policy-denied all land here.
+async fn immediate_decision(
+    ctx: &Arc<Ctx>,
+    request: SudoRequestPayload,
+    reason: &str,
+    method: DecisionMethod,
+    started: Instant,
+) -> (PamSocketResponse, AuditRecord) {
+    let decision = SudoDecision {
+        request_id: request.id.clone(),
+        approved: false,
+        reason: reason.to_string(),
+        method,
+        decided_at: crate::unix_now(),
+    };
+    let record = finalize(ctx, request, decision, started).await;
+    (
+        PamSocketResponse {
+            approved: false,
+            reason: reason.to_string(),
+        },
+        record,
+    )
+}
+
+/// Ask the desktop agent for context (window + optional screenshot) with a
+/// hard 1.5s budget so a missing or slow agent never delays sudo.
+async fn request_agent_context(
+    ctx: &Arc<Ctx>,
+    request_id: &str,
+    screenshot_mode: ScreenshotMode,
+    blocklist: &[String],
+) -> Option<crate::agent::ContextResponseData> {
+    if !ctx.agent.connected() {
+        return None;
+    }
+    let slot = ctx.agent.context_slot(request_id.to_string());
+    ctx.agent.broadcast(&AgentIpcMessage::ContextRequest {
+        request_id: request_id.to_string(),
+        screenshot_mode,
+        blocklist: blocklist.to_vec(),
+    });
+    match tokio::time::timeout(AGENT_CONTEXT_TIMEOUT, slot).await {
+        Ok(Ok(resp)) => Some(resp),
+        _ => {
+            debug!("agent context timed out or vanished");
+            None
+        }
+    }
+}
+
+/// Advisory desktop context for a sudo request (never blocks for long).
+async fn fetch_advisory_context(
+    ctx: &Arc<Ctx>,
+    request_id: &str,
+    rules: &NotificationRules,
+) -> (
+    Option<sudo_touch_protocol::WindowContext>,
+    Option<Vec<u8>>,
+) {
+    let Some(resp) = request_agent_context(
+        ctx,
+        request_id,
+        rules.screenshot_mode,
+        &rules.screenshot_blocklist,
+    )
+    .await
+    else {
+        return (None, None);
+    };
+    let screenshot = if resp.blocked_by_policy {
+        None
+    } else {
+        resp.screenshot_bytes_b64
+            .as_deref()
+            .and_then(|b64| B64.decode(b64).ok())
+    };
+    (resp.active_window, screenshot)
+}
+
+/// Phase 4: a policy script demanded a screenshot the normal flow did not
+/// capture (mode off, or the agent returned none). Force an ACTIVE-WINDOW
+/// capture — unless the active window is in the blocklist, in which case
+/// privacy wins and nothing is captured.
+async fn force_screenshot_capture(
+    ctx: &Arc<Ctx>,
+    request_id: &str,
+    rules: &NotificationRules,
+    active_window: Option<&sudo_touch_protocol::WindowContext>,
+) -> Option<Vec<u8>> {
+    if rules.is_window_blocked(active_window) {
+        info!(
+            "policy demanded a screenshot but the active window is blocklisted: skipping capture"
+        );
+        return None;
+    }
+    if !ctx.agent.connected() {
+        debug!("policy demanded a screenshot but no agent is connected");
+        return None;
+    }
+    info!("policy demanded a screenshot: forcing an active-window capture");
+    // Fresh slot id: the request's own context slot was already consumed.
+    let slot_id = format!("{request_id}:shot");
+    let resp = request_agent_context(
+        ctx,
+        &slot_id,
+        ScreenshotMode::ActiveWindow,
+        &rules.screenshot_blocklist,
+    )
+    .await?;
+    if resp.blocked_by_policy {
+        info!("forced screenshot capture was blocked by the agent's blocklist");
+        return None;
+    }
+    resp.screenshot_bytes_b64
+        .as_deref()
+        .and_then(|b64| B64.decode(b64).ok())
+}
+
+/// Phase 2 (Skip-R2): keep the live capture in the in-memory cache (always)
+/// and archive the encrypted bytes to the Worker's R2 ONLY when
+/// `rules.archive_screenshots_offline` is on — otherwise paired devices
+/// `ContextFetch` the bytes over the iroh plane and R2 never sees them.
+/// Returns the screenshot id to embed in the request payload, or `None`
+/// when there was nothing to capture.
+pub async fn publish_screenshot(
+    ctx: &Arc<Ctx>,
+    bytes: Option<&[u8]>,
+    rules: &NotificationRules,
+    request_id: &str,
+) -> Option<String> {
+    let bytes = bytes?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let id = new_request_id();
+    ctx.screens.insert(
+        Some(request_id),
+        &id,
+        crate::screens::detect_mime(bytes),
+        bytes.to_vec(),
+    );
+
+    if !rules.archive_screenshots_offline {
+        // Skip-R2: the bytes stay on the host, fetchable over iroh.
+        return Some(id);
+    }
+    let Some(worker) = ctx.worker.as_ref() else {
+        // No control plane configured: the iroh-only path still works.
+        return Some(id);
+    };
+    let Ok(envelope) = seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &bytes) else {
+        warn!("failed to seal screenshot envelope; keeping it in the live cache only");
+        return Some(id);
+    };
+    let ttl = crate::worker::ttl_seconds_from_hours(rules.screenshot_ttl_hours);
+    match worker
+        .put_screenshot(&id, &envelope, ttl, SCREENSHOT_UPLOAD_TIMEOUT)
+        .await
+    {
+        Ok(()) => Some(id),
+        Err(e) => {
+            warn!(
+                "screenshot archive upload failed (live copy stays fetchable over iroh): {e:#}"
+            );
+            Some(id)
+        }
+    }
+}
+
+/// Phase 4 gate outcome for a request under an optional user policy script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolicyGate {
+    /// The script denied this command outright.
+    Deny,
+    /// Face ID proceeds as usual.
+    RequireFaceId,
+    /// Face ID proceeds AND an active-window screenshot is attached.
+    RequireFaceIdAndScreenshot,
+}
+
+/// PAM `reason` recorded when a policy script denies a sudo request. The
+/// control-plane `decision` label stays `disarmed` (an administrative
+/// denial), keeping the wire vocabulary closed.
+pub const POLICY_DENIED_REASON: &str = "policy_denied";
+
+/// Evaluate `rules.policy_script` against the request during the PAM
+/// precheck (on the blocking pool: PsychoScript runs are CPU-bounded).
+///
+/// SECURITY INVARIANT: a script can never bypass Face ID — a
+/// `ForbiddenAutoAllow` attempt (or any script error) is logged and the
+/// request proceeds with Face ID enforced anyway. The policy can only ADD
+/// constraints: deny, or demand a screenshot.
+async fn policy_gate(rules: &NotificationRules, request: &SudoRequestPayload) -> PolicyGate {
+    let Some(script) = rules.policy_script.clone() else {
+        return PolicyGate::RequireFaceId;
+    };
+    let req = request.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        sudo_touch_policy::evaluate_sudo_policy(&script, &req)
+    })
+    .await;
+    match outcome {
+        Ok(Ok(SudoPolicyAction::Deny)) => PolicyGate::Deny,
+        Ok(Ok(SudoPolicyAction::RequireFaceId)) => PolicyGate::RequireFaceId,
+        Ok(Ok(SudoPolicyAction::RequireFaceIdAndScreenshot)) => {
+            PolicyGate::RequireFaceIdAndScreenshot
+        }
+        Ok(Err(PolicyError::ForbiddenAutoAllow)) => {
+            warn!("policy script attempted a forbidden auto-allow bypass; enforcing Face ID anyway");
+            PolicyGate::RequireFaceId
+        }
+        Ok(Err(e)) => {
+            warn!("policy script failed ({e}); enforcing Face ID anyway");
+            PolicyGate::RequireFaceId
+        }
+        Err(e) => {
+            warn!("policy evaluation task failed: {e}; enforcing Face ID anyway");
+            PolicyGate::RequireFaceId
+        }
+    }
+}
+
+/// Fan the current pending requests out to every connected paired peer. Each
+/// peer gets a fresh bi stream; responses (ApproveWebAuthn/DenyRequest) may
+/// come back on that same stream or on any later stream — both are routed
+/// through `apply_peer_verdict`.
+pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
+    let requests: Vec<SudoRequestPayload> = ctx
+        .pending
+        .lock()
+        .unwrap()
+        .values()
+        .map(|entry| entry.request.clone())
+        .collect();
+    if requests.is_empty() {
+        return;
+    }
+    for (peer_hex, conn) in ctx.connected_paired_conns() {
+        let ctx = ctx.clone();
+        let requests = requests.clone();
+        tokio::spawn(async move {
+            match conn.open_bi().await {
+                Ok((mut send, recv)) => {
+                    let msg = IrohMessage::PendingRequests { requests };
+                    if let Err(e) = crate::iroh_node::write_msg(&mut send, &msg).await {
+                        debug!(peer = %peer_hex, "broadcast open failed: {e:#}");
+                        return;
+                    }
+                    if let Err(e) = crate::iroh_node::serve_inbound_stream(
+                        ctx,
+                        peer_hex.clone(),
+                        send,
+                        recv,
+                    )
+                    .await
+                    {
+                        debug!(peer = %peer_hex, "broadcast stream ended: {e:#}");
+                    }
+                }
+                Err(e) => debug!(peer = %peer_hex, "open_bi failed: {e:#}"),
+            }
+        });
+    }
+}
+
+/// Apply an `ApproveWebAuthn` or `DenyRequest` from a pinned peer to the
+/// pending request. Runs full WebAuthn verification for approvals and
+/// notifies the waiting engine via the pending entry's oneshot.
+///
+/// Returns the `(accepted, message)` pair the caller should send back to the
+/// peer in a `DecisionResult`. Pure enough to unit-test without any iroh
+/// connection: tests drive it directly against a constructed `Ctx`.
+pub fn apply_peer_verdict(
+    ctx: &Arc<Ctx>,
+    peer_hex: &str,
+    msg: &IrohMessage,
+) -> anyhow::Result<(bool, String)> {
+    let request_id = match msg {
+        IrohMessage::ApproveWebAuthn { request_id, .. } => request_id,
+        IrohMessage::DenyRequest { request_id } => request_id,
+        other => bail!("not a verdict message: {other:?}"),
+    };
+
+    // Only PAIRED peers may decide anything (their connection NodeID is
+    // pinned by iroh's mutual TLS; `peer_hex` IS that authenticated id).
+    let peer = {
+        let state = ctx.state.lock().unwrap();
+        state
+            .find_peer(peer_hex)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("peer {peer_hex} is not paired"))?
+    };
+
+    // Look up the pending request WITHOUT consuming it, so a failed
+    // verification leaves the prompt alive for a retry.
+    let (challenge, tx_slot) = {
+        let pending = ctx.pending.lock().unwrap();
+        let entry = pending
+            .get(request_id)
+            .ok_or_else(|| anyhow::anyhow!("unknown or expired request {request_id}"))?;
+        if entry.tx.lock().unwrap().is_none() {
+            bail!("request {request_id} was already decided");
+        }
+        (entry.challenge, entry.tx.clone())
+    };
+
+    match msg {
+        IrohMessage::DenyRequest { .. } => {
+            if let Some(tx) = tx_slot.lock().unwrap().take() {
+                let _ = tx.send(PeerVerdict::Deny);
+            }
+            Ok((true, "request denied".to_string()))
+        }
+        IrohMessage::ApproveWebAuthn { .. } => {
+            let (credential_id, auth_data, client_data, signature) =
+                crate::webauthn::decode_assertion_fields(msg)?;
+
+            let cred_id = peer.webauthn_cred_id.as_deref();
+            if cred_id.is_none() {
+                bail!("peer has no enrolled passkey");
+            }
+            let pubkey_b64 = peer
+                .webauthn_pubkey_b64
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!("peer has no enrolled passkey pubkey"))?;
+            let pubkey = crate::webauthn::parse_passkey_pubkey(pubkey_b64)?;
+
+            crate::webauthn::verify_assertion(&crate::webauthn::AssertionChecks {
+                pubkey: &pubkey,
+                rp_id: &ctx.rp_id,
+                expected_challenge: &challenge,
+                expected_origin: ctx.expected_origin.as_deref(),
+                expected_cred_id: cred_id,
+                credential_id,
+                authenticator_data: &auth_data,
+                client_data_json: &client_data,
+                signature: &signature,
+            })
+            .map_err(|e| anyhow::anyhow!("webauthn verification failed: {e:#}"))?;
+
+            if let Some(tx) = tx_slot.lock().unwrap().take() {
+                let _ = tx.send(PeerVerdict::Approve);
+            }
+            Ok((true, "approved".to_string()))
+        }
+        _ => unreachable!("checked above"),
+    }
+}
+
+/// Append the signed audit record to the hash chain, persist state, and
+/// (best-effort, without blocking the PAM reply) POST the E2EE record to the
+/// Worker for the control-plane history.
+async fn finalize(
+    ctx: &Arc<Ctx>,
+    request: SudoRequestPayload,
+    decision: SudoDecision,
+    started: Instant,
+) -> AuditRecord {
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let record = {
+        let mut state = ctx.state.lock().unwrap();
+        state
+            .append_audit(request, decision, None, Some(duration_ms))
+            .expect("audit chain append must not fail (state keys are validated on load)")
+    };
+    if let Err(e) = ctx.persist_state() {
+        warn!("persisting state after audit append failed: {e:#}");
+    }
+
+    if let Some(worker) = &ctx.worker {
+        let worker: Arc<WorkerClient> = worker.clone();
+        let ctx = ctx.clone();
+        let record = record.clone();
+        tokio::spawn(async move {
+            let envelope: Option<EncryptedEnvelope> = seal_json(
+                &ctx.e2ee_key(),
+                &ctx.host_pubkey_bytes(),
+                &record,
+            )
+            .ok();
+            if let Some(envelope) = envelope {
+                // push=false: the decision phase already fired its own wake;
+                // the DO must not wake devices a second time for the record.
+                if let Err(e) = worker
+                    .post_audit(&record, &envelope, false, AUDIT_UPLOAD_TIMEOUT)
+                    .await
+                {
+                    debug!("audit upload failed (will be lost to the worker plane): {e:#}");
+                }
+            }
+        });
+    }
+
+    record
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{PairedPeer, State};
+    use crate::{Config, Ctx};
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{Signature, SigningKey};
+    use sha2::{Digest, Sha256};
+    use sudo_touch_protocol::{
+        AgentIpcMessage, DecisionMethod, GENESIS_HASH, WindowContext, verify_chain,
+    };
+    use std::path::PathBuf;
+
+    static DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let n = DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-decision-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn test_ctx(tag: &str, state: State, worker_url: Option<&str>) -> Arc<Ctx> {
+        let dir = temp_dir(tag);
+        let path = dir.join("state.json");
+        state.save(&path).unwrap();
+        let cfg = Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: worker_url.map(|s| s.to_string()),
+            webauthn_rp_id: "localhost".to_string(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let ctx = Ctx::new(&cfg, state).unwrap();
+        // tests use a tiny approval window; rebuild with the shortened wait
+        let mut short = Ctx::new_shallow_clone(&ctx);
+        short.sudo_wait = Duration::from_millis(250);
+        Arc::new(short)
+    }
+
+    fn fresh_state() -> State {
+        State::new("semac").unwrap()
+    }
+
+    fn pam_request() -> PamSocketRequest {
+        PamSocketRequest {
+            user: "root".into(),
+            ruser: "jon".into(),
+            tty: "/dev/pts/3".into(),
+            cwd: "/home/jon".into(),
+            command: "sudo id".into(),
+            pid: 4321,
+            process_chain: vec!["antigravity".into(), "bash".into(), "sudo id".into()],
+        }
+    }
+
+    // ---- precheck truth table ----
+
+    #[test]
+    fn precheck_disarmed_short_circuits_everything() {
+        assert_eq!(
+            precheck(true, 3, true, true, true, true),
+            Some(ImmediateDecision::Disarmed)
+        );
+        assert_eq!(
+            precheck(true, 0, true, false, false, false),
+            Some(ImmediateDecision::Disarmed)
+        );
+    }
+
+    #[test]
+    fn precheck_no_passkey_when_no_paired_peers() {
+        assert_eq!(
+            precheck(false, 0, true, false, false, false),
+            Some(ImmediateDecision::NoPasskey)
+        );
+        // even when a peer is somehow connected, pairing is the source of truth
+        assert_eq!(
+            precheck(false, 0, true, true, true, true),
+            Some(ImmediateDecision::NoPasskey)
+        );
+    }
+
+    #[test]
+    fn precheck_offline_no_worker_fails_fast() {
+        // no peer connected, no worker configured
+        assert_eq!(
+            precheck(false, 2, true, false, false, false),
+            Some(ImmediateDecision::OfflineFailFast)
+        );
+    }
+
+    #[test]
+    fn precheck_offline_wake_failed_fails_fast() {
+        // worker configured but the blind push wake failed
+        assert_eq!(
+            precheck(false, 2, true, false, true, false),
+            Some(ImmediateDecision::OfflineFailFast)
+        );
+    }
+
+    #[test]
+    fn precheck_offline_wake_delivered_proceeds_to_live_wait() {
+        // wake delivered: the PWA should now connect over iroh and approve
+        assert_eq!(precheck(false, 2, true, false, true, true), None);
+    }
+
+    #[test]
+    fn precheck_peer_connected_proceeds() {
+        assert_eq!(precheck(false, 2, true, true, false, false), None);
+        assert_eq!(precheck(false, 2, true, true, true, true), None);
+    }
+
+    #[test]
+    fn precheck_fail_fast_disabled_waits_even_offline() {
+        // user disabled fail-fast: an offline request still waits the window
+        assert_eq!(precheck(false, 2, false, false, false, false), None);
+        assert_eq!(precheck(false, 2, false, false, true, false), None);
+        // ...but disarmed/no-passkey remain immediate
+        assert_eq!(
+            precheck(false, 0, false, false, false, false),
+            Some(ImmediateDecision::NoPasskey)
+        );
+    }
+
+    // ---- audit chain chaining across sequential decisions ----
+
+    #[test]
+    fn audit_chain_chains_across_sequential_decisions() {
+        let mut state = fresh_state();
+        let pubkey = state.host_pubkey_bytes().unwrap();
+        let signing = state.host_signing_key().unwrap();
+        let _ = signing; // used implicitly via append_audit
+
+        let mut records: Vec<AuditRecord> = Vec::new();
+        for seq in 1..=3u64 {
+            let request = SudoRequestPayload {
+                id: format!("req-{seq}"),
+                host_id: state.host_id.clone(),
+                hostname: state.hostname.clone(),
+                user: "root".into(),
+                ruser: "jon".into(),
+                command: format!("sudo cmd-{seq}"),
+                cwd: "/home/jon".into(),
+                process_chain: vec!["bash".into()],
+                active_window: Some(WindowContext {
+                    class_name: "ghostty".into(),
+                    title: "test".into(),
+                    workspace: None,
+                    at: None,
+                    size: None,
+                }),
+                screenshot_id: None,
+                created_at: 1_700_000_000 + seq,
+                expires_at: 1_700_000_060 + seq,
+                webauthn_challenge_b64: format!("challenge-{seq}"),
+            };
+            let decision = SudoDecision {
+                request_id: format!("req-{seq}"),
+                approved: seq == 2,
+                reason: if seq == 2 { "approved".into() } else { "denied".into() },
+                method: if seq == 2 {
+                    DecisionMethod::FaceIdIroh
+                } else {
+                    DecisionMethod::DeniedByUser
+                },
+                decided_at: 1_700_000_005 + seq,
+            };
+            let record = state
+                .append_audit(request, decision, None, Some(seq * 10))
+                .unwrap();
+            assert_eq!(record.seq, seq);
+            // prev_hash links to the previous record's hash (genesis for #1)
+            match records.last() {
+                Some(prev) => assert_eq!(record.prev_hash, prev.hash),
+                None => assert_eq!(record.prev_hash, GENESIS_HASH),
+            }
+            records.push(record);
+            // the state cursor advanced in lock-step
+            assert_eq!(state.audit_seq, seq);
+            assert_eq!(state.last_audit_hash, records.last().unwrap().hash);
+        }
+
+        // The full chain verifies with the host public key.
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pubkey).unwrap();
+        verify_chain(&records, &vk).unwrap();
+
+        // Tampering with any record breaks the chain.
+        let mut tampered = records.clone();
+        tampered[1].request.command = "sudo rm -rf /".into();
+        assert!(verify_chain(&tampered, &vk).is_err());
+
+        // Removing a middle record breaks contiguity.
+        let mut spliced = records.clone();
+        spliced.remove(1);
+        assert!(verify_chain(&spliced, &vk).is_err());
+    }
+
+    // ---- end-to-end decisions (no iroh network required) ----
+
+    #[tokio::test]
+    async fn decide_disarmed_replies_disarmed_immediately() {
+        let mut state = fresh_state();
+        state.disarmed = true;
+        let ctx = test_ctx("disarmed", state, None);
+
+        let started = Instant::now();
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "disarmed");
+        assert_eq!(record.decision.method, DecisionMethod::Disarmed);
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+        assert_eq!(ctx.state.lock().unwrap().last_audit_hash, record.hash);
+    }
+
+    #[tokio::test]
+    async fn decide_without_passkey_replies_no_passkey_immediately() {
+        let ctx = test_ctx("nopasskey", fresh_state(), None);
+
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "no_passkey");
+        assert_eq!(record.decision.method, DecisionMethod::NoPasskey);
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+    }
+
+    #[tokio::test]
+    async fn decide_offline_without_worker_fails_fast_without_waiting() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: Some("cred-1".into()),
+            webauthn_pubkey_b64: Some("x".into()), // not exercised here
+        });
+        let ctx = test_ctx("offline", state, None);
+
+        let started = Instant::now();
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        // The 250ms approval window must NOT have been consumed.
+        assert!(started.elapsed() < Duration::from_millis(240));
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "offline_fail_fast");
+        assert_eq!(record.decision.method, DecisionMethod::OfflineFailFast);
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+    }
+
+    #[tokio::test]
+    async fn decide_offline_with_failing_wake_fails_fast() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        // A worker URL pointing at a closed local port: wake fails instantly.
+        let ctx = test_ctx("wakerefused", state, Some("http://127.0.0.1:1"));
+
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "offline_fail_fast");
+        assert_eq!(record.decision.method, DecisionMethod::OfflineFailFast);
+    }
+
+    #[tokio::test]
+    async fn decide_offline_with_fail_fast_disabled_waits_and_times_out() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        state.rules.fail_fast_offline = false;
+        let ctx = test_ctx("slowwait", state, None);
+
+        let started = Instant::now();
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        // The full (shortened) window elapsed.
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "timeout");
+        assert_eq!(record.decision.method, DecisionMethod::Timeout);
+        // pending map is cleaned up after the decision
+        assert!(ctx.pending.lock().unwrap().is_empty());
+    }
+
+    // ---- live approval via apply_peer_verdict ----
+
+    struct Passkey {
+        key: SigningKey,
+        cred_id: String,
+        pubkey_b64_raw: String,
+    }
+
+    fn make_passkey() -> Passkey {
+        use rand::Rng;
+        let mut seed = [0u8; 32];
+        rand::thread_rng().fill(&mut seed);
+        let key = SigningKey::from_slice(&seed).unwrap();
+        let sec1 = key.verifying_key().to_sec1_bytes();
+        let mut raw = [0u8; 64];
+        raw[..32].copy_from_slice(&sec1[1..33]);
+        raw[32..].copy_from_slice(&sec1[33..65]);
+        Passkey {
+            key,
+            cred_id: "test-cred-id".into(),
+            pubkey_b64_raw: B64.encode(raw),
+        }
+    }
+
+    fn rp_id() -> String {
+        "localhost".to_string()
+    }
+
+    fn sign_assertion(
+        passkey: &Passkey,
+        challenge: &[u8],
+        rp: &str,
+    ) -> (String, String, String) {
+        let auth_data: Vec<u8> = Sha256::digest(rp.as_bytes())
+            .iter()
+            .copied()
+            .chain([crate::webauthn::FLAG_UP | crate::webauthn::FLAG_UV])
+            .chain(7u32.to_be_bytes())
+            .collect();
+        let challenge_b64url = {
+            let s = B64.encode(challenge);
+            s.trim_end_matches('=').replace('+', "-").replace('/', "_")
+        };
+        let client_data = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": challenge_b64url,
+            "origin": "https://localhost",
+        })
+        .to_string();
+        let message: Vec<u8> = auth_data
+            .iter()
+            .chain(Sha256::digest(client_data.as_bytes()).iter())
+            .copied()
+            .collect();
+        let sig: Signature = passkey.key.sign(&message);
+        (
+            B64.encode(&auth_data),
+            B64.encode(client_data.as_bytes()),
+            B64.encode(sig.to_der().as_bytes()),
+        )
+    }
+
+    fn paired_ctx_with_passkey(passkey: &Passkey, fail_fast: bool) -> Arc<Ctx> {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "ab".repeat(32),
+            device_name: "test-phone".into(),
+            webauthn_cred_id: Some(passkey.cred_id.clone()),
+            webauthn_pubkey_b64: Some(passkey.pubkey_b64_raw.clone()),
+        });
+        state.rules.fail_fast_offline = fail_fast;
+        test_ctx("live", state, None)
+    }
+
+    #[tokio::test]
+    async fn decide_approves_via_verified_passkey_over_peer_plane() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        // Wait for the engine to publish the pending request, then approve it
+        // through the same code path the iroh stream handler uses.
+        let challenge = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.challenge)
+            };
+            if let Some(challenge) = found {
+                break challenge;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        let (auth, client, sig) = sign_assertion(&passkey, &challenge, &rp_id());
+        let msg = IrohMessage::ApproveWebAuthn {
+            request_id: ctx
+                .pending
+                .lock()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap()
+                .request
+                .id
+                .clone(),
+            credential_id: passkey.cred_id.clone(),
+            authenticator_data_b64: auth,
+            client_data_json_b64: client,
+            signature_b64: sig,
+        };
+        let (accepted, message) = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap();
+        assert!(accepted);
+        assert_eq!(message, "approved");
+
+        let (resp, record) = decide.await.unwrap();
+        assert!(resp.approved);
+        assert_eq!(resp.reason, "approved");
+        assert_eq!(record.decision.method, DecisionMethod::FaceIdIroh);
+        assert!(ctx.pending.lock().unwrap().is_empty());
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+        assert_eq!(ctx.state.lock().unwrap().last_audit_hash, record.hash);
+    }
+
+    #[tokio::test]
+    async fn decide_denies_when_peer_sends_deny() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        let request_id = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.request.id.clone())
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        let msg = IrohMessage::DenyRequest { request_id };
+        let (accepted, message) = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap();
+        assert!(accepted);
+        assert_eq!(message, "request denied");
+
+        let (resp, record) = decide.await.unwrap();
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "denied_by_user");
+        assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
+    }
+
+    #[tokio::test]
+    async fn decide_rejects_replayed_challenge_from_other_request() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        // Wait for the engine's challenge, then sign a DIFFERENT challenge
+        // (an approval replayed from an unrelated prompt).
+        let _ = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.request.id.clone())
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let wrong_challenge = [0x55u8; 32];
+        let (auth, client, sig) = sign_assertion(&passkey, &wrong_challenge, &rp_id());
+        let request_id = ctx
+            .pending
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .request
+            .id
+            .clone();
+        let msg = IrohMessage::ApproveWebAuthn {
+            request_id,
+            credential_id: passkey.cred_id.clone(),
+            authenticator_data_b64: auth,
+            client_data_json_b64: client,
+            signature_b64: sig,
+        };
+        // A failed verification surfaces as a rejected verdict — the iroh
+        // stream handler maps Err exactly like this before replying.
+        let (accepted, message) =
+            apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap_or_else(|e| (false, e.to_string()));
+        assert!(!accepted);
+        assert!(message.contains("webauthn"), "{message}");
+
+        // The request is still pending after the failed attempt; nothing was
+        // removed, and the engine eventually times out.
+        assert_eq!(ctx.pending.lock().unwrap().len(), 1);
+        let (resp, record) = decide.await.unwrap();
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "timeout");
+        assert_eq!(record.decision.method, DecisionMethod::Timeout);
+    }
+
+    #[tokio::test]
+    async fn apply_verdict_rejects_unpaired_and_unknown() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, true);
+
+        // a peer that is not paired cannot approve anything
+        let msg = IrohMessage::DenyRequest {
+            request_id: "whatever".into(),
+        };
+        let err = apply_peer_verdict(&ctx, &"cd".repeat(32), &msg).unwrap_err().to_string();
+        assert!(err.contains("not paired"), "{err}");
+
+        // a paired peer referencing an unknown request
+        let err = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap_err().to_string();
+        assert!(err.contains("unknown or expired"), "{err}");
+
+        // non-verdict messages are rejected
+        let err = apply_peer_verdict(&ctx, &"ab".repeat(32), &IrohMessage::Ping { ts: 1 })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("verdict"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sequential_decisions_chain_the_audit_state() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        let ctx = test_ctx("seqfail", state, None);
+
+        let (_, r1) = decide_sudo(&ctx, &pam_request()).await;
+        let (_, r2) = decide_sudo(&ctx, &pam_request()).await;
+
+        assert_eq!(r1.seq, 1);
+        assert_eq!(r2.seq, 2);
+        assert_eq!(r2.prev_hash, r1.hash);
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 2);
+        assert_eq!(ctx.state.lock().unwrap().last_audit_hash, r2.hash);
+
+        // The two records form a valid chain on their own.
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(
+            &ctx.host_signing_key().unwrap().verifying_key().to_bytes(),
+        )
+        .unwrap();
+        verify_chain(&[r1, r2], &vk).unwrap();
+    }
+
+    // ---- Phase 4: PsychoScript sudo policy enforcement ----
+
+    fn policy_payload() -> SudoRequestPayload {
+        SudoRequestPayload {
+            id: "req-p".into(),
+            host_id: "h".into(),
+            hostname: "semac".into(),
+            user: "root".into(),
+            ruser: "jon".into(),
+            command: "sudo pacman -Syu".into(),
+            cwd: "/home/jon".into(),
+            process_chain: vec!["antigravity".into(), "bash".into()],
+            active_window: None,
+            screenshot_id: None,
+            created_at: 1,
+            expires_at: 2,
+            webauthn_challenge_b64: "Y2g".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_gate_maps_actions_and_fails_closed() {
+        let rules_with = |script: &str| NotificationRules {
+            policy_script: Some(script.to_string()),
+            ..Default::default()
+        };
+        let payload = policy_payload();
+
+        assert_eq!(
+            policy_gate(&rules_with("return 'deny';"), &payload).await,
+            PolicyGate::Deny
+        );
+        assert_eq!(
+            policy_gate(
+                &rules_with("return 'require_faceid_and_screenshot';"),
+                &payload
+            )
+            .await,
+            PolicyGate::RequireFaceIdAndScreenshot
+        );
+        assert_eq!(
+            policy_gate(&rules_with("return 'require_faceid';"), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+        // Auto-allow bypass attempts, invalid decisions and broken scripts all
+        // fail CLOSED to Face ID — never to an approval.
+        assert_eq!(
+            policy_gate(&rules_with("return 'allow';"), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+        assert_eq!(
+            policy_gate(&rules_with("return 'explode';"), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+        assert_eq!(
+            policy_gate(&rules_with("while (true) {}"), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+        assert_eq!(
+            policy_gate(&rules_with("this is not javascript"), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+        // No script configured: the default gate.
+        assert_eq!(
+            policy_gate(&NotificationRules::default(), &payload).await,
+            PolicyGate::RequireFaceId
+        );
+    }
+
+    #[tokio::test]
+    async fn policy_deny_immediately_denies_and_audits() {
+        let mut state = fresh_state();
+        state.rules.policy_script =
+            Some(r#"function evaluateSudo(ctx) { return "deny"; }"#.into());
+        let ctx = test_ctx("policydeny", state, None);
+
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, POLICY_DENIED_REASON);
+        assert_eq!(record.decision.reason, POLICY_DENIED_REASON);
+        // The wire vocabulary stays closed: a policy denial is audited with
+        // the Disarmed method (label "disarmed").
+        assert_eq!(record.decision.method, DecisionMethod::Disarmed);
+        assert_eq!(crate::worker::decision_label(record.decision.method), "disarmed");
+        // ...and it IS audited: the chain advanced by exactly one record.
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+        assert_eq!(ctx.state.lock().unwrap().last_audit_hash, record.hash);
+    }
+
+    #[tokio::test]
+    async fn policy_auto_allow_is_refused_face_id_enforced_anyway() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        state.rules.policy_script =
+            Some(r#"function evaluateSudo(ctx) { return "allow"; }"#.into());
+        let ctx = test_ctx("policyevil", state, None);
+
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        // NOT policy-denied and NOT approved: the bypass attempt was refused
+        // and the request proceeded through the normal Face ID gate, failing
+        // fast offline (no passkey-bearing device connected).
+        assert_ne!(resp.reason, POLICY_DENIED_REASON);
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "offline_fail_fast");
+        assert_eq!(record.decision.method, DecisionMethod::OfflineFailFast);
+    }
+
+    #[tokio::test]
+    async fn policy_script_errors_fail_open_to_the_normal_gate() {
+        // A syntactically broken script must not brick sudo: the request
+        // falls through to the standard precheck (here: no paired passkey).
+        let mut state = fresh_state();
+        state.rules.policy_script = Some("this is not javascript".into());
+        let ctx = test_ctx("policyerr", state, None);
+
+        let (resp, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "no_passkey");
+        assert_eq!(record.decision.method, DecisionMethod::NoPasskey);
+    }
+
+    // ---- Phase 4: RequireFaceIdAndScreenshot forces an active-window shot ----
+
+    async fn wait_for_socket(sock: &std::path::Path) {
+        for _ in 0..500 {
+            if sock.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("agent socket never appeared at {}", sock.display());
+    }
+
+    async fn read_agent_line(
+        reader: &mut tokio::net::unix::OwnedReadHalf,
+    ) -> Option<AgentIpcMessage> {
+        match tokio::time::timeout(
+            Duration::from_millis(400),
+            crate::agent::read_frame(reader),
+        )
+        .await
+        {
+            Ok(Ok(Some(msg))) => Some(msg),
+            _ => None,
+        }
+    }
+
+    fn reply_context(
+        request_id: String,
+        window_class: &str,
+        screenshot: Option<Vec<u8>>,
+    ) -> AgentIpcMessage {
+        use base64::engine::general_purpose::STANDARD as B64ENC;
+        use base64::Engine as _;
+        AgentIpcMessage::ContextResponse {
+            request_id,
+            active_window: Some(WindowContext {
+                class_name: window_class.into(),
+                title: format!("{window_class} window"),
+                workspace: None,
+                at: None,
+                size: None,
+            }),
+            screenshot_bytes_b64: screenshot.map(|b| B64ENC.encode(b)),
+            blocked_by_policy: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_screenshot_demand_forces_active_window_capture() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        // Normal screenshot mode is OFF; the policy script demands one anyway.
+        state.rules.screenshot_mode = ScreenshotMode::Off;
+        state.rules.policy_script = Some(
+            r#"function evaluateSudo(ctx) { return "require_faceid_and_screenshot"; }"#.into(),
+        );
+        let ctx = test_ctx("policyshot", state, None);
+        let sock = ctx.state_path.parent().unwrap().join("agent.sock");
+        let serve_sock = sock.clone();
+        let server = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { crate::agent::serve(ctx, &serve_sock).await })
+        };
+        wait_for_socket(&sock).await;
+
+        let agent = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        let (mut reader, mut write_half) = agent.into_split();
+        // consume the initial RulesUpdated broadcast
+        assert!(matches!(
+            read_agent_line(&mut reader).await,
+            Some(AgentIpcMessage::RulesUpdated(_))
+        ));
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        // First request: advisory context with screenshot_mode OFF.
+        match read_agent_line(&mut reader).await.expect("context request #1") {
+            AgentIpcMessage::ContextRequest { request_id, screenshot_mode, .. } => {
+                assert_eq!(screenshot_mode, ScreenshotMode::Off);
+                let reply = reply_context(request_id, "ghostty", None);
+                crate::agent::write_frame(&mut write_half, &reply)
+                    .await
+                    .unwrap();
+            }
+            other => panic!("expected ContextRequest, got {other:?}"),
+        }
+
+        // Second request: the policy forced an ACTIVE-WINDOW capture.
+        let shot_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+        match read_agent_line(&mut reader).await.expect("forced context request #2") {
+            AgentIpcMessage::ContextRequest { request_id, screenshot_mode, .. } => {
+                assert_eq!(
+                    screenshot_mode,
+                    ScreenshotMode::ActiveWindow,
+                    "policy must force an active-window capture"
+                );
+                assert!(request_id.ends_with(":shot"));
+                let reply = reply_context(request_id, "ghostty", Some(shot_bytes.clone()));
+                crate::agent::write_frame(&mut write_half, &reply)
+                    .await
+                    .unwrap();
+            }
+            other => panic!("expected forced ContextRequest, got {other:?}"),
+        }
+
+        let (resp, record) = decide.await.unwrap();
+        // Offline fail-fast afterwards — but the forced screenshot was
+        // captured, cached, and embedded in the request.
+        assert_eq!(resp.reason, "offline_fail_fast");
+        let screenshot_id = record.request.screenshot_id.expect("screenshot embedded");
+        let shot = ctx.screens.get(&screenshot_id).expect("screenshot cached");
+        assert_eq!(shot.bytes, shot_bytes);
+        assert_eq!(shot.mime, "image/jpeg");
+        // Skip-R2: archive off, so the live cache is the only copy.
+        assert!(!ctx.rules().archive_screenshots_offline);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn policy_screenshot_demand_respects_the_blocklist() {
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "01".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        });
+        state.rules.screenshot_mode = ScreenshotMode::Off;
+        // The active window's app is blocklisted: privacy wins, the policy's
+        // demand must NOT produce a capture.
+        state.rules.screenshot_blocklist = vec!["deadbolt".into()];
+        state.rules.policy_script = Some(
+            r#"function evaluateSudo(ctx) { return "require_faceid_and_screenshot"; }"#.into(),
+        );
+        let ctx = test_ctx("policyblock", state, None);
+        let sock = ctx.state_path.parent().unwrap().join("agent.sock");
+        let serve_sock = sock.clone();
+        let server = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { crate::agent::serve(ctx, &serve_sock).await })
+        };
+        wait_for_socket(&sock).await;
+
+        let agent = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        let (mut reader, mut write_half) = agent.into_split();
+        assert!(matches!(
+            read_agent_line(&mut reader).await,
+            Some(AgentIpcMessage::RulesUpdated(_))
+        ));
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        match read_agent_line(&mut reader).await.expect("context request") {
+            AgentIpcMessage::ContextRequest { request_id, .. } => {
+                let reply = reply_context(request_id, "deadbolt", None);
+                crate::agent::write_frame(&mut write_half, &reply)
+                    .await
+                    .unwrap();
+            }
+            other => panic!("expected ContextRequest, got {other:?}"),
+        }
+
+        let (resp, record) = decide.await.unwrap();
+        assert_eq!(resp.reason, "offline_fail_fast");
+        // No forced capture happened: no second request, no screenshot id.
+        assert!(
+            read_agent_line(&mut reader).await.is_none(),
+            "blocklisted window must not be captured"
+        );
+        assert_eq!(record.request.screenshot_id, None);
+        server.abort();
+    }
+
+    // ---- Phase 2 (Skip-R2): live cache always, R2 archive only on request ----
+
+    #[tokio::test]
+    async fn publish_screenshot_skips_r2_when_archive_off() {
+        // A real local TCP "worker" counts connections so the test can prove
+        // the archive upload never happens.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = connections.clone();
+        tokio::spawn(async move {
+            loop {
+                if listener.accept().await.is_ok() {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+
+        let mut state = fresh_state();
+        state.rules.archive_screenshots_offline = false;
+        let ctx = test_ctx("skipr2", state, Some(&format!("http://{addr}")));
+
+        let rules = ctx.rules();
+        let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3]), &rules, "req-1")
+            .await
+            .expect("screenshot must publish to the live cache");
+
+        // The live cache holds the bytes for iroh ContextFetch.
+        let shot = ctx.screens.get(&id).unwrap();
+        assert_eq!(shot.mime, "image/jpeg");
+        assert_eq!(shot.bytes, vec![0xFF, 0xD8, 0xFF, 1, 2, 3]);
+        assert!(ctx.screens.get_by_request("req-1").is_some());
+
+        // Give a would-be upload every chance to appear — it must not.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            connections.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "no R2 upload may happen when archive_screenshots_offline == false"
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_screenshot_uploads_to_r2_when_archive_on() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = connections.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Ok((stream, _)) = listener.accept().await {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    // Read a little, then slam the connection shut so the
+                    // PUT fails fast instead of waiting out the timeout.
+                    let mut stream = stream;
+                    let mut scratch = [0u8; 512];
+                    use tokio::io::AsyncReadExt as _;
+                    let _ = stream.read(&mut scratch).await;
+                    drop(stream);
+                }
+            }
+        });
+
+        let mut state = fresh_state();
+        state.rules.archive_screenshots_offline = true;
+        let ctx = test_ctx("archiver2", state, Some(&format!("http://{addr}")));
+
+        let rules = ctx.rules();
+        let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 9]), &rules, "req-2")
+            .await
+            .expect("screenshot id must exist even when the upload fails");
+
+        // The live cache STILL holds the bytes (Skip-R2 never drops it).
+        assert!(ctx.screens.get(&id).is_some());
+        // And the archive upload actually contacted the worker.
+        let mut seen = false;
+        for _ in 0..200 {
+            if connections.load(std::sync::atomic::Ordering::Relaxed) >= 1 {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(seen, "archive_screenshots_offline == true must hit the worker");
+    }
+
+    #[tokio::test]
+    async fn publish_screenshot_handles_no_worker_and_no_bytes() {
+        let ctx = test_ctx("pubplain", fresh_state(), None);
+        // Nothing to publish.
+        assert!(publish_screenshot(&ctx, None, &ctx.rules(), "r").await.is_none());
+        assert!(publish_screenshot(&ctx, Some(&[]), &ctx.rules(), "r").await.is_none());
+        // Archive requested but no worker configured: the live cache still
+        // serves the capture over iroh.
+        let mut rules = ctx.rules();
+        rules.archive_screenshots_offline = true;
+        let id = publish_screenshot(&ctx, Some(&[1, 2, 3]), &rules, "r2")
+            .await
+            .unwrap();
+        assert!(ctx.screens.get(&id).is_some());
+    }}

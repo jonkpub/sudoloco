@@ -1,0 +1,45 @@
+# Security Architecture & Threat Model
+
+`sudo-touch` is designed on a **least-privilege, zero-trust two-plane split**: compromise of the public web/relay infrastructure, the unprivileged desktop session, a custom policy script, or an unpaired P2P node cannot forge a `sudo` approval or read secrets.
+
+## Trust Boundaries
+
+1. **Cloudflare Control & History Plane (`worker/`) — Untrusted for Secrets & Approvals**
+   - Stores and relays only client-encrypted `EncryptedEnvelope` payloads (`AES-256-GCM` with 256-bit key held exclusively by the host daemon and paired device).
+   - VAPID Web Push notifications are **blind wakes**: empty encrypted/contentless wake triggers containing no command text, host secrets, or tokens.
+2. **Host Root Daemon (`crates/daemon`) — Authority Root on Host**
+   - Owns `/run/sudo-touch/pam.sock` (`0600`), `/run/sudo-touch/agent.sock` (`0660`), and `/var/lib/sudo-touch/state.json` (`0600`).
+   - Sole authority capable of answering `sudo-touch-pam` (`{ approved: true }`).
+3. **Unprivileged Desktop Agent (`crates/agent`) — Untrusted Advisory Producer**
+   - Runs as the logged-in desktop user inside the graphical session so it can observe notifications (`org.freedesktop.Notifications`), Hyprland active windows, and Wayland frames.
+   - Communicates over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`, preventing unbounded-line OOM attacks against the root daemon.
+4. **Phone Browser PWA (`crates/app`) — Pinned P2P Verifier**
+   - Runs `iroh` 1.7 WASM (`tls-ring`), Rune UI, and `sudo-touch-policy` inside the origin sandbox, authenticating approvals with platform WebAuthn (Face ID / Touch ID / Passkey ES256).
+
+---
+
+## Seven Verified Security Invariants
+
+| # | Invariant | Enforcement Location |
+| --- | --- | --- |
+| **1** | **No approval, auth, or vault routes exist in the Cloudflare Worker.** `/api/approve`, `/api/deny`, `/api/auth/*`, and `/api/vault/*` are permanently unimplemented (`404`). Only encrypted audit/notification/rule envelopes, blind push, and P2P signaling metadata exist. | `worker/src/index.ts`, `worker/src/hub_do.ts` |
+| **2** | **`iroh` Peer Pinning (`NodeID`).** Inbound `ApproveWebAuthn`, `DenyRequest`, `ContextFetch`, `StreamStart`, `StreamInput`, `VaultRpc`, `PeerTransfer*`, and `VmGateHandler` (`VmTeleport`/`VmResume`) check that `connection.remote_id()` matches an enrolled `PairedPeer` in `state.json`. Unpaired peers are rejected/ignored. `PeerTransferOffer` also verifies `from_node_id == peer_hex`. | `crates/daemon/src/iroh_node.rs`, `crates/daemon/src/decision.rs`, `crates/daemon/src/vm_gate.rs` |
+| **3** | **Unprivileged Agent Cannot Approve `sudo`.** `sudo-touch-agent` has zero access to `/run/sudo-touch/pam.sock` (`0600` root) and `AgentIpcMessage` contains no verdict variant. `agent.rs` ignores unexpected inbound variants. | `crates/protocol/src/lib.rs`, `crates/daemon/src/agent.rs`, `crates/agent/src/ipc.rs` |
+| **4** | **Sandboxed PsychoScript Cannot Bypass Face ID.** `crates/policy` compiles with `#![forbid(unsafe_code)]`, runs scripts under `150ms` timeout, `4 MiB` heap cap, and `32 KiB` output cap with zero FS/network globals, and structurally rejects `"allow"`, `"bypass"`, `"skip_auth"`, and `"auto_approve"` with `PolicyError::ForbiddenAutoAllow`. | `crates/policy/src/lib.rs`, `crates/daemon/src/decision.rs` |
+| **5** | **Strict Secret-Manager Blocklist Everywhere.** Both `ContextRequest` capture and **every frame** of a `StreamStart` Live Peek session check `activewindow` against `screenshot_blocklist` (`deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`). `crates/agent/src/stream.rs` unions `DEFAULT_STREAM_BLOCKLIST` into every session even if a caller passes an empty list, and emits a generic `StreamBlocked` reason without leaking the blocked window title. | `crates/protocol/src/lib.rs`, `crates/agent/src/screenshot.rs`, `crates/agent/src/stream.rs` |
+| **6** | **Remote Input Opt-In (`allow_remote_input = false` by default).** Remote pointer/key events are dropped at the daemon (`crates/daemon/src/stream.rs`) AND dropped/refused again at the agent (`crates/agent/src/stream.rs`) unless `NotificationRules.allow_remote_input` is explicitly `true`; agent key/clipboard/pointer tools sanitize inputs without shell interpolation. | `crates/protocol/src/lib.rs`, `crates/daemon/src/stream.rs`, `crates/agent/src/stream.rs`, `crates/app/src/state.rs` |
+| **7** | **Offline Fail-Fast & Default Skip-R2.** When disarmed, unpaired, or both P2P peers and push wake are unreachable, `sudo-touchd` answers `pam_exec` immediately with `offline_fail_fast` instead of hanging 60 seconds. `archive_screenshots_offline` defaults to `false`, serving captures strictly from the host's in-memory LRU cache (`ContextFetch`/`ContextBlob`) over `iroh`. | `crates/daemon/src/decision.rs`, `crates/daemon/src/screens.rs`, `crates/protocol/src/lib.rs` |
+
+---
+
+## Deadbolt Bridge Hardening (`deadbolt-plugin`)
+
+When compiled without `--features deadbolt-plugin` (the default for public builds), the Deadbolt CLI executor is compiled out. When enabled:
+
+- Invocations require a paired `iroh` `NodeID` and are disabled automatically over the Worker control plane.
+- Secrets supplied via `VaultRpc` are passed to the local `deadbolt` binary exclusively over `stdin` — **never** on command-line arguments (`argv`) or environment variables.
+- Loopback `SUDO_TOUCH_VOXL_WS` URLs in `crates/agent/src/stream.rs` reject non-loopback hosts so captured video cannot accidentally target remote endpoints outside the `iroh` tunnel.
+
+## Reporting a Vulnerability
+
+If you discover a security issue, please **do not** open a public GitHub issue with exploit details. Report it privately to the repository maintainer with steps to reproduce, affected files, and expected vs. actual behavior so a fix can be coordinated before disclosure.

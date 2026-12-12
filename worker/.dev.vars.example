@@ -1,0 +1,7 @@
+# Copy to .dev.vars and fill in real values for local development.
+# Generate a P-256 VAPID keypair, e.g. with Node:
+#   node -e "const {generateKeyPairSync}=require('crypto');const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});console.log('VAPID_PRIVATE_KEY='+privateKey.export({type:'pkcs8',format:'der'}).toString('base64'));const spki=publicKey.export({type:'spki',format:'der'});console.log('VAPID_PUBLIC_KEY='+spki.subarray(spki.length-65).toString('base64url'))"
+
+VAPID_PRIVATE_KEY=<base64 DER PKCS#8 EC P-256 private key>
+VAPID_PUBLIC_KEY=<base64url 65-byte raw public key>
+VAPID_SUBJECT=mailto:you@example.com

@@ -1,0 +1,8 @@
+/target
+/dist
+/worker/node_modules
+/worker/.wrangler
+/worker/.cloudflare
+/worker/.dev.vars
+*.log
+.DS_Store

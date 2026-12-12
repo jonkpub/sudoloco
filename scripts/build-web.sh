@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# sudo-touch web build: compile `crates/app` for wasm32-unknown-unknown, run
+# wasm-bindgen (pinned 0.2.130 to match the CLI) into dist/web/, and copy the
+# PWA shell (index.html, manifest, service worker, icons, JS bridge).
+#
+# Usage: scripts/build-web.sh [--dev] [--out DIR] [--opt] [--serve]
+#
+#   --dev    fast debug-profile build (bigger wasm; never ship it)
+#   --opt    additionally run wasm-opt -Oz when installed
+#   --serve  start a local HTTPS-less dev server afterwards (localhost only)
+#
+# Verified by this build: iroh 1.7 (tls-ring) + rune + rune-kit compile
+# together on wasm32-unknown-unknown with wasm-bindgen 0.2.130 — no getrandom
+# conflict (protocol's getrandom 0.2 `js` and iroh's 0.4 `wasm_js` are separate
+# major versions that coexist).
+
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+package=sudo-touch-app
+out="$root/dist/web"
+dev=false
+opt=false
+serve=false
+
+while (($#)); do
+    case "$1" in
+        --dev) dev=true; shift ;;
+        --out) out=${2:?--out needs a directory}; shift 2 ;;
+        --opt) opt=true; shift ;;
+        --serve) serve=true; shift ;;
+        -h|--help) grep '^#' "$0" | sed 's/^# \{0,2\}//'; exit 0 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+# The toolchain's own cargo: a cargo wrapper on PATH may build elsewhere and
+# leave no local wasm. Set CARGO to choose a cargo binary.
+cargo=${CARGO:-$(rustup which cargo 2>/dev/null || command -v cargo)}
+if [[ -z ${RUSTUP_TOOLCHAIN:-} ]] && toolchain=$(rustup show active-toolchain 2>/dev/null); then
+    export RUSTUP_TOOLCHAIN=${toolchain%% *}
+fi
+
+# wasm32-unknown-unknown must be installed.
+if ! rustup target list --installed 2>/dev/null | grep -q '^wasm32-unknown-unknown$'; then
+    echo "missing target: rustup target add wasm32-unknown-unknown" >&2
+    exit 2
+fi
+
+# wasm-bindgen-cli must match the pinned wasm-bindgen exactly.
+bindgen_version=$(python3 -c 'import sys,tomllib; print(next(p["version"] for p in tomllib.load(open(sys.argv[1],"rb"))["package"] if p["name"]=="wasm-bindgen"))' "$root/Cargo.lock")
+if ! command -v wasm-bindgen >/dev/null || [[ $(wasm-bindgen --version) != "wasm-bindgen $bindgen_version" ]]; then
+    echo "Install the matching CLI: cargo install wasm-bindgen-cli --version $bindgen_version --locked" >&2
+    exit 2
+fi
+
+profile=release
+build=(--release)
+if $dev; then
+    profile=web-dev
+    build=(--profile web-dev --config 'profile.web-dev.inherits="dev"' --config 'profile.web-dev.debug=0'
+        --config 'profile.web-dev.package."*".opt-level=1')
+    opt=false
+else
+    # Size-oriented release defaults; override any with CARGO_PROFILE_RELEASE_*.
+    export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s} \
+        CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-thin} CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
+        CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=debuginfo
+    # Keep the builder's home folder out of panic messages in a public wasm.
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+fi
+
+artifact="$root/target/wasm32-unknown-unknown/$profile/sudo_touch_app.wasm"
+
+echo "building $package for wasm32-unknown-unknown ($profile)…"
+"$cargo" build -p "$package" --lib --target wasm32-unknown-unknown "${build[@]}"
+if [[ ! -f $artifact ]]; then
+    echo "cargo finished but $artifact is missing. If cargo ran on another machine, set CARGO to a local cargo binary." >&2
+    exit 1
+fi
+
+# Stage into .next and rename into place so a page loading mid-build never mixes
+# two builds' app.js and app_bg.wasm.
+next="$out/.next"
+rm -rf "$next"
+mkdir -p "$out" "$next"
+
+bindgen=(--target web --out-dir "$next" --out-name app)
+$dev || bindgen+=(--remove-name-section)
+wasm-bindgen "${bindgen[@]}" "$artifact"
+
+if $opt; then
+    if command -v wasm-opt >/dev/null; then
+        wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+            "$next/app_bg.wasm" -o "$next/app_bg.opt.wasm"
+        mv "$next/app_bg.opt.wasm" "$next/app_bg.wasm"
+    else
+        echo "wasm-opt not installed; skipping --opt" >&2
+    fi
+fi
+
+# The PWA shell.
+cp "$root/crates/app/web/index.html" \
+   "$root/crates/app/web/manifest.webmanifest" \
+   "$root/crates/app/web/sw.js" \
+   "$root/crates/app/web/icon.svg" \
+   "$root/crates/app/web/bridge.js" \
+   "$next/"
+
+for entry in "$next"/*; do
+    if [[ -d $entry ]]; then rm -rf "${out:?}/$(basename "$entry")"; fi
+    mv -f "$entry" "$out/"
+done
+rmdir "$next"
+
+$dev || python3 -c 'import gzip,pathlib,sys; p=pathlib.Path(sys.argv[1]); b=p.read_bytes(); print(f"{p.name}: {len(b):,} bytes raw, {len(gzip.compress(b,mtime=0)):,} bytes gzip")' "$out/app_bg.wasm"
+echo "PWA written to $out (serve it over HTTPS, or localhost for development)"
+
+if $serve; then
+    echo "serving http://localhost:8000 — WebGPU needs localhost or HTTPS"
+    exec python3 -m http.server 8000 -d "$out"
+fi

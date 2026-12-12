@@ -1,0 +1,224 @@
+//! Pairing token generation and terminal output (QR + URL + JSON) for the
+//! `pair` subcommand.
+//!
+//! The QR payload deliberately contains ONLY public material: worker URL,
+//! host NodeID, host audit pubkey, the one-time pairing token and the
+//! WebAuthn rp id. The E2EE key is NEVER in the QR — it travels exclusively
+//! inside the TLS-encrypted iroh `PairAck` after the device proves itself
+//! with the pairing token.
+
+use anyhow::anyhow;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use rand::Rng;
+
+/// Everything a device needs to pair with this host.
+#[derive(Debug, Clone)]
+pub struct PairingInfo {
+    pub host_id: String,
+    pub hostname: String,
+    pub worker_url: Option<String>,
+    /// iroh NodeID (64 lowercase hex chars).
+    pub iroh_node_id: String,
+    /// Host Ed25519 audit-signing public key (base64) — also used as the
+    /// `sender_pubkey` in E2EE envelopes.
+    pub host_pubkey_b64: String,
+    pub pairing_token: String,
+    /// WebAuthn Relying Party id the PWA must use when creating its passkey.
+    pub webauthn_rp_id: String,
+}
+
+/// Generate a fresh 32-byte pairing token.
+pub fn new_pairing_token() -> String {
+    let mut rng = rand::thread_rng();
+    let mut token = [0u8; 32];
+    rng.fill(&mut token);
+    B64.encode(token)
+}
+
+/// The canonical pairing document (also embedded in the QR when no worker URL
+/// is configured).
+pub fn pairing_json(info: &PairingInfo) -> serde_json::Value {
+    serde_json::json!({
+        "v": 1,
+        "host_id": info.host_id,
+        "hostname": info.hostname,
+        "worker_url": info.worker_url.clone().unwrap_or_default(),
+        "iroh_node_id": info.iroh_node_id,
+        "host_pubkey_b64": info.host_pubkey_b64,
+        "pairing_token": info.pairing_token,
+        "rp_id": info.webauthn_rp_id,
+    })
+}
+
+/// PWA pairing URL when a Worker serves the UI: `<worker>/#/pair?...`.
+/// The PWA reads these params, dials the pinned NodeID over iroh and sends
+/// `PairComplete`.
+pub fn pairing_url(info: &PairingInfo) -> Option<String> {
+    let worker = info.worker_url.as_ref()?;
+    Some(format!(
+        "{}/#/pair?node={}&pub={}&token={}&rp={}",
+        worker.trim_end_matches('/'),
+        info.iroh_node_id,
+        b64url_param(&info.host_pubkey_b64),
+        b64url_param(&info.pairing_token),
+        percent_encode(&info.webauthn_rp_id),
+    ))
+}
+
+/// What goes into the QR: the URL when there is one, else the compact JSON.
+pub fn qr_payload(info: &PairingInfo) -> String {
+    match pairing_url(info) {
+        Some(url) => url,
+        None => serde_json::to_string(&pairing_json(info)).unwrap_or_default(),
+    }
+}
+
+/// Render the payload as a scannable terminal QR (unicode block glyphs).
+pub fn render_qr(payload: &str) -> anyhow::Result<String> {
+    let code = qrcode::QrCode::new(payload.as_bytes())
+        .map_err(|e| anyhow!("qr encode: {e}"))?;
+    let text = code
+        .render::<char>()
+        .quiet_zone(true)
+        .module_dimensions(2, 1)
+        .build();
+    Ok(text)
+}
+
+/// Human-facing pairing banner.
+pub fn format_pairing_output(info: &PairingInfo) -> String {
+    let mut out = String::new();
+    out.push_str("\n=== sudo-touch pairing ===\n");
+    out.push_str(&format!(
+        "host            : {} ({})\n",
+        info.hostname, info.host_id
+    ));
+    out.push_str(&format!(
+        "worker_url      : {}\n",
+        info.worker_url.clone().unwrap_or_else(|| "(not configured)".into())
+    ));
+    out.push_str(&format!("iroh_node_id    : {}\n", info.iroh_node_id));
+    out.push_str(&format!("host_pubkey_b64 : {}\n", info.host_pubkey_b64));
+    out.push_str(&format!("pairing_token   : {}\n", info.pairing_token));
+    out.push_str(&format!("webauthn_rp_id  : {}\n", info.webauthn_rp_id));
+    if let Some(url) = pairing_url(info) {
+        out.push_str(&format!("\npairing URL:\n  {url}\n"));
+    }
+    out.push_str(&format!(
+        "\npairing JSON:\n  {}\n",
+        serde_json::to_string(&pairing_json(info)).unwrap_or_default()
+    ));
+    if let Ok(qr) = render_qr(&qr_payload(info)) {
+        out.push_str("\nScan with your device:\n\n");
+        out.push_str(&qr);
+        out.push('\n');
+    }
+    out
+}
+
+fn b64url_param(value: &str) -> String {
+    value
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(worker: Option<&str>) -> PairingInfo {
+        PairingInfo {
+            host_id: "0123456789abcdef".into(),
+            hostname: "semac".into(),
+            worker_url: worker.map(|w| w.to_string()),
+            iroh_node_id: "ab".repeat(32),
+            host_pubkey_b64: "aG9zdC1wdWJsaWMta2V5".into(),
+            pairing_token: new_pairing_token(),
+            webauthn_rp_id: "sudo-touch.example.workers.dev".into(),
+        }
+    }
+
+    #[test]
+    fn tokens_are_long_unique_and_b64() {
+        let a = new_pairing_token();
+        let b = new_pairing_token();
+        assert_ne!(a, b);
+        assert_eq!(B64.decode(&a).unwrap().len(), 32);
+        assert!(a.len() >= 40);
+    }
+
+    #[test]
+    fn pairing_json_has_all_public_material() {
+        let info = sample(Some("https://w.example"));
+        let json = pairing_json(&info);
+        assert_eq!(json["iroh_node_id"], "ab".repeat(32));
+        assert_eq!(json["host_pubkey_b64"], "aG9zdC1wdWJsaWMta2V5");
+        assert_eq!(json["pairing_token"], info.pairing_token);
+        assert_eq!(json["worker_url"], "https://w.example");
+        assert_eq!(json["rp_id"], "sudo-touch.example.workers.dev");
+        // No secrets beyond the intended pairing token appear.
+        assert!(json.get("e2ee_key_b64").is_none());
+    }
+
+    #[test]
+    fn url_embeds_public_params_when_worker_set() {
+        let info = sample(Some("https://w.example/"));
+        let url = pairing_url(&info).unwrap();
+        assert!(url.starts_with("https://w.example/#/pair?"));
+        assert!(url.contains(&format!("node={}", "ab".repeat(32))));
+        // pub/token travel in URL-safe unpadded base64 inside the query
+        assert!(url.contains("pub=aG9zdC1wdWJsaWMta2V5"));
+        let url_safe_token = info
+            .pairing_token
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_");
+        assert!(url.contains(&format!("token={url_safe_token}")));
+        assert!(url.contains("rp=sudo-touch.example.workers.dev"));
+    }
+
+    #[test]
+    fn no_worker_means_json_qr_and_no_url() {
+        let info = sample(None);
+        assert!(pairing_url(&info).is_none());
+        let payload = qr_payload(&info);
+        let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(parsed["iroh_node_id"], "ab".repeat(32));
+    }
+
+    #[test]
+    fn qr_renders_terminal_block_art() {
+        let info = sample(Some("https://w.example"));
+        let qr = render_qr(&qr_payload(&info)).unwrap();
+        assert!(!qr.is_empty());
+        // multi-line grid of block characters + quiet zone spaces
+        assert!(qr.lines().count() > 10);
+        assert!(qr.chars().any(|c| c == '\u{2588}' || c == '#'));
+    }
+
+    #[test]
+    fn banner_mentions_every_field() {
+        let info = sample(None);
+        let banner = format_pairing_output(&info);
+        assert!(banner.contains("iroh_node_id"));
+        assert!(banner.contains(&info.pairing_token));
+        assert!(banner.contains("host_pubkey_b64"));
+        assert!(banner.contains("webauthn_rp_id"));
+        assert!(banner.contains("not configured"));
+    }
+}

@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- sudo-touch PWA shell. wasm-bindgen fills in app.js / app_bg.wasm. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080808">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="description" content="sudo-touch: zero-trust remote sudo approvals, forwarded desktop notifications, and tamper-evident audit.">
+<title>sudo-touch</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: #080808; }
+  #status { font: 16px system-ui, sans-serif; padding: 24px; color: #7a7a7a; }
+</style>
+<div id="status">Loading sudo-touch…</div>
+<script src="bridge.js"></script>
+<script type="module">
+  import init from './app.js';
+  try {
+      // Expose the wasm exports to the classic-script bridge: bridge.js's voxl
+      // remote-input listeners call `stWasm.stream_input_event(json)` to forward
+      // touch/key events back into Rust over the iroh stream.
+      globalThis.stWasm = await init();
+      document.querySelector('#status').remove();
+  } catch (error) {
+      document.querySelector('#status').textContent = String(error);
+      console.error(error);
+  }
+</script>
+</html>

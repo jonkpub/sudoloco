@@ -1,0 +1,24 @@
+{
+  "name": "sudo-touch-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "sudo-touch-v2 control & history plane: Cloudflare Worker + UserHubDO (SQLite) + R2 screenshot store + static PWA assets.",
+  "scripts": {
+    "dev": "cf dev",
+    "deploy": "cf deploy",
+    "build": "cf build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p test/tsconfig.json",
+    "types": "cf workers types"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "cf": "^1.1.0",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "sudo-touchd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sudo-touch-protocol = { workspace = true }
+# Phase 4: PsychoScript sudo policy evaluation + resumable VM gate programs.
+sudo-touch-policy = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+# Native Linux iroh endpoint: ring TLS provider (matches the browser side's
+# `default-features = false` wasm build via the standard N0 relay/pkarr infra).
+iroh = { workspace = true, features = ["tls-ring"] }
+clap = { version = "4.6", features = ["derive"] }
+# WebAuthn ES256 (P-256 ECDSA + SHA-256) assertion verification.
+p256 = "0.14"
+# Terminal QR rendering for the `pair` command.
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
+# Cloudflare Worker control-plane HTTP calls (ring-backed rustls).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# WebSocket sync with the Worker (GET /api/ws?role=host&hostId=...).
+tokio-tungstenite = { version = "0.30", features = ["connect", "handshake", "rustls-tls-webpki-roots", "url"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "env-filter", "std"] }
