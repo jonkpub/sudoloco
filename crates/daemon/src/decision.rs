@@ -34,11 +34,11 @@ use crate::{Ctx, AGENT_CONTEXT_TIMEOUT, PUSH_WAKE_TIMEOUT, SCREENSHOT_UPLOAD_TIM
 /// Best-effort budget for uploading one audit record to the Worker.
 const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Verdicts a paired device can deliver over the iroh plane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Verdicts a paired device can deliver over the iroh auth lane.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerVerdict {
     Approve,
-    Deny,
+    Deny { reason: Option<String> },
 }
 
 /// A live sudo request awaiting a device decision.
@@ -275,21 +275,25 @@ pub async fn decide_sudo(
     ctx.pending.lock().unwrap().remove(&request.id);
 
     let (approved, reason, method) = match verdict {
-        Ok(Ok(PeerVerdict::Approve)) => (true, "approved", DecisionMethod::FaceIdIroh),
-        Ok(Ok(PeerVerdict::Deny)) => (false, "denied_by_user", DecisionMethod::DeniedByUser),
-        Ok(Err(_dropped)) => (false, "timeout", DecisionMethod::Timeout),
-        Err(_elapsed) => (false, "timeout", DecisionMethod::Timeout),
+        Ok(Ok(PeerVerdict::Approve)) => (true, "approved".to_string(), DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::Deny { reason })) => (
+            false,
+            reason.unwrap_or_else(|| "denied_by_user".to_string()),
+            DecisionMethod::DeniedByUser,
+        ),
+        Ok(Err(_dropped)) => (false, "timeout".to_string(), DecisionMethod::Timeout),
+        Err(_elapsed) => (false, "timeout".to_string(), DecisionMethod::Timeout),
     };
 
     let decision = SudoDecision {
         request_id: request.id.clone(),
         approved,
-        reason: reason.to_string(),
+        reason: reason.clone(),
         method,
         decided_at: crate::unix_now(),
     };
     let record = finalize(ctx, request, decision, started).await;
-    info!(request = %request_id, approved, reason, "sudo decision complete");
+    info!(request = %request_id, approved, reason = %reason, "sudo decision complete");
     (
         PamSocketResponse {
             approved,
@@ -580,12 +584,11 @@ pub fn apply_peer_verdict(
 ) -> anyhow::Result<(bool, String)> {
     let request_id = match msg {
         IrohMessage::ApproveWebAuthn { request_id, .. } => request_id,
-        IrohMessage::DenyRequest { request_id } => request_id,
+        IrohMessage::DenyRequest { request_id, .. } => request_id,
         other => bail!("not a verdict message: {other:?}"),
     };
 
-    // Only PAIRED peers may decide anything (their connection NodeID is
-    // pinned by iroh's mutual TLS; `peer_hex` IS that authenticated id).
+    // Only PAIRED peers with `can_sudo` capability may decide anything.
     let peer = {
         let state = ctx.state.lock().unwrap();
         state
@@ -593,6 +596,9 @@ pub fn apply_peer_verdict(
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("peer {peer_hex} is not paired"))?
     };
+    if !peer.capabilities.can_sudo {
+        bail!("peer {peer_hex} lacks can_sudo capability");
+    }
 
     // Look up the pending request WITHOUT consuming it, so a failed
     // verification leaves the prompt alive for a retry.
@@ -608,11 +614,16 @@ pub fn apply_peer_verdict(
     };
 
     match msg {
-        IrohMessage::DenyRequest { .. } => {
+        IrohMessage::DenyRequest { reason, .. } => {
+            let clean_reason = sudo_touch_protocol::sanitize_deny_reason(reason.as_deref());
+            let reply_msg = match &clean_reason {
+                Some(note) => format!("request denied: {note}"),
+                None => "request denied".to_string(),
+            };
             if let Some(tx) = tx_slot.lock().unwrap().take() {
-                let _ = tx.send(PeerVerdict::Deny);
+                let _ = tx.send(PeerVerdict::Deny { reason: clean_reason });
             }
-            Ok((true, "request denied".to_string()))
+            Ok((true, reply_msg))
         }
         IrohMessage::ApproveWebAuthn { .. } => {
             let (credential_id, auth_data, client_data, signature) =
@@ -939,6 +950,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: Some("cred-1".into()),
             webauthn_pubkey_b64: Some("x".into()), // not exercised here
+            capabilities: Default::default(),
         });
         let ctx = test_ctx("offline", state, None);
 
@@ -960,6 +972,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         // A worker URL pointing at a closed local port: wake fails instantly.
         let ctx = test_ctx("wakerefused", state, Some("http://127.0.0.1:1"));
@@ -978,6 +991,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         state.rules.fail_fast_offline = false;
         let ctx = test_ctx("slowwait", state, None);
@@ -1062,6 +1076,7 @@ mod tests {
             device_name: "test-phone".into(),
             webauthn_cred_id: Some(passkey.cred_id.clone()),
             webauthn_pubkey_b64: Some(passkey.pubkey_b64_raw.clone()),
+            capabilities: Default::default(),
         });
         state.rules.fail_fast_offline = fail_fast;
         test_ctx("live", state, None)
@@ -1141,7 +1156,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
 
-        let msg = IrohMessage::DenyRequest { request_id };
+        let msg = IrohMessage::DenyRequest {
+            request_id,
+            reason: None,
+        };
         let (accepted, message) = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap();
         assert!(accepted);
         assert_eq!(message, "request denied");
@@ -1150,6 +1168,68 @@ mod tests {
         assert!(!resp.approved);
         assert_eq!(resp.reason, "denied_by_user");
         assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
+    }
+
+    #[tokio::test]
+    async fn decide_sanitizes_and_propagates_optional_deny_reason() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        let request_id = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.request.id.clone())
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        let msg = IrohMessage::DenyRequest {
+            request_id,
+            reason: Some("  use \x1b[31msandbox\x1b[0m instead\x07 ".into()),
+        };
+        let (accepted, message) = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).unwrap();
+        assert!(accepted);
+        assert_eq!(message, "request denied: use sandbox instead");
+
+        let (resp, record) = decide.await.unwrap();
+        assert!(!resp.approved);
+        assert_eq!(resp.reason, "use sandbox instead");
+        assert_eq!(record.decision.reason, "use sandbox instead");
+        assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
+    }
+
+    #[tokio::test]
+    async fn peer_without_can_sudo_cannot_approve_or_deny() {
+        let passkey = make_passkey();
+        let mut state = fresh_state();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: "ab".repeat(32),
+            device_name: "stream-only-tablet".into(),
+            webauthn_cred_id: Some(passkey.cred_id.clone()),
+            webauthn_pubkey_b64: Some(passkey.pubkey_b64_raw.clone()),
+            capabilities: sudo_touch_protocol::PeerCapabilities {
+                can_sudo: false,
+                can_stream: true,
+                can_vault: false,
+            },
+        });
+        let ctx = test_ctx("nosudocap", state, None);
+        let msg = IrohMessage::DenyRequest {
+            request_id: "req-1".into(),
+            reason: Some("nope".into()),
+        };
+        let err = apply_peer_verdict(&ctx, &"ab".repeat(32), &msg)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("can_sudo"), "{err}");
     }
 
     #[tokio::test]
@@ -1217,6 +1297,7 @@ mod tests {
         // a peer that is not paired cannot approve anything
         let msg = IrohMessage::DenyRequest {
             request_id: "whatever".into(),
+            reason: None,
         };
         let err = apply_peer_verdict(&ctx, &"cd".repeat(32), &msg).unwrap_err().to_string();
         assert!(err.contains("not paired"), "{err}");
@@ -1240,6 +1321,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         let ctx = test_ctx("seqfail", state, None);
 
@@ -1357,6 +1439,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         state.rules.policy_script =
             Some(r#"function evaluateSudo(ctx) { return "allow"; }"#.into());
@@ -1441,6 +1524,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         // Normal screenshot mode is OFF; the policy script demands one anyway.
         state.rules.screenshot_mode = ScreenshotMode::Off;
@@ -1520,6 +1604,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: Default::default(),
         });
         state.rules.screenshot_mode = ScreenshotMode::Off;
         // The active window's app is blocklisted: privacy wins, the policy's

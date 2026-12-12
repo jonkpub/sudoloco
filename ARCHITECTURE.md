@@ -4,10 +4,13 @@
 
 ## Two-Plane Security Model
 
-1. **Direct Device Auth Plane (`iroh` QUIC P2P — ALPN `/sudo-touch/1`)**
-   - Native `sudo-touchd` daemon (`crates/daemon`) runs an `iroh::Endpoint` with an Ed25519 `NodeID`.
-   - The browser/PWA (`crates/app` on `wasm32`) runs an `iroh` WASM endpoint (`default-features = false`) and dials the host's pinned `NodeID` via iroh relays (TLS 1.3 mutual authentication by `NodeID`).
-   - **ALL** live `sudo` challenges, Face ID WebAuthn assertions, pairing completion handshakes, and optional Deadbolt vault RPCs transit **ONLY** over the `iroh` stream between paired `NodeID`s.
+1. **Direct Device Auth, Stream & Vault Lanes (`iroh` QUIC P2P)**
+   - Native `sudo-touchd` daemon (`crates/daemon`) runs an `iroh::Endpoint` with an Ed25519 `NodeID` and mounts three isolated ALPNs on its `Router`:
+     - `/sudo-touch/auth/1`: pairing completion, live `sudo` challenges, Face ID WebAuthn assertions, sanitized optional deny reasons, `ContextFetch`, `PeerTransfer*`, and `vm-gate`.
+     - `/sudo-touch/stream/1`: `voxl`-style Live Peek frames & opt-in remote input (requires `can_stream`).
+     - `/sudo-touch/vault/1`: optional Deadbolt RPCs (requires `can_vault` and a 5-minute WebAuthn `VaultUnlock` session; refused on Auth/Stream lanes).
+   - The browser/PWA (`crates/app` on `wasm32`) runs an `iroh` WASM endpoint (`default-features = false`) and dials each lane separately against the host's pinned `NodeID` via iroh relays (TLS 1.3 mutual authentication by `NodeID`).
+   - **ALL** live `sudo` challenges, Face ID WebAuthn assertions, pairing completion handshakes, Live Peek streams, and optional Deadbolt vault RPCs transit **ONLY** over `iroh` between paired `NodeID`s with matching `PeerCapabilities`.
    - **Zero auth tokens or secrets in Cloudflare:** The Cloudflare Worker/Durable Object NEVER issues, proxies, or touches WebAuthn assertions, auth tokens, or Deadbolt secrets.
 
 2. **Control & History Plane (Cloudflare Worker + SQLite Durable Object `UserHubDO` + R2)**
@@ -36,7 +39,7 @@
 
 ## Canonical Wire Contracts (`crates/protocol`)
 
-- `IROH_ALPN = b"/sudo-touch/1"`
+- `IROH_ALPN_AUTH = b"/sudo-touch/auth/1"` (alias `IROH_ALPN`), `IROH_ALPN_STREAM = b"/sudo-touch/stream/1"`, `IROH_ALPN_VAULT = b"/sudo-touch/vault/1"`
 - `E2EE`: `AES-256-GCM` with 12-byte random nonce (`EncryptedEnvelope { version: 1, nonce_b64, ciphertext_b64, sender_pubkey_b64 }`).
 - `AuditRecord`: canonical hash `SHA-256(seq || prev_hash || canonical_json(request, decision, exit_code, duration_ms))` signed by host Ed25519 key (`host_sig`). `verify_chain(&[AuditRecord], &host_pubkey)` validates contiguous `seq`, `prev_hash`, `hash`, and `host_sig`.
 

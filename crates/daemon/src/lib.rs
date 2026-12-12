@@ -50,6 +50,8 @@ pub const PUSH_WAKE_TIMEOUT: Duration = Duration::from_secs(4);
 pub const SCREENSHOT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Vault RPC bridge budget when a verified iroh peer calls into the agent.
 pub const VAULT_BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default Face ID unlock duration on the isolated Vault lane (`/sudo-touch/vault/1`).
+pub const DEFAULT_VAULT_TTL: Duration = Duration::from_secs(300);
 /// Hard budget for a single pam.sock connection (the helper gives up at 65s).
 pub const PAM_CONNECTION_TIMEOUT: Duration = Duration::from_secs(64);
 
@@ -122,6 +124,10 @@ pub struct Ctx {
     pub state_path: PathBuf,
     pub state: Arc<Mutex<state::State>>,
     pub peers: Arc<iroh_node::PeerRegistry>,
+    /// Peers connected specifically over `/sudo-touch/stream/1`.
+    pub stream_peers: Arc<iroh_node::PeerRegistry>,
+    /// Short-lived WebAuthn unlock sessions for `/sudo-touch/vault/1`.
+    pub vault_sessions: Arc<iroh_node::VaultSessions>,
     pub pending: Arc<Mutex<HashMap<String, decision::PendingEntry>>>,
     pub agent: Arc<agent::AgentBus>,
     pub worker: Option<Arc<worker::WorkerClient>>,
@@ -160,6 +166,8 @@ impl Ctx {
             state_path: cfg.state_path(),
             state: Arc::new(Mutex::new(st)),
             peers: Arc::new(iroh_node::PeerRegistry::new()),
+            stream_peers: Arc::new(iroh_node::PeerRegistry::new()),
+            vault_sessions: Arc::new(iroh_node::VaultSessions::new(DEFAULT_VAULT_TTL)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             agent: Arc::new(agent::AgentBus::new()),
             worker,
@@ -239,6 +247,8 @@ impl Ctx {
             state_path: base.state_path.clone(),
             state: base.state.clone(),
             peers: base.peers.clone(),
+            stream_peers: base.stream_peers.clone(),
+            vault_sessions: base.vault_sessions.clone(),
             pending: base.pending.clone(),
             agent: base.agent.clone(),
             worker: base.worker.clone(),

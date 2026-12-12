@@ -6,8 +6,11 @@
 
 1. **Control & History Plane (Always-Live Cloudflare Worker + SQLite `UserHubDO` + optional R2):**
    Serves the **Rune** (`wasm32-unknown-unknown`) PWA over HTTPS, fans out encrypted events over WebSocket Hibernation, stores an E2EE Ed25519 hash-chained audit log and notification history in `UserHubDO`, syncs encrypted `NotificationRules`, and sends **blind** RFC 8291/8292 Web Push wakeups. **Zero auth tokens, WebAuthn assertions, `sudo` approvals, or password manager secrets ever touch Cloudflare.**
-2. **Direct Device Auth & Media Plane (`iroh` 1.7 QUIC P2P, ALPN `/sudo-touch/1`):**
-   Connects the Rune + `iroh` WASM client running in your phone's browser directly to the host daemon (`sudo-touchd`) by pinned cryptographic `NodeID`. Live `sudo` challenges, Face ID / Passkey ES256 assertions, Skip-R2 live screenshots (`ContextFetch`), `voxl`-style Live Peek window streams (`StreamStart` / WebCodecs `VideoDecoder`), PsychoScript VM gates (`VmTeleport` / `VmResume`), Brain-coordinated P2P transfers, and optional Deadbolt vault RPCs transit **only** over the direct `iroh` tunnel.
+2. **Direct Device Auth, Stream & Vault Lanes (`iroh` 1.7 QUIC P2P, 3 Isolated ALPNs):**
+   Connects the Rune + `iroh` WASM client running in your phone's browser directly to the host daemon (`sudo-touchd`) by pinned cryptographic `NodeID` across three dedicated ALPNs:
+   - `/sudo-touch/auth/1`: live `sudo` challenges, Face ID ES256 assertions, sanitized optional deny reasons, Skip-R2 live screenshots (`ContextFetch`), Brain P2P transfers, and PsychoScript VM gates (`VmTeleport`/`VmResume`).
+   - `/sudo-touch/stream/1`: `voxl`-style Live Peek window streams (`StreamStart` / WebCodecs `VideoDecoder`) + opt-in remote input.
+   - `/sudo-touch/vault/1`: optional Deadbolt vault RPCs, separately gated by `can_vault` and a 5-minute WebAuthn Face ID unlock session.
 
 ---
 
@@ -18,9 +21,9 @@
 | Phone PWA (Rust -> Rune + iroh 1.7 WASM + sudo-touch-policy, WebAuthn)  |
 +---------------------------+--------------------------+------------------+
                             |                          |
-          HTTPS / WSS +     |                          |  Direct QUIC P2P
-          Blind Web Push    |                          |  iroh 1.7 ALPN /sudo-touch/1
-          (E2EE Envelopes)  |                          |  Pinned NodeIDs + Face ID ES256
+          HTTPS / WSS +     |                          |  Direct QUIC P2P (iroh 1.7)
+          Blind Web Push    |                          |  /auth/1 · /stream/1 · /vault/1
+          (E2EE Envelopes)  |                          |  Pinned NodeIDs + Scoped Lanes
                             v                          v
 +----------------------------------+        +-----------------------------+
 | Cloudflare Worker + UserHubDO    |        | Linux Host (root)           |

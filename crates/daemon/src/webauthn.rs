@@ -327,19 +327,31 @@ fn parse_cose_p256(bytes: &[u8]) -> anyhow::Result<([u8; 32], [u8; 32])> {
 
 pub type DecodedAssertionFields<'a> = (&'a str, Vec<u8>, Vec<u8>, Vec<u8>);
 
-/// Convenience: decode the three base64 fields of an `ApproveWebAuthn` message.
+/// Convenience: decode the three base64 fields of an `ApproveWebAuthn` or
+/// `VaultUnlock` message.
 pub fn decode_assertion_fields(
     msg: &IrohMessage,
 ) -> anyhow::Result<DecodedAssertionFields<'_>> {
-    let IrohMessage::ApproveWebAuthn {
-        credential_id,
-        authenticator_data_b64,
-        client_data_json_b64,
-        signature_b64,
-        ..
-    } = msg
-    else {
-        bail!("not an ApproveWebAuthn message");
+    let (credential_id, authenticator_data_b64, client_data_json_b64, signature_b64) = match msg {
+        IrohMessage::ApproveWebAuthn {
+            credential_id,
+            authenticator_data_b64,
+            client_data_json_b64,
+            signature_b64,
+            ..
+        }
+        | IrohMessage::VaultUnlock {
+            credential_id,
+            authenticator_data_b64,
+            client_data_json_b64,
+            signature_b64,
+        } => (
+            credential_id,
+            authenticator_data_b64,
+            client_data_json_b64,
+            signature_b64,
+        ),
+        _ => bail!("not a WebAuthn assertion message"),
     };
     let auth = B64
         .decode(authenticator_data_b64)

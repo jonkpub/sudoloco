@@ -15,7 +15,7 @@ use rune::{TextEdit, Tx};
 use sudo_touch_protocol::{
     AppRule, AuditRecord, DecisionMethod, DesktopNotification, NotificationPriority,
     NotificationRules, QuietHours, ScreenshotMode, StreamMode, SudoDecision,
-    SudoRequestPayload, WindowContext, sign_audit_record, verify_chain,
+    SudoRequestPayload, WindowContext, sanitize_deny_reason, sign_audit_record, verify_chain,
 };
 
 /// Fixed `now` for the sample dataset, so previews are reproducible
@@ -36,6 +36,23 @@ pub struct PairedHost {
     pub hostname: String,
     /// Pinned iroh `NodeID` — the only address this app ever dials.
     pub node_id: String,
+}
+
+/// Physical workstation (`sudo-touchd`) vs. an isolated `unkernel` edge sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostKind {
+    Physical,
+    Sandbox,
+}
+
+/// Entry shown in the Rex-inspired host switcher sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostSummary {
+    pub host_id: String,
+    pub hostname: String,
+    pub node_id: String,
+    pub kind: HostKind,
+    pub link: Link,
 }
 
 /// How the device-auth plane currently reaches the host.
@@ -292,9 +309,15 @@ pub struct App {
     pub tab: Tab,
     pub link: Link,
     pub host: PairedHost,
+    /// Paired workstations and edge sandboxes shown in the Host Switcher sheet.
+    pub hosts: Vec<HostSummary>,
+    pub active_host_idx: usize,
+    pub host_switcher_sheet: rune_kit::SheetState,
 
     // Feed
     pub pending: Vec<PendingSudo>,
+    /// Optional note attached when tapping Deny (sent to terminal stderr / audit).
+    pub deny_note: TextEdit,
     pub feed: Vec<FeedRow>,
     pub feed_filter: FeedFilter,
 
@@ -305,6 +328,7 @@ pub struct App {
 
     // Deadbolt
     pub vault_unlocked: bool,
+    pub vault_ttl_secs: u64,
     pub vault_query: TextEdit,
     pub vault: Vec<VaultItem>,
 
@@ -515,7 +539,26 @@ pub fn sample() -> App {
             hostname: "workstation".into(),
             node_id: "k1bm2vlnkjzoy51dnqfxyy6d6paizn37cwpiwqdgfgdta5i7t2".into(),
         },
+        hosts: vec![
+            HostSummary {
+                host_id: "workstation".into(),
+                hostname: "workstation".into(),
+                node_id: "k1bm2vlnkjzoy51dnqfxyy6d6paizn37cwpiwqdgfgdta5i7t2".into(),
+                kind: HostKind::Physical,
+                link: Link::Direct { rtt_ms: 23 },
+            },
+            HostSummary {
+                host_id: "edge-check".into(),
+                hostname: "edge-check".into(),
+                node_id: "sand7x9q4m2k8p1z5v3n6w0y4c2b8r1f9h3j7t5l2m8a4q".into(),
+                kind: HostKind::Sandbox,
+                link: Link::Relay,
+            },
+        ],
+        active_host_idx: 0,
+        host_switcher_sheet: rune_kit::SheetState::new(),
         pending,
+        deny_note: TextEdit::new(""),
         feed,
         feed_filter: FeedFilter::All,
         audit: audit
@@ -525,6 +568,7 @@ pub fn sample() -> App {
         chain,
         audit_query: TextEdit::new(""),
         vault_unlocked: false,
+        vault_ttl_secs: 0,
         vault_query: TextEdit::new(""),
         vault: sample_vault(),
         remote_armed: true,
@@ -782,17 +826,68 @@ impl App {
         }
         // Native / offline: simulate the daemon's DecisionResult.
         self.pending.retain(|p| p.request.id != id);
+        self.deny_note.text.clear();
         self.show_toast("Approved · Face ID — host verified the assertion");
     }
 
-    /// The deny path: never needs the authenticator.
+    /// Fill the optional deny note from a quick chip.
+    pub fn set_deny_quick_note(&mut self, note: &str) {
+        self.deny_note.text = note.to_string();
+    }
+
+    /// The deny path: never needs the authenticator; attaches optional sanitized note.
     pub fn deny_pending(&mut self, id: &str) {
+        let reason = sanitize_deny_reason(Some(&self.deny_note.text));
         #[cfg(target_arch = "wasm32")]
         if let Some(net) = self.net.clone() {
-            crate::net_wasm::deny(net, id.to_string());
+            crate::net_wasm::deny(net, id.to_string(), reason.clone());
         }
         self.pending.retain(|p| p.request.id != id);
-        self.show_toast("Denied — host falls back to local auth");
+        self.deny_note.text.clear();
+        match reason {
+            Some(note) => self.show_toast(format!("Denied ({note}) — host falls back to local auth")),
+            None => self.show_toast("Denied — host falls back to local auth"),
+        }
+    }
+
+    /// Switch the active host or sandbox in the Rex-style switcher.
+    pub fn select_host(&mut self, idx: usize) {
+        let Some(chosen) = self.hosts.get(idx).cloned() else {
+            return;
+        };
+        self.active_host_idx = idx;
+        self.host = PairedHost {
+            hostname: chosen.hostname.clone(),
+            node_id: chosen.node_id,
+        };
+        self.link = chosen.link;
+        self.vault_unlocked = false;
+        self.vault_ttl_secs = 0;
+        drop(self.host_switcher_sheet.close());
+        self.show_toast(format!("Switched to {}", chosen.hostname));
+    }
+
+    /// Unlock `/sudo-touch/vault/1` via Face ID (`net_wasm` runs challenge + WebAuthn).
+    pub fn unlock_vault(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(net) = self.net.clone() {
+            crate::net_wasm::vault_unlock(net);
+            return;
+        }
+        self.vault_unlocked = true;
+        self.vault_ttl_secs = 300;
+        self.show_toast("Vault unlocked · /sudo-touch/vault/1 (5m TTL)");
+    }
+
+    /// Lock `/sudo-touch/vault/1` immediately.
+    pub fn lock_vault(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(net) = self.net.clone() {
+            crate::net_wasm::vault_lock(net);
+        }
+        self.vault_unlocked = false;
+        self.vault_ttl_secs = 0;
+        self.show_toast("Vault locked");
     }
 
     /// Phase 2: reveals (or hides) a pending request's screenshot. Revealing
@@ -896,6 +991,7 @@ impl App {
                 vm_id.to_string(),
                 gate.snapshot_b64.clone(),
                 approved,
+                None,
             );
         }
         self.vm_gates.retain(|g| g.vm_id != vm_id);
@@ -1010,6 +1106,7 @@ pub const SCENES: &[Scene] = &[
         // The vault view is only active over direct iroh P2P.
         s.link = Link::Direct { rtt_ms: 23 };
         s.vault_unlocked = true;
+        s.vault_ttl_secs = 300;
     }),
     ("settings", |s: &mut App| {
         s.tab = Tab::Settings;
@@ -1176,5 +1273,33 @@ mod tests {
         // A duplicate chunk never double-counts.
         ctx.ingest("image/jpeg", 1, 3, "AAAA");
         assert_eq!(ctx.approx_bytes, 9);
+    }
+
+    #[test]
+    fn deny_note_is_optional_sanitized_and_cleared() {
+        let mut s = sample();
+        s.set_deny_quick_note("Use \x1b[31msandbox");
+        let id = s.pending[0].request.id.clone();
+        s.deny_pending(&id);
+        assert!(s.pending.is_empty());
+        assert!(s.deny_note.text.is_empty());
+        let toast = s.toast.unwrap().text;
+        assert!(toast.contains("Use sandbox"), "{toast}");
+
+        let mut s2 = sample();
+        let id2 = s2.pending[0].request.id.clone();
+        s2.deny_pending(&id2);
+        assert_eq!(s2.toast.unwrap().text, "Denied — host falls back to local auth");
+    }
+
+    #[test]
+    fn host_switcher_switches_active_host_and_seals_vault() {
+        let mut s = sample();
+        s.vault_unlocked = true;
+        s.vault_ttl_secs = 300;
+        s.select_host(1);
+        assert_eq!(s.host.hostname, "edge-check");
+        assert!(!s.vault_unlocked);
+        assert_eq!(s.vault_ttl_secs, 0);
     }
 }

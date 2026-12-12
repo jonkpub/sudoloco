@@ -11,10 +11,100 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const IROH_ALPN: &[u8] = b"/sudo-touch/1";
+pub const IROH_ALPN_AUTH: &[u8] = b"/sudo-touch/auth/1";
+pub const IROH_ALPN_STREAM: &[u8] = b"/sudo-touch/stream/1";
+pub const IROH_ALPN_VAULT: &[u8] = b"/sudo-touch/vault/1";
+/// Primary auth & pairing ALPN (kept as an alias for compatibility).
+pub const IROH_ALPN: &[u8] = IROH_ALPN_AUTH;
+
 pub const ENVELOPE_VERSION: u8 = 1;
+pub const MAX_DENY_REASON_CHARS: usize = 280;
 pub const GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn default_true() -> bool {
+    true
+}
+
+/// Per-peer lane capabilities stored in `state.json` alongside each pinned NodeID.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PeerCapabilities {
+    #[serde(default = "default_true")]
+    pub can_sudo: bool,
+    #[serde(default = "default_true")]
+    pub can_stream: bool,
+    #[serde(default = "default_true")]
+    pub can_vault: bool,
+}
+
+impl Default for PeerCapabilities {
+    fn default() -> Self {
+        Self {
+            can_sudo: true,
+            can_stream: true,
+            can_vault: true,
+        }
+    }
+}
+
+/// Sanitize an optional human-entered deny reason before returning it to a
+/// terminal (`stderr`) or recording it in the signed audit chain: strips ANSI
+/// escape sequences (CSI/OSC) and control characters, collapses whitespace, and
+/// caps at [`MAX_DENY_REASON_CHARS`] characters.
+pub fn sanitize_deny_reason(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let mut cleaned = String::with_capacity(raw.len().min(MAX_DENY_REASON_CHARS));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                // CSI: ESC [ params intermediate final-byte (0x40..=0x7E)
+                Some('[') => {
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] payload (BEL or ST = ESC \)
+                Some(']') => {
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            continue;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                cleaned.push(' ');
+            }
+            continue;
+        }
+        cleaned.push(ch);
+    }
+
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(MAX_DENY_REASON_CHARS).collect();
+    let trimmed = truncated.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProtocolError {
@@ -246,6 +336,8 @@ pub enum IrohMessage {
     },
     DenyRequest {
         request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     DecisionResult {
         request_id: String,
@@ -310,6 +402,26 @@ pub enum IrohMessage {
         vm_id: String,
         snapshot_b64: String,
         approved: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    // Vault lane (/sudo-touch/vault/1): Face ID session unlock + TTL gating
+    VaultChallengeRequest,
+    VaultChallenge {
+        challenge_b64: String,
+        ttl_secs: u64,
+    },
+    VaultUnlock {
+        credential_id: String,
+        authenticator_data_b64: String,
+        client_data_json_b64: String,
+        signature_b64: String,
+    },
+    VaultLock,
+    VaultSessionState {
+        unlocked: bool,
+        expires_in_secs: u64,
+        message: String,
     },
     VaultRpc {
         call_id: String,
@@ -709,5 +821,57 @@ mod tests {
             size: None,
         };
         assert!(!rules.is_window_blocked(Some(&safe_win)));
+    }
+
+    #[test]
+    fn sanitize_deny_reason_strips_ansi_control_chars_and_truncates() {
+        assert_eq!(sanitize_deny_reason(None), None);
+        assert_eq!(sanitize_deny_reason(Some("   \t\n  ")), None);
+        assert_eq!(
+            sanitize_deny_reason(Some("Use \x1b[31msandbox\x1b[0m\n  instead\x07!")),
+            Some("Use sandbox instead!".into())
+        );
+        assert_eq!(
+            sanitize_deny_reason(Some("\x1b]0;evil\x07check diff")),
+            Some("check diff".into())
+        );
+        let long = "a".repeat(400);
+        assert_eq!(sanitize_deny_reason(Some(&long)).unwrap().len(), MAX_DENY_REASON_CHARS);
+    }
+
+    #[test]
+    fn peer_capabilities_defaults_to_all_enabled_on_legacy_json() {
+        let legacy: PeerCapabilities = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy, PeerCapabilities::default());
+        assert!(legacy.can_sudo && legacy.can_stream && legacy.can_vault);
+    }
+
+    #[test]
+    fn iroh_new_variants_round_trip() {
+        let deny = IrohMessage::DenyRequest {
+            request_id: "req-1".into(),
+            reason: Some("use sandbox".into()),
+        };
+        let deny_json = serde_json::to_string(&deny).unwrap();
+        assert_eq!(serde_json::from_str::<IrohMessage>(&deny_json).unwrap(), deny);
+
+        // Legacy DenyRequest without reason deserializes cleanly.
+        let legacy: IrohMessage =
+            serde_json::from_str(r#"{"type":"deny_request","request_id":"req-1"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            IrohMessage::DenyRequest {
+                request_id: "req-1".into(),
+                reason: None
+            }
+        );
+
+        let vault = IrohMessage::VaultSessionState {
+            unlocked: true,
+            expires_in_secs: 300,
+            message: "unlocked for 300s".into(),
+        };
+        let vault_json = serde_json::to_string(&vault).unwrap();
+        assert_eq!(serde_json::from_str::<IrohMessage>(&vault_json).unwrap(), vault);
     }
 }

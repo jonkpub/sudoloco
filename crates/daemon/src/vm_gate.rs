@@ -39,6 +39,7 @@ pub struct VmResumeEvent {
     pub vm_id: String,
     pub snapshot_b64: String,
     pub approved: bool,
+    pub reason: Option<String>,
 }
 
 /// Which snapshot to resume with: the device's returned copy (the teleport
@@ -56,7 +57,12 @@ pub fn choose_resume_snapshot(returned_b64: &str, ours: &str) -> String {
 /// must match exactly, anything else is ignored.
 pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeEvent> {
     match msg {
-        IrohMessage::VmResume { vm_id, snapshot_b64, approved } => {
+        IrohMessage::VmResume {
+            vm_id,
+            snapshot_b64,
+            approved,
+            reason,
+        } => {
             if vm_id != expected_vm_id {
                 debug!(vm = %vm_id, "ignoring vm resume for a different gate");
                 return None;
@@ -65,6 +71,7 @@ pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeE
                 vm_id: vm_id.clone(),
                 snapshot_b64: snapshot_b64.clone(),
                 approved: *approved,
+                reason: sudo_touch_protocol::sanitize_deny_reason(reason.as_deref()),
             })
         }
         _ => None,
@@ -173,6 +180,7 @@ pub async fn run_vm_gate(
     info!(
         vm = %vm_id,
         approved = resume.approved,
+        reason = resume.reason.as_deref().unwrap_or(""),
         "gate resumed by device; finishing program"
     );
     let outcome = resume_gate_program(&snapshot, resume.approved)
@@ -285,6 +293,7 @@ mod tests {
             vm_id: vm_id.clone(),
             snapshot_b64: "snap".into(),
             approved: true,
+            reason: None,
         };
         let event = match_resume(&vm_id, &matching).expect("matching resume accepted");
         assert!(event.approved);
@@ -295,6 +304,7 @@ mod tests {
             vm_id: "deadbeef".into(),
             snapshot_b64: "snap".into(),
             approved: true,
+            reason: Some("not ready".into()),
         };
         assert!(match_resume(&vm_id, &other_gate).is_none());
 

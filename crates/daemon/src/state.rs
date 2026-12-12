@@ -19,8 +19,8 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sudo_touch_protocol::{
-    GENESIS_HASH, NotificationRules, SudoDecision, SudoRequestPayload, AuditRecord,
-    sign_audit_record,
+    AuditRecord, GENESIS_HASH, NotificationRules, PeerCapabilities, SudoDecision,
+    SudoRequestPayload, sign_audit_record,
 };
 
 pub const STATE_VERSION: u32 = 1;
@@ -39,6 +39,9 @@ pub struct PairedPeer {
     /// a COSE CBOR EC2/P-256 key (as produced by WebAuthn attestation).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webauthn_pubkey_b64: Option<String>,
+    /// Lane capability scopes (`can_sudo`, `can_stream`, `can_vault`).
+    #[serde(default)]
+    pub capabilities: PeerCapabilities,
 }
 
 /// The on-disk state document.
@@ -326,6 +329,7 @@ mod tests {
             device_name: "Jons iPhone".into(),
             webauthn_cred_id: Some("cred-1".into()),
             webauthn_pubkey_b64: Some("cHVia2V5".into()),
+            capabilities: PeerCapabilities::default(),
         });
         loaded.rules.forward_enabled = false;
         loaded.rules.screenshot_mode = sudo_touch_protocol::ScreenshotMode::Off;
@@ -433,6 +437,7 @@ mod tests {
             device_name: "phone".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: PeerCapabilities::default(),
         });
         assert!(st.find_peer("ABCDEF").is_some());
         assert!(st.find_peer(" abcdef ").is_some());
@@ -444,6 +449,7 @@ mod tests {
             device_name: "phone2".into(),
             webauthn_cred_id: None,
             webauthn_pubkey_b64: None,
+            capabilities: PeerCapabilities::default(),
         });
         assert_eq!(st.paired_peers.len(), 1);
         assert_eq!(st.find_peer("abcdef").unwrap().device_name, "phone2");

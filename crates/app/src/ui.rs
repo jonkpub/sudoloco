@@ -13,7 +13,7 @@ use rune_kit::{
 use rune_theme_opencode::icons as ic;
 use sudo_touch_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
 
-use crate::state::{self, App, ContextFetch, FeedFilter, FeedKind, Link, Tab, VmGate};
+use crate::state::{self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, Tab, VmGate};
 use crate::theme;
 
 /// A minimal Face ID mark (scan brackets, eyes, smile) for the approve button.
@@ -78,6 +78,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         })
         .build(k, cx, &mut overlays);
 
+    // Rex-style Host Switcher bottom sheet listing paired hosts & unkernel sandboxes.
+    Sheet::new("host-switcher", &s.host_switcher_sheet)
+        .title("Hosts & Sandboxes")
+        .description("Switch active target — lanes remain isolated per NodeID")
+        .grabber(true)
+        .child(host_switcher_body(s, k))
+        .bind(|s: &mut App| &mut s.host_switcher_sheet)
+        .build(k, cx, &mut overlays);
+
     rune_kit::root(frame, overlays)
 }
 
@@ -99,7 +108,7 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
             .color(k.c.text_faint),
     );
 
-    let link = link_pill(s.link, k);
+    let link = host_switcher_pill(s, k);
 
     // Phase 3: peek at the host's screen from anywhere — the stream rides the
     // same direct iroh connection as approvals.
@@ -145,17 +154,22 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
         .child(vault)
 }
 
-/// The direct-P2P / relay / offline status pill.
-fn link_pill(link: Link, k: &rune_kit::Kit) -> El {
-    let (dot, label) = match link {
-        Link::Direct { .. } => (k.c.success.fg, link.label()),
-        Link::Relay => (k.c.warning.fg, link.label()),
-        Link::Offline { .. } => (k.c.danger.fg, link.label()),
+/// Clickable Rex-inspired Host Switcher + Direct P2P latency pill.
+fn host_switcher_pill(s: &App, k: &rune_kit::Kit) -> El {
+    let dot = match s.link {
+        Link::Direct { .. } => k.c.success.fg,
+        Link::Relay => k.c.warning.fg,
+        Link::Offline { .. } => k.c.danger.fg,
+    };
+    let rtt = match s.link {
+        Link::Direct { rtt_ms } => format!("{} · {}ms", s.host.hostname, rtt_ms),
+        Link::Relay => format!("{} · Relay", s.host.hostname),
+        Link::Offline { .. } => format!("{} · Offline", s.host.hostname),
     };
     el()
         .key("link-pill")
-        .role("status")
-        .label(label.clone())
+        .role("button")
+        .label(format!("Switch host ({rtt})"))
         .h(30.0)
         .px(10.0)
         .radius(15.0)
@@ -163,8 +177,75 @@ fn link_pill(link: Link, k: &rune_kit::Kit) -> El {
         .border(1.0, theme::c(theme::HAIRLINE))
         .center()
         .gap(6.0)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            drop(s.host_switcher_sheet.open_at(rune_kit::SheetDetent::Medium));
+            tx.instant();
+        })
         .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-        .child(text(label).font(k.ty.small).color(k.c.text_muted))
+        .child(text(rtt).font(k.ty.small).color(k.c.text_muted))
+}
+
+fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(10.0);
+    for (idx, h) in s.hosts.iter().enumerate() {
+        let active = idx == s.active_host_idx;
+        let kind_label = match h.kind {
+            HostKind::Physical => "Physical",
+            HostKind::Sandbox => "Unkernel Sandbox",
+        };
+        let dot = match h.link {
+            Link::Direct { .. } => k.c.success.fg,
+            Link::Relay => k.c.warning.fg,
+            Link::Offline { .. } => k.c.danger.fg,
+        };
+        let node_short: String = h.node_id.chars().take(12).collect();
+        let entry = col()
+            .key(format!("host-row-{}", h.host_id))
+            .role("button")
+            .label(format!("Select {}", h.hostname))
+            .w_full()
+            .gap(6.0)
+            .px(12.0)
+            .py(10.0)
+            .radius(k.radius.md)
+            .fill(if active { k.c.layer_02 } else { k.c.layer_01 })
+            .border(1.0, if active { k.c.border_active } else { theme::c(theme::HAIRLINE) })
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.select_host(idx);
+                tx.instant();
+            })
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
+                    .child(text(h.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base))
+                    .child(
+                        Badge::new(kind_label)
+                            .variant(if h.kind == HostKind::Sandbox {
+                                BadgeVariant::Warning
+                            } else {
+                                BadgeVariant::Neutral
+                            })
+                            .build(k),
+                    )
+                    .child(el().grow(1.0))
+                    .child(text(h.link.label()).font(k.ty.small).color(k.c.text_faint)),
+            )
+            .child(
+                text(format!("NodeID {node_short}… · lanes: auth / stream / vault"))
+                    .font(k.ty.mono)
+                    .color(k.c.text_faint),
+            );
+        body = body.child(entry);
+    }
+    body.child(
+        Callout::info()
+            .title("Zero cross-lane leakage")
+            .description("Auth, Live Peek streaming, and Deadbolt Vault each run on isolated iroh ALPNs.")
+            .build(k),
+    )
 }
 
 fn toast_row(message: String, k: &rune_kit::Kit) -> El {
@@ -452,6 +533,35 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .grow(1.0)
         .key("deny-button");
 
+    let note_input = TextInput::new(&s.deny_note)
+        .placeholder("Optional deny note (sent to terminal)…")
+        .on_edit(|s: &mut App| &mut s.deny_note)
+        .width(None)
+        .build(k)
+        .key("deny-note-input")
+        .w_full();
+
+    let mut quick_chips = row().w_full().gap(6.0).wrap();
+    for chip in ["Use sandbox", "Not now", "Check diff"] {
+        let chip_label = chip.to_string();
+        quick_chips = quick_chips.child(
+            el()
+                .key(format!("deny-chip-{}", app_name_key(chip)))
+                .role("button")
+                .label(chip_label.clone())
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .fill(k.c.bg_deep)
+                .border(1.0, theme::c(theme::HAIRLINE))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.set_deny_quick_note(&chip_label);
+                    tx.instant();
+                })
+                .child(text(chip).font(k.ty.small).color(k.c.text_muted)),
+        );
+    }
+
     col()
         .key("sudo-card")
         .role("alertdialog")
@@ -470,6 +580,8 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .child(row().w_full().gap(8.0).center_y().child(window_badge).child(live_peek))
         .child(screenshot)
         .child(row().w_full().gap(10.0).child(approve).child(deny))
+        .child(note_input)
+        .child(quick_chips)
 }
 
 /// The tap-to-reveal screenshot thumbnail (blurred placeholder / fake capture).
@@ -1266,12 +1378,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                 .icon(&FACE_ID)
                 .expanded(true)
                 .on_press(|s: &mut App, tx: &mut Tx| {
-                    #[cfg(target_arch = "wasm32")]
-                    if let Some(net) = s.net.clone() {
-                        crate::net_wasm::vault_rpc(net, "unlock", "{}");
-                    }
-                    s.vault_unlocked = true;
-                    s.show_toast("Vault unlocked over direct iroh P2P");
+                    s.unlock_vault();
                     tx.instant();
                 })
                 .build(k)
@@ -1285,12 +1392,12 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            s.vault_unlocked = false;
-            s.show_toast("Vault locked");
+            s.lock_vault();
             tx.instant();
         })
         .build(k);
 
+    let ttl_min = (s.vault_ttl_secs / 60).max(1);
     let head = row()
         .w_full()
         .gap(10.0)
@@ -1313,9 +1420,12 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                         .center_y()
                         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
                         .child(
-                            text(format!("{} · {}", s.host.hostname, s.link.label()))
-                                .font(k.ty.small)
-                                .color(k.c.text_muted),
+                            text(format!(
+                                "{} · /vault/1 · {}m TTL",
+                                s.host.hostname, ttl_min
+                            ))
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
                         ),
                 ),
         )

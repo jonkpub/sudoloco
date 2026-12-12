@@ -21,7 +21,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use sudo_touch_protocol::{InputEvent, IrohMessage, StreamMode};
+use sudo_touch_protocol::{
+    IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, InputEvent, IrohMessage, StreamMode,
+};
 
 use iroh::{Endpoint, EndpointAddr, endpoint::presets};
 use iroh::endpoint::{Connection, PathId};
@@ -42,17 +44,18 @@ thread_local! {
 /// Commands the UI posts to the client task.
 enum Cmd {
     Approve { request_id: String, challenge_b64: String },
-    Deny { request_id: String },
+    Deny { request_id: String, reason: Option<String> },
+    VaultUnlock,
+    VaultLock,
     Vault { action: String, payload: String },
-    /// Phase 2: pull a pending request's screenshot straight over iroh,
-    /// skipping the R2 archive entirely.
+    /// Phase 2: pull a pending request's screenshot straight over iroh auth lane.
     ContextFetch { request_id: String },
-    /// Phase 3: the voxl Live Peek stream over the same direct connection.
+    /// Phase 3: the voxl Live Peek stream over `/sudo-touch/stream/1`.
     StreamStart { mode: StreamMode, max_fps: u8, max_width: u16 },
     StreamStop,
     StreamInput { event: InputEvent },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
-    VmResume { vm_id: String, snapshot_b64: String, approved: bool },
+    VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
     Ping,
 }
 
@@ -94,42 +97,49 @@ async fn run(
         .parse()
         .map_err(|e| format!("invalid pinned NodeID {node_id:?}: {e}"))?;
 
-    // The browser endpoint: n0 relays for discovery and fallback, ring TLS.
+    // The browser endpoint advertises all three ALPN lanes on one UDP/relay identity.
     let endpoint = Endpoint::builder(presets::N0)
-        .alpns(vec![sudo_touch_protocol::IROH_ALPN.to_vec()])
+        .alpns(vec![
+            IROH_ALPN_AUTH.to_vec(),
+            IROH_ALPN_STREAM.to_vec(),
+            IROH_ALPN_VAULT.to_vec(),
+        ])
         .bind()
         .await
         .map_err(|e| format!("endpoint bind failed: {e}"))?;
 
-    let conn = endpoint
-        .connect(EndpointAddr::new(endpoint_id), sudo_touch_protocol::IROH_ALPN)
+    let auth_conn = endpoint
+        .connect(EndpointAddr::new(endpoint_id), IROH_ALPN_AUTH)
         .await
-        .map_err(|e| format!("dial failed: {e}"))?;
+        .map_err(|e| format!("auth lane dial failed: {e}"))?;
 
-    publish_link(&conn, &app);
+    publish_link(&auth_conn, &app);
 
-    // Handshake: identify ourselves; the host may answer with anything.
+    // Handshake: identify ourselves on the auth lane.
     let hello = IrohMessage::Hello { peer_name: "sudo-touch PWA".into(), protocol_version: 1 };
-    match request(&conn, &hello).await {
+    match request(&auth_conn, &hello).await {
         Ok(reply) => {
             if let Some(reply) = reply {
-                apply_event(&app, &conn, reply);
+                apply_event(&app, &auth_conn, reply);
             }
         }
         Err(e) => return Err(format!("handshake failed: {e}")),
     }
 
-    // Host-pushed events (new sudo challenges) arrive on streams the host opens.
-    wasm_bindgen_futures::spawn_local(accept_loop(conn.clone(), app.clone()));
+    // Host-pushed events (new sudo challenges, ContextBlob, VmTeleport) arrive on auth_conn.
+    wasm_bindgen_futures::spawn_local(accept_loop(auth_conn.clone(), app.clone()));
 
-    // UI commands, one request/response stream each.
+    let mut stream_conn: Option<Connection> = None;
+    let mut vault_conn: Option<Connection> = None;
+
+    // UI commands routed strictly to their dedicated ALPN lane.
     while let Some(cmd) = rx.recv().await {
-        let msg = match cmd {
+        match cmd {
             Cmd::Approve { request_id, challenge_b64 } => {
                 // Face ID first: the assertion is produced by the browser's
-                // platform authenticator, then shipped strictly over iroh.
+                // platform authenticator, then shipped strictly over the auth lane.
                 let assertion = bridge::webauthn_assert(&challenge_b64, "sudo-touch").await;
-                match assertion {
+                let msg = match assertion {
                     Ok(json) => {
                         let fields: serde_json::Value =
                             serde_json::from_str(&json).map_err(|e| format!("assertion: {e}"))?;
@@ -142,7 +152,6 @@ async fn run(
                         }
                     }
                     Err(e) => {
-                        // Cancelled Face ID: unblock the card, tell the user.
                         app.update(move |s, tx| {
                             if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
                                 p.approving = false;
@@ -152,30 +161,152 @@ async fn run(
                         });
                         continue;
                     }
+                };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
                 }
             }
-            Cmd::Deny { request_id } => IrohMessage::DenyRequest { request_id },
-            Cmd::Vault { action, payload } => IrohMessage::VaultRpc { call_id: new_call_id(), action, payload_json: payload },
-            Cmd::ContextFetch { request_id } => IrohMessage::ContextFetch { request_id },
-            Cmd::StreamStart { mode, max_fps, max_width } => {
-                IrohMessage::StreamStart { mode, max_fps, max_width }
+            Cmd::Deny { request_id, reason } => {
+                let msg = IrohMessage::DenyRequest { request_id, reason };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
+                }
             }
-            Cmd::StreamStop => IrohMessage::StreamStop,
+            Cmd::ContextFetch { request_id } => {
+                let msg = IrohMessage::ContextFetch { request_id };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
+                }
+            }
+            Cmd::VmResume { vm_id, snapshot_b64, approved, reason } => {
+                let msg = IrohMessage::VmResume { vm_id, snapshot_b64, approved, reason };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
+                }
+            }
+            Cmd::Ping => {
+                let msg = IrohMessage::Ping { ts: bridge::now_secs() };
+                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
+                    apply_event(&app, &auth_conn, reply);
+                }
+            }
+            Cmd::StreamStart { mode, max_fps, max_width } => {
+                let conn = match &stream_conn {
+                    Some(c) => c.clone(),
+                    None => {
+                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_STREAM).await {
+                            Ok(c) => {
+                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone()));
+                                stream_conn = Some(c.clone());
+                                c
+                            }
+                            Err(e) => {
+                                app.update(move |s, tx| {
+                                    s.stream.blocked_reason = Some(format!("Stream lane failed: {e}"));
+                                    tx.instant();
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                };
+                let _ = request(&conn, &IrohMessage::StreamStart { mode, max_fps, max_width }).await;
+            }
+            Cmd::StreamStop => {
+                if let Some(conn) = stream_conn.take() {
+                    let _ = request(&conn, &IrohMessage::StreamStop).await;
+                    conn.close(0u32.into(), b"stream stopped");
+                }
+            }
             Cmd::StreamInput { event } => {
-                // Second half of the Remote Input gate: even if a JS listener
-                // slipped through, the opt-in is checked here too.
                 if !remote_input_enabled() {
                     continue;
                 }
-                IrohMessage::StreamInput { event }
+                if let Some(conn) = &stream_conn {
+                    let _ = request(conn, &IrohMessage::StreamInput { event }).await;
+                }
             }
-            Cmd::VmResume { vm_id, snapshot_b64, approved } => {
-                IrohMessage::VmResume { vm_id, snapshot_b64, approved }
+            Cmd::VaultUnlock => {
+                let conn = match &vault_conn {
+                    Some(c) => c.clone(),
+                    None => {
+                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_VAULT).await {
+                            Ok(c) => {
+                                vault_conn = Some(c.clone());
+                                c
+                            }
+                            Err(e) => {
+                                app.update(move |s, tx| {
+                                    s.show_toast(format!("Vault lane failed: {e}"));
+                                    tx.instant();
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                };
+                match request(&conn, &IrohMessage::VaultChallengeRequest).await {
+                    Ok(Some(IrohMessage::VaultChallenge { challenge_b64, .. })) => {
+                        match bridge::webauthn_assert(&challenge_b64, "sudo-touch").await {
+                            Ok(json) => {
+                                let Ok(fields) = serde_json::from_str::<serde_json::Value>(&json) else {
+                                    continue;
+                                };
+                                let unlock = IrohMessage::VaultUnlock {
+                                    credential_id: fields["credentialId"].as_str().unwrap_or_default().into(),
+                                    authenticator_data_b64: fields["authenticatorData"].as_str().unwrap_or_default().into(),
+                                    client_data_json_b64: fields["clientDataJSON"].as_str().unwrap_or_default().into(),
+                                    signature_b64: fields["signature"].as_str().unwrap_or_default().into(),
+                                };
+                                if let Ok(Some(reply)) = request(&conn, &unlock).await {
+                                    apply_event(&app, &conn, reply);
+                                }
+                            }
+                            Err(e) => {
+                                app.update(move |s, tx| {
+                                    s.vault_unlocked = false;
+                                    s.vault_ttl_secs = 0;
+                                    s.show_toast(format!("Vault Face ID cancelled: {e}"));
+                                    tx.instant();
+                                });
+                            }
+                        }
+                    }
+                    Ok(Some(reply)) => apply_event(&app, &conn, reply),
+                    _ => {
+                        app.update(|s, tx| {
+                            s.show_toast("Vault challenge unavailable");
+                            tx.instant();
+                        });
+                    }
+                }
             }
-            Cmd::Ping => IrohMessage::Ping { ts: bridge::now_secs() },
-        };
-        if let Ok(Some(reply)) = request(&conn, &msg).await {
-            apply_event(&app, &conn, reply);
+            Cmd::VaultLock => {
+                if let Some(conn) = vault_conn.take() {
+                    if let Ok(Some(reply)) = request(&conn, &IrohMessage::VaultLock).await {
+                        apply_event(&app, &conn, reply);
+                    }
+                    conn.close(0u32.into(), b"vault locked");
+                }
+            }
+            Cmd::Vault { action, payload } => {
+                let Some(conn) = &vault_conn else {
+                    app.update(|s, tx| {
+                        s.vault_unlocked = false;
+                        s.show_toast("Unlock Vault with Face ID first");
+                        tx.instant();
+                    });
+                    continue;
+                };
+                let msg = IrohMessage::VaultRpc {
+                    call_id: new_call_id(),
+                    action,
+                    payload_json: payload,
+                };
+                if let Ok(Some(reply)) = request(conn, &msg).await {
+                    apply_event(&app, conn, reply);
+                }
+            }
         }
     }
 
@@ -270,6 +401,14 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 } else {
                     format!("Rejected — {message}")
                 });
+                tx.instant();
+            });
+        }
+        IrohMessage::VaultSessionState { unlocked, expires_in_secs, message } => {
+            app.update(move |s, tx| {
+                s.vault_unlocked = unlocked;
+                s.vault_ttl_secs = expires_in_secs;
+                s.show_toast(message);
                 tx.instant();
             });
         }
@@ -426,12 +565,22 @@ pub fn approve(net: NetHandle, request_id: String, challenge_b64: String) {
     let _ = net.tx.send(Cmd::Approve { request_id, challenge_b64 });
 }
 
-/// Deny a pending request — never needs the authenticator.
-pub fn deny(net: NetHandle, request_id: String) {
-    let _ = net.tx.send(Cmd::Deny { request_id });
+/// Deny a pending request with an optional sanitized note — never needs the authenticator.
+pub fn deny(net: NetHandle, request_id: String, reason: Option<String>) {
+    let _ = net.tx.send(Cmd::Deny { request_id, reason });
 }
 
-/// Run a Deadbolt vault RPC over the direct stream (unlock/new/search/copy).
+/// Request a Face ID WebAuthn challenge + unlock on `/sudo-touch/vault/1`.
+pub fn vault_unlock(net: NetHandle) {
+    let _ = net.tx.send(Cmd::VaultUnlock);
+}
+
+/// Immediately lock the `/sudo-touch/vault/1` session.
+pub fn vault_lock(net: NetHandle) {
+    let _ = net.tx.send(Cmd::VaultLock);
+}
+
+/// Run a Deadbolt vault RPC strictly over `/sudo-touch/vault/1`.
 pub fn vault_rpc(net: NetHandle, action: &str, payload: &str) {
     let _ = net.tx.send(Cmd::Vault {
         action: action.into(),
@@ -461,8 +610,19 @@ pub fn stream_input(net: NetHandle, event: InputEvent) {
 }
 
 /// Phase 4: resume (Face ID) or abort a paused psychoscript VM gate.
-pub fn vm_resume(net: NetHandle, vm_id: String, snapshot_b64: String, approved: bool) {
-    let _ = net.tx.send(Cmd::VmResume { vm_id, snapshot_b64, approved });
+pub fn vm_resume(
+    net: NetHandle,
+    vm_id: String,
+    snapshot_b64: String,
+    approved: bool,
+    reason: Option<String>,
+) {
+    let _ = net.tx.send(Cmd::VmResume {
+        vm_id,
+        snapshot_b64,
+        approved,
+        reason,
+    });
 }
 
 /// Keepalive + RTT sample (also proves the direct path is still alive).

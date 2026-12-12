@@ -124,7 +124,7 @@ pub fn forward_frame(
     let mut sent = 0;
     let mut dead: Vec<String> = Vec::new();
     for (peer_hex, _) in &viewers {
-        let Some(conn) = ctx.peers.find_by_hex(peer_hex) else {
+        let Some(conn) = ctx.stream_peers.find_by_hex(peer_hex) else {
             dead.push(peer_hex.clone());
             continue;
         };

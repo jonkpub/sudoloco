@@ -1,13 +1,18 @@
-//! The direct device-auth plane: an iroh endpoint speaking ALPN `/sudo-touch/1`.
+//! The direct device-auth, streaming, and vault planes over `iroh` QUIC.
 //!
-//! All live traffic — pairing completion, sudo challenges, Face ID WebAuthn
-//! assertions, vault RPCs — flows ONLY over these QUIC streams between
-//! TLS-authenticated NodeIDs. A connection is only useful when its NodeID is
-//! pinned in the state's paired-peer table (or presents the active pairing
-//! token during `PairComplete`).
+//! One persisted `iroh::Endpoint` serves three dedicated ALPNs mounted on its
+//! `Router`:
+//! - `/sudo-touch/auth/1`: pairing completion, live `sudo` challenges, Face ID
+//!   WebAuthn assertions, `ContextFetch`, and `PeerTransfer*`.
+//! - `/sudo-touch/stream/1`: `voxl`-style Live Peek frames & opt-in remote input
+//!   (requires `can_stream`).
+//! - `/sudo-touch/vault/1`: Deadbolt `VaultRpc`, gated by both `can_vault` AND
+//!   a short-lived Face ID `VaultUnlock` session (never callable from Auth or
+//!   Stream lanes).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -15,11 +20,119 @@ use base64::Engine;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
-use sudo_touch_protocol::{IROH_ALPN, IrohMessage};
+use rand::Rng;
+use sudo_touch_protocol::{
+    IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage, PeerCapabilities,
+};
 use tracing::{debug, info, warn};
 
 use crate::state::PairedPeer;
 use crate::{Ctx, VAULT_BRIDGE_TIMEOUT};
+
+/// Isolated protocol lanes served on the host endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrohLane {
+    Auth,
+    Stream,
+    Vault,
+}
+
+/// Vault challenge lifetime before WebAuthn unlock must request a fresh one.
+const VAULT_CHALLENGE_TTL: Duration = Duration::from_secs(60);
+
+struct PendingVaultChallenge {
+    challenge: [u8; 32],
+    expires_at: Instant,
+}
+
+/// Manages single-use WebAuthn unlock challenges and TTL-bounded vault sessions
+/// per pinned peer NodeID.
+pub struct VaultSessions {
+    ttl: Duration,
+    inner: Mutex<VaultSessionMap>,
+}
+
+#[derive(Default)]
+struct VaultSessionMap {
+    challenges: HashMap<String, PendingVaultChallenge>,
+    unlocked_until: HashMap<String, Instant>,
+}
+
+impl VaultSessions {
+    pub fn new(ttl: Duration) -> VaultSessions {
+        VaultSessions {
+            ttl,
+            inner: Mutex::new(VaultSessionMap::default()),
+        }
+    }
+
+    pub fn ttl_secs(&self) -> u64 {
+        self.ttl.as_secs().max(1)
+    }
+
+    /// Issue a fresh 32-byte single-use challenge for `peer_hex`.
+    pub fn issue_challenge(&self, peer_hex: &str) -> [u8; 32] {
+        let mut challenge = [0u8; 32];
+        rand::thread_rng().fill(&mut challenge);
+        let mut inner = self.inner.lock().unwrap();
+        inner.challenges.insert(
+            peer_hex.to_ascii_lowercase(),
+            PendingVaultChallenge {
+                challenge,
+                expires_at: Instant::now() + VAULT_CHALLENGE_TTL,
+            },
+        );
+        challenge
+    }
+
+    /// Consume the active challenge if present and unexpired.
+    pub fn take_challenge(&self, peer_hex: &str) -> Option<[u8; 32]> {
+        let key = peer_hex.to_ascii_lowercase();
+        let mut inner = self.inner.lock().unwrap();
+        let entry = inner.challenges.remove(&key)?;
+        if Instant::now() > entry.expires_at {
+            return None;
+        }
+        Some(entry.challenge)
+    }
+
+    /// Record a successful Face ID verification on `/sudo-touch/vault/1`,
+    /// unlocking `VaultRpc` until `now + ttl`.
+    pub fn mark_unlocked(&self, peer_hex: &str) -> u64 {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .unlocked_until
+            .insert(peer_hex.to_ascii_lowercase(), Instant::now() + self.ttl);
+        self.ttl_secs()
+    }
+
+    /// Remaining seconds for an active session (`0` when locked or expired).
+    pub fn remaining_secs(&self, peer_hex: &str) -> u64 {
+        let key = peer_hex.to_ascii_lowercase();
+        let mut inner = self.inner.lock().unwrap();
+        let Some(&deadline) = inner.unlocked_until.get(&key) else {
+            return 0;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            inner.unlocked_until.remove(&key);
+            return 0;
+        }
+        deadline.saturating_duration_since(now).as_secs().max(1)
+    }
+
+    pub fn is_unlocked(&self, peer_hex: &str) -> bool {
+        self.remaining_secs(peer_hex) > 0
+    }
+
+    /// Immediately seal the vault session (on explicit `VaultLock` or disconnect).
+    pub fn lock(&self, peer_hex: &str) {
+        let key = peer_hex.to_ascii_lowercase();
+        let mut inner = self.inner.lock().unwrap();
+        inner.unlocked_until.remove(&key);
+        inner.challenges.remove(&key);
+    }
+}
 
 /// Phase 2: concurrent routed peer transfers kept in the routing table.
 const MAX_ACTIVE_TRANSFERS: usize = 64;
@@ -170,15 +283,48 @@ pub async fn read_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessag
 }
 
 /// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
-/// the router that accepts `/sudo-touch/1` connections with the standard
-/// full-protocol handler.
+/// the router accepting all three isolated ALPN lanes (`/sudo-touch/auth/1`,
+/// `/sudo-touch/stream/1`, `/sudo-touch/vault/1`).
 pub async fn start_endpoint(ctx: &std::sync::Arc<Ctx>) -> anyhow::Result<(Endpoint, Router)> {
-    start_endpoint_with(ctx, SudoTouchHandler { ctx: ctx.clone() }).await
+    let secret_bytes = ctx.state.lock().unwrap().iroh_secret_key()?;
+    let secret = SecretKey::from_bytes(&secret_bytes);
+    let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
+        .secret_key(secret)
+        .alpns(vec![
+            IROH_ALPN_AUTH.to_vec(),
+            IROH_ALPN_STREAM.to_vec(),
+            IROH_ALPN_VAULT.to_vec(),
+        ])
+        .bind()
+        .await
+        .map_err(|e| anyhow!("iroh bind failed: {e:#}"))?;
+
+    let router = Router::builder(endpoint.clone())
+        .accept(
+            IROH_ALPN_AUTH,
+            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Auth },
+        )
+        .accept(
+            IROH_ALPN_STREAM,
+            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Stream },
+        )
+        .accept(
+            IROH_ALPN_VAULT,
+            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Vault },
+        )
+        .spawn();
+
+    let reporter = endpoint.clone();
+    tokio::spawn(async move {
+        reporter.online().await;
+        debug!("iroh endpoint is online (3 lanes registered)");
+    });
+
+    Ok((endpoint, router))
 }
 
-/// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
-/// the router serving `/sudo-touch/1` with a custom handler (the vm-gate
-/// subcommand mounts its own teleport/resume-only handler this way).
+/// Bind the host endpoint with the persisted secret and mount a single custom
+/// handler on `IROH_ALPN_AUTH` (used by `vm-gate`).
 pub async fn start_endpoint_with<P: ProtocolHandler>(
     ctx: &std::sync::Arc<Ctx>,
     handler: P,
@@ -196,54 +342,89 @@ pub async fn start_endpoint_with<P: ProtocolHandler>(
         .accept(IROH_ALPN, handler)
         .spawn();
 
-    // Log (without blocking) once the endpoint has contacted a relay.
     let reporter = endpoint.clone();
     tokio::spawn(async move {
         reporter.online().await;
-        debug!("iroh endpoint is online (home relay contacted)");
+        debug!("iroh endpoint is online (custom handler)");
     });
 
     Ok((endpoint, router))
 }
 
-/// Protocol handler registered for `IROH_ALPN`.
-pub struct SudoTouchHandler {
+/// Protocol handler bound to one specific [`IrohLane`].
+pub struct LaneHandler {
     pub ctx: std::sync::Arc<Ctx>,
+    pub lane: IrohLane,
 }
 
-impl std::fmt::Debug for SudoTouchHandler {
+impl std::fmt::Debug for LaneHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SudoTouchHandler").finish_non_exhaustive()
+        f.debug_struct("LaneHandler")
+            .field("lane", &self.lane)
+            .finish_non_exhaustive()
     }
 }
 
-impl ProtocolHandler for SudoTouchHandler {
+impl ProtocolHandler for LaneHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let peer = connection.remote_id();
-        debug!("iroh connection accepted from {peer}");
-        run_connection(self.ctx.clone(), peer, connection).await;
+        let peer_hex = peer.to_string();
+        match self.lane {
+            IrohLane::Auth => {
+                debug!(peer = %peer, "auth lane accepted");
+                run_lane_connection(self.ctx.clone(), IrohLane::Auth, peer, connection).await;
+            }
+            IrohLane::Stream => {
+                if !peer_has_cap(&self.ctx, &peer_hex, |c| c.can_stream) {
+                    warn!(peer = %peer, "stream lane rejected: peer unpaired or lacks can_stream");
+                    return Ok(());
+                }
+                debug!(peer = %peer, "stream lane accepted");
+                run_lane_connection(self.ctx.clone(), IrohLane::Stream, peer, connection).await;
+            }
+            IrohLane::Vault => {
+                if !peer_has_cap(&self.ctx, &peer_hex, |c| c.can_vault) {
+                    warn!(peer = %peer, "vault lane rejected: peer unpaired or lacks can_vault");
+                    return Ok(());
+                }
+                debug!(peer = %peer, "vault lane accepted");
+                run_lane_connection(self.ctx.clone(), IrohLane::Vault, peer, connection).await;
+            }
+        }
         Ok(())
     }
 }
 
-/// Keep the connection in the registry while it lives, route every inbound
-/// stream through the shared message handler, and hand late joiners the
-/// current pending sudo requests.
-async fn run_connection(ctx: std::sync::Arc<Ctx>, peer: EndpointId, conn: Connection) {
-    ctx.peers.insert(peer, conn.clone());
-    // A device that connects while a sudo prompt is open must see it.
-    crate::decision::broadcast_pending_requests(&ctx).await;
+/// Keep the connection in its lane registry while it lives, dispatch inbound
+/// streams on that lane, and tear down lane state on disconnect.
+async fn run_lane_connection(
+    ctx: std::sync::Arc<Ctx>,
+    lane: IrohLane,
+    peer: EndpointId,
+    conn: Connection,
+) {
+    let peer_hex = peer.to_string();
+    match lane {
+        IrohLane::Auth => {
+            ctx.peers.insert(peer, conn.clone());
+            crate::decision::broadcast_pending_requests(&ctx).await;
+        }
+        IrohLane::Stream => {
+            ctx.stream_peers.insert(peer, conn.clone());
+        }
+        IrohLane::Vault => {}
+    }
 
     let closed = conn.closed();
     let accept_loop = async {
         while let Ok((send, recv)) = conn.accept_bi().await {
             let ctx = ctx.clone();
-            let peer_hex = peer.to_string();
+            let peer_hex = peer_hex.clone();
             tokio::spawn(async move {
                 if let Err(e) =
-                    serve_inbound_stream(ctx, peer_hex, send, recv).await
+                    serve_inbound_lane_stream(ctx, lane, peer_hex, send, recv).await
                 {
-                    debug!("inbound iroh stream ended: {e:#}");
+                    debug!("inbound {lane:?} stream ended: {e:#}");
                 }
             });
         }
@@ -252,44 +433,82 @@ async fn run_connection(ctx: std::sync::Arc<Ctx>, peer: EndpointId, conn: Connec
         _ = closed => {},
         _ = accept_loop => {},
     }
-    ctx.peers.remove(&peer);
-    debug!("iroh peer {peer} disconnected");
+
+    match lane {
+        IrohLane::Auth => ctx.peers.remove(&peer),
+        IrohLane::Stream => {
+            ctx.stream_peers.remove(&peer);
+            crate::stream::stop(&ctx, &peer_hex);
+        }
+        IrohLane::Vault => {
+            ctx.vault_sessions.lock(&peer_hex);
+        }
+    }
+    debug!("iroh {lane:?} peer {peer} disconnected");
 }
 
-/// Read messages from one bi stream and answer each in place.
+/// Read messages from one auth-lane bi stream (used by `decision.rs`).
 pub async fn serve_inbound_stream(
     ctx: std::sync::Arc<Ctx>,
+    peer_hex: String,
+    send: SendStream,
+    recv: RecvStream,
+) -> anyhow::Result<()> {
+    serve_inbound_lane_stream(ctx, IrohLane::Auth, peer_hex, send, recv).await
+}
+
+/// Read messages from one bi stream on `lane` and answer each in place.
+pub async fn serve_inbound_lane_stream(
+    ctx: std::sync::Arc<Ctx>,
+    lane: IrohLane,
     peer_hex: String,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> anyhow::Result<()> {
-    loop {
-        let msg = match read_msg(&mut recv).await? {
-            Some(msg) => msg,
-            None => break,
-        };
-        handle_message(&ctx, &peer_hex, &mut send, msg).await?;
+    let mut sink = ReplySink::Stream(&mut send);
+    while let Some(msg) = read_msg(&mut recv).await? {
+        handle_lane_message(&ctx, lane, &peer_hex, &mut sink, msg).await?;
     }
     let _ = send.finish();
     Ok(())
 }
 
-async fn handle_message(
+/// Where `handle_lane_message` writes replies: a live QUIC stream in
+/// production or an in-memory buffer in tests.
+enum ReplySink<'a> {
+    Stream(&'a mut SendStream),
+    #[cfg(test)]
+    Buffer(&'a mut Vec<IrohMessage>),
+}
+
+impl ReplySink<'_> {
+    async fn send(&mut self, msg: &IrohMessage) -> anyhow::Result<()> {
+        match self {
+            ReplySink::Stream(s) => write_msg(s, msg).await,
+            #[cfg(test)]
+            ReplySink::Buffer(buf) => {
+                buf.push(msg.clone());
+                Ok(())
+            }
+        }
+    }
+}
+
+async fn handle_lane_message(
     ctx: &std::sync::Arc<Ctx>,
+    lane: IrohLane,
     peer_hex: &str,
-    send: &mut SendStream,
+    sink: &mut ReplySink<'_>,
     msg: IrohMessage,
 ) -> anyhow::Result<()> {
     match msg {
         IrohMessage::Hello { peer_name, protocol_version } => {
-            debug!("hello from {peer_name} (protocol v{protocol_version})");
+            debug!(?lane, "hello from {peer_name} (protocol v{protocol_version})");
             Ok(())
         }
-        IrohMessage::Ping { ts } => {
-            write_msg(send, &IrohMessage::Pong { ts }).await
-        }
+        IrohMessage::Ping { ts } => sink.send(&IrohMessage::Pong { ts }).await,
         IrohMessage::Pong { ts } => {
-            debug!("pong {ts}");
+            debug!(?lane, "pong {ts}");
             Ok(())
         }
         IrohMessage::PairComplete {
@@ -299,6 +518,10 @@ async fn handle_message(
             webauthn_cred_id,
             webauthn_pubkey_b64,
         } => {
+            if lane != IrohLane::Auth {
+                warn!(?lane, peer = %peer_hex, "pairing rejected outside auth lane");
+                return Ok(());
+            }
             match complete_pairing(
                 ctx,
                 peer_hex,
@@ -308,11 +531,9 @@ async fn handle_message(
                 webauthn_cred_id,
                 webauthn_pubkey_b64,
             ) {
-                Some(ack) => write_msg(send, &ack).await,
+                Some(ack) => sink.send(&ack).await,
                 None => {
                     warn!("pairing rejected for {peer_hex}");
-                    // No PairAck error variant exists on purpose: closing the
-                    // stream without one IS the rejection signal.
                     Ok(())
                 }
             }
@@ -320,63 +541,39 @@ async fn handle_message(
         IrohMessage::ApproveWebAuthn { .. } | IrohMessage::DenyRequest { .. } => {
             let request_id = match &msg {
                 IrohMessage::ApproveWebAuthn { request_id, .. } => request_id.clone(),
-                IrohMessage::DenyRequest { request_id } => request_id.clone(),
+                IrohMessage::DenyRequest { request_id, .. } => request_id.clone(),
                 _ => unreachable!(),
             };
+            if lane != IrohLane::Auth {
+                warn!(?lane, peer = %peer_hex, "verdict rejected outside auth lane");
+                return sink
+                    .send(&IrohMessage::DecisionResult {
+                        request_id,
+                        accepted: false,
+                        message: "wrong lane: verdicts require /sudo-touch/auth/1".into(),
+                    })
+                    .await;
+            }
             let (accepted, message) =
                 crate::decision::apply_peer_verdict(ctx, peer_hex, &msg)
                     .unwrap_or_else(|e| (false, e.to_string()));
             if !accepted {
                 debug!("verdict rejected: {message}");
             }
-            write_msg(
-                send,
-                &IrohMessage::DecisionResult {
-                    request_id,
-                    accepted,
-                    message,
-                },
-            )
+            sink.send(&IrohMessage::DecisionResult {
+                request_id,
+                accepted,
+                message,
+            })
             .await
         }
-        IrohMessage::VaultRpc { call_id, action, payload_json } => {
-            // Verified (paired) peers only; the agent may be absent. The
-            // guard is scoped so the async block stays Send across awaits.
-            let paired = {
-                let state = ctx.state.lock().unwrap();
-                state.find_peer(peer_hex).is_some()
-            };
-            if !paired {
-                return write_msg(
-                    send,
-                    &IrohMessage::VaultRpcResult {
-                        call_id,
-                        ok: false,
-                        payload_json: serde_json::json!({
-                            "error": "peer is not paired"
-                        })
-                        .to_string(),
-                    },
-                )
-                .await;
-            }
-            let (ok, payload) = ctx
-                .agent
-                .request_vault_bridge(&call_id, &action, &payload_json, VAULT_BRIDGE_TIMEOUT)
-                .await;
-            write_msg(
-                send,
-                &IrohMessage::VaultRpcResult { call_id, ok, payload_json: payload },
-            )
-            .await
-        }
-        // ---- Phase 2: Skip-R2 direct context + P2P transfers ----
+        // ---- Phase 2: Skip-R2 direct context + P2P transfers (Auth lane) ----
         IrohMessage::ContextFetch { request_id } => {
-            if !is_paired(ctx, peer_hex) {
-                debug!(peer = %peer_hex, "context fetch from an unpaired peer: ignored");
+            if lane != IrohLane::Auth || !is_paired(ctx, peer_hex) {
+                debug!(?lane, peer = %peer_hex, "context fetch rejected");
                 return Ok(());
             }
-            serve_context_fetch(ctx, send, &request_id).await
+            serve_context_fetch(ctx, sink, &request_id).await
         }
         IrohMessage::PeerTransferOffer {
             transfer_id,
@@ -386,6 +583,9 @@ async fn handle_message(
             size_bytes,
             sha256,
         } => {
+            if lane != IrohLane::Auth {
+                return Ok(());
+            }
             relay_transfer_offer(
                 ctx,
                 peer_hex,
@@ -399,52 +599,207 @@ async fn handle_message(
             .await
         }
         IrohMessage::PeerTransferAccept { transfer_id } => {
+            if lane != IrohLane::Auth {
+                return Ok(());
+            }
             relay_transfer_accept(ctx, peer_hex, transfer_id).await
         }
         IrohMessage::PeerTransferChunk { transfer_id, chunk_idx, total_chunks, data_b64 } => {
+            if lane != IrohLane::Auth {
+                return Ok(());
+            }
             relay_transfer_chunk(ctx, peer_hex, transfer_id, chunk_idx, total_chunks, data_b64)
                 .await
         }
-        // ---- Phase 3: voxl Live Peek relay ----
+        // ---- Phase 3: voxl Live Peek relay (Stream lane only + can_stream) ----
         IrohMessage::StreamStart { mode, max_fps, max_width } => {
-            if !is_paired(ctx, peer_hex) {
-                warn!(peer = %peer_hex, "stream start from an unpaired peer: ignored");
+            if lane != IrohLane::Stream || !peer_has_cap(ctx, peer_hex, |c| c.can_stream) {
+                warn!(?lane, peer = %peer_hex, "stream start rejected");
                 return Ok(());
             }
             crate::stream::start(ctx, peer_hex, mode, max_fps, max_width);
             Ok(())
         }
         IrohMessage::StreamStop => {
-            crate::stream::stop(ctx, peer_hex);
+            if lane == IrohLane::Stream {
+                crate::stream::stop(ctx, peer_hex);
+            }
             Ok(())
         }
         IrohMessage::StreamInput { event } => {
-            if !is_paired(ctx, peer_hex) {
-                warn!(peer = %peer_hex, "remote input from an unpaired peer: ignored");
+            if lane != IrohLane::Stream || !peer_has_cap(ctx, peer_hex, |c| c.can_stream) {
+                warn!(?lane, peer = %peer_hex, "remote input rejected");
                 return Ok(());
             }
-            // Drops (with a warning) unless rules.allow_remote_input is on.
             crate::stream::relay_input(ctx, event);
             Ok(())
         }
-        // ---- Phase 4: VM teleport (only the host suspends gates; a resume
-        // is consumed by the vm-gate handler, never by serve mode) ----
-        IrohMessage::VmTeleport { .. } => {
-            warn!("ignoring inbound vm teleport: only the host suspends gates");
-            Ok(())
+        // ---- Deadbolt Vault lane only + can_vault + Face ID TTL ----
+        IrohMessage::VaultChallengeRequest => {
+            if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::VaultSessionState {
+                        unlocked: false,
+                        expires_in_secs: 0,
+                        message: "wrong lane or missing can_vault capability".into(),
+                    })
+                    .await;
+            }
+            let challenge = ctx.vault_sessions.issue_challenge(peer_hex);
+            sink.send(&IrohMessage::VaultChallenge {
+                challenge_b64: B64.encode(challenge),
+                ttl_secs: ctx.vault_sessions.ttl_secs(),
+            })
+            .await
         }
-        IrohMessage::VmResume { .. } => {
-            debug!("ignoring inbound vm resume: no gate is suspended in serve mode");
-            Ok(())
+        IrohMessage::VaultUnlock { .. } => {
+            if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::VaultSessionState {
+                        unlocked: false,
+                        expires_in_secs: 0,
+                        message: "wrong lane or missing can_vault capability".into(),
+                    })
+                    .await;
+            }
+            let (unlocked, expires_in_secs, message) = unlock_vault_session(ctx, peer_hex, &msg);
+            sink.send(&IrohMessage::VaultSessionState {
+                unlocked,
+                expires_in_secs,
+                message,
+            })
+            .await
         }
+        IrohMessage::VaultLock => {
+            if lane == IrohLane::Vault {
+                ctx.vault_sessions.lock(peer_hex);
+            }
+            sink.send(&IrohMessage::VaultSessionState {
+                unlocked: false,
+                expires_in_secs: 0,
+                message: "vault locked".into(),
+            })
+            .await
+        }
+        IrohMessage::VaultRpc { call_id, action, payload_json } => {
+            if lane != IrohLane::Vault {
+                return sink
+                    .send(&IrohMessage::VaultRpcResult {
+                        call_id,
+                        ok: false,
+                        payload_json: serde_json::json!({
+                            "error": "wrong lane: use /sudo-touch/vault/1"
+                        })
+                        .to_string(),
+                    })
+                    .await;
+            }
+            if !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::VaultRpcResult {
+                        call_id,
+                        ok: false,
+                        payload_json: serde_json::json!({
+                            "error": "peer is not paired or lacks can_vault"
+                        })
+                        .to_string(),
+                    })
+                    .await;
+            }
+            if !ctx.vault_sessions.is_unlocked(peer_hex) {
+                return sink
+                    .send(&IrohMessage::VaultRpcResult {
+                        call_id,
+                        ok: false,
+                        payload_json: serde_json::json!({
+                            "error": "vault session locked: verify Face ID first"
+                        })
+                        .to_string(),
+                    })
+                    .await;
+            }
+            let (ok, payload) = ctx
+                .agent
+                .request_vault_bridge(&call_id, &action, &payload_json, VAULT_BRIDGE_TIMEOUT)
+                .await;
+            sink.send(&IrohMessage::VaultRpcResult {
+                call_id,
+                ok,
+                payload_json: payload,
+            })
+            .await
+        }
+        // ---- Phase 4: VM teleport ----
+        IrohMessage::VmTeleport { .. } | IrohMessage::VmResume { .. } => Ok(()),
         // Host-side or device-bound messages that make no sense inbound:
         IrohMessage::PendingRequests { .. }
         | IrohMessage::DecisionResult { .. }
+        | IrohMessage::VaultChallenge { .. }
+        | IrohMessage::VaultSessionState { .. }
         | IrohMessage::VaultRpcResult { .. }
         | IrohMessage::PairAck { .. }
         | IrohMessage::ContextBlob { .. }
         | IrohMessage::StreamFrame { .. } => Ok(()),
     }
+}
+
+fn peer_has_cap(
+    ctx: &std::sync::Arc<Ctx>,
+    peer_hex: &str,
+    pred: impl FnOnce(PeerCapabilities) -> bool,
+) -> bool {
+    let state = ctx.state.lock().unwrap();
+    state
+        .find_peer(peer_hex)
+        .is_some_and(|peer| pred(peer.capabilities))
+}
+
+/// Verify a Face ID WebAuthn assertion against a peer's enrolled passkey and
+/// single-use Vault challenge, unlocking `/sudo-touch/vault/1` for `DEFAULT_VAULT_TTL`.
+fn unlock_vault_session(
+    ctx: &std::sync::Arc<Ctx>,
+    peer_hex: &str,
+    msg: &IrohMessage,
+) -> (bool, u64, String) {
+    let Some(challenge) = ctx.vault_sessions.take_challenge(peer_hex) else {
+        return (false, 0, "no active vault challenge; request a fresh one".into());
+    };
+    let peer = {
+        let state = ctx.state.lock().unwrap();
+        state.find_peer(peer_hex).cloned()
+    };
+    let Some(peer) = peer else {
+        return (false, 0, "peer is not paired".into());
+    };
+    if !peer.capabilities.can_vault {
+        return (false, 0, "peer lacks can_vault capability".into());
+    }
+    let Some(pubkey_b64) = peer.webauthn_pubkey_b64.as_deref() else {
+        return (false, 0, "peer has no enrolled passkey".into());
+    };
+    let decoded = crate::webauthn::decode_assertion_fields(msg);
+    let Ok((cred_id, auth_data, client_data, signature)) = decoded else {
+        return (false, 0, "malformed WebAuthn assertion".into());
+    };
+    let Ok(pubkey) = crate::webauthn::parse_passkey_pubkey(pubkey_b64) else {
+        return (false, 0, "invalid stored passkey public key".into());
+    };
+    if let Err(err) = crate::webauthn::verify_assertion(&crate::webauthn::AssertionChecks {
+        pubkey: &pubkey,
+        rp_id: &ctx.rp_id,
+        expected_challenge: &challenge,
+        expected_origin: ctx.expected_origin.as_deref(),
+        expected_cred_id: peer.webauthn_cred_id.as_deref(),
+        credential_id: cred_id,
+        authenticator_data: &auth_data,
+        client_data_json: &client_data,
+        signature: &signature,
+    }) {
+        return (false, 0, format!("webauthn verification failed: {err}"));
+    }
+    let ttl = ctx.vault_sessions.mark_unlocked(peer_hex);
+    info!(peer = %peer_hex, ttl_secs = ttl, "vault lane unlocked via Face ID");
+    (true, ttl, format!("vault unlocked for {ttl}s"))
 }
 
 /// True when the connection's authenticated NodeID is pinned in the paired
@@ -459,7 +814,7 @@ fn is_paired(ctx: &std::sync::Arc<Ctx>, peer_hex: &str) -> bool {
 /// chunks. Nothing ever touches the Worker/R2 on this path.
 async fn serve_context_fetch(
     ctx: &std::sync::Arc<Ctx>,
-    send: &mut SendStream,
+    sink: &mut ReplySink<'_>,
     request_id: &str,
 ) -> anyhow::Result<()> {
     let Some(shot) = ctx
@@ -483,7 +838,7 @@ async fn serve_context_fetch(
             total_chunks,
             data_b64: B64.encode(chunk),
         };
-        write_msg(send, &msg).await?;
+        sink.send(&msg).await?;
     }
     debug!(
         request = %request_id,
@@ -673,6 +1028,7 @@ fn complete_pairing(
         device_name,
         webauthn_cred_id,
         webauthn_pubkey_b64,
+        capabilities: PeerCapabilities::default(),
     });
     let ack = IrohMessage::PairAck {
         host_id: state.host_id.clone(),
@@ -784,5 +1140,181 @@ mod tests {
         assert!(reloaded.find_peer(&peer_hex).is_some());
         // The token stays active so more devices can pair until reset.
         assert!(reloaded.pairing_token_matches(&token));
+    }
+
+    #[tokio::test]
+    async fn lanes_isolate_verdicts_streams_and_vault_with_ttl() {
+        use p256::ecdsa::signature::Signer;
+        use p256::ecdsa::{Signature, SigningKey};
+        use sha2::{Digest, Sha256};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-lanes-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let key = SigningKey::from_bytes((&[17u8; 32]).into()).unwrap();
+        let verifying = key.verifying_key();
+        let pt = verifying.to_sec1_point(false);
+        let mut raw_xy = Vec::with_capacity(64);
+        raw_xy.extend_from_slice(pt.x().unwrap());
+        raw_xy.extend_from_slice(pt.y().unwrap());
+
+        let peer_hex = "ab".repeat(32);
+        let mut state = crate::state::State::new("workstation").unwrap();
+        state.upsert_peer(PairedPeer {
+            peer_node_id: peer_hex.clone(),
+            device_name: "phone".into(),
+            webauthn_cred_id: Some("cred-1".into()),
+            webauthn_pubkey_b64: Some(B64.encode(raw_xy)),
+            capabilities: PeerCapabilities::default(),
+        });
+        let cfg = crate::Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: None,
+            webauthn_rp_id: "localhost".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let ctx = crate::Ctx::new(&cfg, state).unwrap();
+
+        // 1. VaultRpc on the Auth lane is strictly refused.
+        let mut out = Vec::new();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Auth,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::VaultRpc {
+                call_id: "c1".into(),
+                action: "get".into(),
+                payload_json: "{}".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            &out[0],
+            IrohMessage::VaultRpcResult { ok: false, payload_json, .. }
+                if payload_json.contains("/sudo-touch/vault/1")
+        ));
+
+        // 2. Verdict on the Stream lane is strictly refused.
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Stream,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::DenyRequest {
+                request_id: "req-1".into(),
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            &out[0],
+            IrohMessage::DecisionResult { accepted: false, message, .. }
+                if message.contains("/sudo-touch/auth/1")
+        ));
+
+        // 3. VaultRpc on the Vault lane fails while locked.
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Vault,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::VaultRpc {
+                call_id: "c2".into(),
+                action: "get".into(),
+                payload_json: "{}".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            &out[0],
+            IrohMessage::VaultRpcResult { ok: false, payload_json, .. }
+                if payload_json.contains("locked")
+        ));
+
+        // 4. VaultChallengeRequest -> Face ID WebAuthn VaultUnlock -> unlocked session.
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Vault,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::VaultChallengeRequest,
+        )
+        .await
+        .unwrap();
+        let IrohMessage::VaultChallenge { challenge_b64, .. } = &out[0] else {
+            panic!("expected VaultChallenge");
+        };
+        let challenge = B64.decode(challenge_b64).unwrap();
+        let challenge_b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&challenge);
+        let client_json = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": challenge_b64url,
+            "origin": "https://localhost",
+        })
+        .to_string();
+        let rp_hash = Sha256::digest(b"localhost");
+        let mut auth_data = Vec::new();
+        auth_data.extend_from_slice(&rp_hash);
+        auth_data.push(0x05); // UP | UV
+        auth_data.extend_from_slice(&1u32.to_be_bytes());
+        let client_hash = Sha256::digest(client_json.as_bytes());
+        let mut signed = Vec::new();
+        signed.extend_from_slice(&auth_data);
+        signed.extend_from_slice(&client_hash);
+        let sig: Signature = key.sign(&signed);
+
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Vault,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::VaultUnlock {
+                credential_id: "cred-1".into(),
+                authenticator_data_b64: B64.encode(&auth_data),
+                client_data_json_b64: B64.encode(client_json.as_bytes()),
+                signature_b64: B64.encode(sig.to_der().as_bytes()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            &out[0],
+            IrohMessage::VaultSessionState { unlocked: true, expires_in_secs, .. }
+                if *expires_in_secs > 0
+        ));
+        assert!(ctx.vault_sessions.is_unlocked(&peer_hex));
+
+        // 5. VaultLock seals the session immediately.
+        out.clear();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Vault,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::VaultLock,
+        )
+        .await
+        .unwrap();
+        assert!(!ctx.vault_sessions.is_unlocked(&peer_hex));
+        assert!(matches!(
+            &out[0],
+            IrohMessage::VaultSessionState { unlocked: false, expires_in_secs: 0, .. }
+        ));
     }
 }
