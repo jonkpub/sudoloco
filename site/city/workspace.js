@@ -6,7 +6,7 @@ import { connect } from "../pair.js";
 
 // Map a DOM rectangle onto the four projected screen corners. Keep the browser
 // controls live so touch, keyboard, text selection and QR scans still work.
-function anchor(el, mesh, camera, w, h) {
+export function anchor(el, mesh, camera, w, h) {
   const { width, height } = mesh.geometry.parameters;
   function point(x, y) {
     const p = mesh

@@ -27,7 +27,7 @@ const stops = [
 ];
 
 // A guided run follows the director's cuts, including the return trip.
-const cues = [1.4, 10.5, 20, 55.2, 65, 72];
+const cues = [1.4, 10.5, 24.45, 55.2, 65, 72];
 // Only local narrative decisions. The final fictional bill matches the voiceover.
 const defaults = [0, 1, 0, 0, 1, 0];
 export function buildMissions(main, takeControl) {

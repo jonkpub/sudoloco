@@ -103,12 +103,25 @@ async function check(mobile) {
     );
     await press("#pause");
     await page.locator("#seek").evaluate((slider) => {
+      slider.value = "21";
+      slider.dispatchEvent(new Event("input"));
+    });
+    const post = page.locator("#daxPost");
+    await post.waitFor();
+    await wait("camera", "first");
+    assert.equal(
+      await post.getAttribute("href"),
+      "https://x.com/thdxr/status/2129317810958692678",
+    );
+    await post.click({ trial: true });
+    await page.locator("#seek").evaluate((slider) => {
       slider.value = "47";
       slider.dispatchEvent(new Event("input"));
     });
     await page.waitForFunction(
       () => document.querySelector("#insert video")?.videoWidth > 0,
     );
+    await post.waitFor({ state: "hidden" });
     await press("#control");
     await wait("mode", "desk");
     assert.equal(await page.locator("#insert video").count(), 0);

@@ -170,6 +170,7 @@ function change(next, automatic = false) {
   if (next === "title") missions.reset();
   else if (next !== "play") missions.hide();
   if (next !== "desk") workspace?.stop();
+  $("daxPost").hidden = true;
   main.dataset.mode = mode = next;
   pauseFilm();
   $("insert").replaceChildren();
@@ -586,7 +587,11 @@ async function boot() {
     props = buildProps(scene),
     actor = buildActor(scene);
   camera.add(actor.arms);
-  const handset = buildPhone(camera),
+  const post = $("daxPost");
+  post.onclick = () => {
+    if (mode === "film") pauseFilm();
+  };
+  const handset = buildPhone(camera, post),
     papi = buildPapi(scene),
     table = buildTable(camera);
   let motion;
@@ -654,7 +659,13 @@ async function boot() {
     else time += dt;
     const deskShot = mode === "film" && time >= 40.23 && time < 55;
     if (deskShot || mode === "desk") {
-      workspace.draw(renderer, deskShot ? time : deskClock, deskShot, $("insert"));
+      $("daxPost").hidden = true;
+      workspace.draw(
+        renderer,
+        deskShot ? time : deskClock,
+        deskShot,
+        $("insert"),
+      );
       $("loading").textContent = "";
       return;
     }

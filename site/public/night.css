@@ -449,3 +449,16 @@ iframe {
 #home img {
   filter: none;
 }
+
+#daxPost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 384px;
+  height: 740px;
+  transform-origin: top left;
+  z-index: -2;
+}
+#daxPost:focus-visible {
+  outline: 4px solid white;
+}
