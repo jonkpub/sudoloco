@@ -9,7 +9,13 @@ export default defineConfig({
     workersDev: true,
     previewUrls: true,
     assets: {
-      runWorkerFirst: ["/pair/*", "/noir.mp4", "/features.mp4", "/setup.mp4"],
+      runWorkerFirst: [
+        "/pair/*",
+        "/noir.mp4",
+        "/features.mp4",
+        "/night.m4a",
+        "/setup.mp4",
+      ],
     },
     env: {
       ASSETS: bindings.assets(),

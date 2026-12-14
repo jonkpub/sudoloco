@@ -11,6 +11,10 @@ assert.equal(config.name,'sudoloco-noir-review')
 assert.equal(config.workersDev,true)
 assert(!config.domains?.length && !config.triggers?.length)
 assert(fs.statSync(dir+'assets/noir.mp4').size>1e6)
+for (const file of ['index.html','night.js','night.m4a','soma.json','chapters.html','setup.mp4']) {
+  const asset='assets/'+file
+  assert(fs.readFileSync(dir+asset).equals(fs.readFileSync('dist/'+file)), 'Missing or changed '+file)
+}
 JS
 if [[ "${1:-}" == "--publish" ]]; then
   cf deploy --prebuilt

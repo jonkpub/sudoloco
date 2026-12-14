@@ -1,69 +1,87 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
+    <meta charset="UTF-8" />
     <meta
       name="viewport"
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
-    <title>Sudoloco — Auth responsibly</title>
+    <title>Sudoloco — After Hours</title>
+    <meta name="theme-color" content="#060606" />
     <meta
       name="description"
-      content="Approve Linux sudo requests from your phone. One animated noir film, a bottle of tequila and a very large inference bill."
+      content="A playable midnight chase through Barrio Root. Approve Linux sudo requests from your phone."
     />
-    <meta name="theme-color" content="#090709" />
     <link rel="icon" href="/hat.svg" />
-    <link rel="preload" as="image" href="/cover.webp" />
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/night.css" />
   </head>
   <body>
-    <main id="stage">
-      <div id="art"></div>
-      <canvas id="rain" aria-hidden="true"></canvas>
+    <main id="night" data-mode="title">
+      <canvas id="city" aria-label="Rainy street in Barrio Root"></canvas>
+      <div id="veil"></div>
       <header>
-        <button id="home"><img src="hat.svg" alt="" />SUDOLOCO</button>
-        <button id="audio" aria-label="Ambient sound" aria-pressed="false">
-          <svg
-            width="25"
-            height="24"
-            viewBox="0 0 25 24"
-            stroke="currentColor"
-            stroke-width="2"
-          >
+        <button id="home" aria-label="Return to the opening">
+          <img src="hat.svg" alt="" />SUDOLOCO
+        </button>
+        <button id="view" title="Change camera (V)" aria-label="Change camera">
+          <svg viewBox="0 0 24 24">
+            <path d="M2 8h13v10H2zM15 11l7-4v12l-7-4z" /></svg
+          ><span>3rd person</span>
+        </button>
+        <button id="audio" aria-label="Sound" aria-pressed="false">
+          <svg viewBox="0 0 24 24">
             <path d="M2 9v6m5-9v12m5-16v20m5-16v12m5-9v6" /></svg
           ><span>Sound off</span>
         </button>
-        <button id="index">
-          Chapters
-          <svg width="26" height="16" stroke="currentColor" stroke-width="2">
-            <path d="M1 3h24M1 12h24" />
-          </svg>
+        <button id="menu" aria-label="Menu">
+          <svg viewBox="0 0 24 24"><path d="M1 7h22M1 16h22" /></svg>
         </button>
       </header>
-      <section id="cover">
-        <h1><img src="title.webp" alt="Sudo Loco" /></h1>
-        <p>Approve Linux <em>sudo</em> requests from your phone.</p>
-        <div class="actions">
-          <button class="cta" id="start">Play film <i>⟶</i></button>
-          <button id="demo"><b>▶</b>Watch demo</button>
+      <section id="intro">
+        <div class="stamp"><i></i>Barrio Root &nbsp; / &nbsp; 02:13 AM</div>
+        <h1>AFTER HOURS</h1>
+        <p>Six blocks from home. One sudo prompt.</p>
+        <div class="bar">
+          <button id="enter" class="primary">Enter city <span>⟶</span></button
+          ><button id="film"><b>▶</b> Play film</button>
         </div>
       </section>
-      <section id="chapter" hidden>
-        <div id="scene"></div>
-        <article aria-live="polite"></article>
-      </section>
+      <div id="loading">Developing film…</div>
+      <div id="hud">
+        <strong id="location"></strong><small id="goal"></small>
+        <div id="progress"><div></div></div>
+      </div>
+      <div id="hint" role="status"></div>
+      <div id="direct">
+        <button id="pause" aria-label="Pause film">Ⅱ</button
+        ><input
+          type="range"
+          id="seek"
+          aria-label="Film time"
+          min="0"
+          max="103.2"
+          step=".1"
+          value="0"
+        /><button id="control">Take control ↗</button>
+      </div>
+      <div id="sub"></div>
+      <div id="insert"></div>
+      <div id="pad">
+        <div id="stick"><i></i></div>
+        <button id="jump">Jump</button>
+      </div>
       <footer>
-        <button id="prev" aria-label="Previous chapter">←</button
-        ><span id="number">00</span>
-        <div id="track"></div>
-        09<button id="next" aria-label="Next chapter">→</button>
-        <button id="skip">Pair a phone <i>↗</i></button>
+        <div id="keys">
+          <kbd>WASD</kbd> Move <kbd>Shift</kbd> Run <kbd>Space</kbd> Jump
+          <kbd>Drag</kbd> Look
+        </div>
+        <button id="pairing">Pair a phone ↗</button>
       </footer>
     </main>
     <dialog>
       <button id="close" aria-label="Close">×</button>
       <div id="sheet"></div>
     </dialog>
-    <script type="module" src="/story.js"></script>
+    <script type="module" src="/night.js"></script>
   </body>
 </html>

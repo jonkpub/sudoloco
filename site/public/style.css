@@ -671,3 +671,4 @@ iframe {
     width: 12px;
   }
 }
+body,dialog{filter:grayscale(1)}

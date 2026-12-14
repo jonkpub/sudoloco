@@ -1,5 +1,5 @@
-// Serve single byte ranges for native video players when the assets binding
-// returns the entire MP4. Only the three packaged movies use this handler.
+// Serve single byte ranges for native media players when the assets binding
+// returns the entire file. Only the packaged movies and voice track use this handler.
 export async function videoResponse(request, assets) {
   const response = await assets.fetch(request);
   if (response.status !== 200) return response;

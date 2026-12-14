@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Sudoloco interactive noir",
   "scripts": {
-    "test": "node test.mjs",
+    "test": "node motion/check.mjs && node test.mjs && node city.test.mjs",
     "build": "bash build.sh",
     "preview": "vite --host 127.0.0.1 --port 4418 --strictPort",
     "check:deploy": "cf deploy --dry-run",

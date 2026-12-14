@@ -9,7 +9,11 @@ const protocol = /^sl\.([a-f0-9]{64})$/;
 export default {
   fetch(request, env) {
     const url = new URL(request.url);
-    if (["/setup.mp4", "/features.mp4", "/noir.mp4"].includes(url.pathname))
+    if (
+      ["/night.m4a", "/setup.mp4", "/features.mp4", "/noir.mp4"].includes(
+        url.pathname,
+      )
+    )
       return videoResponse(request, env.ASSETS);
     if (!["/pair/open", "/pair/join"].includes(url.pathname))
       return new Response(null, { status: 404 });

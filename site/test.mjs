@@ -16,7 +16,7 @@ for (const engine of [chromium, webkit]) {
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     p.setDefaultTimeout(30000);
-    await p.goto(url);
+    await p.goto(new URL("/chapters.html",url).href);
     await p.waitForSelector('main[data-rune="ready"]');
     for (const [width, height] of [
       [375, 667],

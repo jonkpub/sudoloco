@@ -1,5 +1,7 @@
 # Sudoloco after dark
 
+The opening is a playable black-and-white Three.js street with a directed chase. See the [city plan, controls and MotionBricks workflow](CITY.md).
+
 This is the review site for Sudoloco. The Worker serves an animated film, a chapter-by-chapter companion, a screen recording and a disposable Linux guest. This package is independent of the main Cargo workspace and sudo-touch-hub. Its Cloudflare configuration has no custom domains.
 
 ## Run the review build
@@ -21,6 +23,7 @@ In a second shell with the preview running, use the following commands. Install 
 ```sh
 cargo test --locked
 npm test
+node route.test.cjs
 npm run test:pair
 node pair.test.mjs http://127.0.0.1:4418 webkit
 (cd public/linux && shasum -a 256 -c SHA256SUMS)
