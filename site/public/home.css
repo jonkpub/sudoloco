@@ -164,7 +164,7 @@ footer a:not(.logo):hover {
   display: grid;
   grid-template-columns: 48% 52%;
   align-items: center;
-  padding: clamp(64px, 6vw, 98px) 0 clamp(55px, 5vw, 86px);
+  padding: clamp(40px, 3.6vw, 62px) 0;
 }
 .kicker {
   font:
@@ -336,49 +336,132 @@ body:has(#capture[open]) {
   white-space: nowrap;
 }
 #features {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  border-block: 1px solid var(--rule);
-  padding: 42px 0;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  scroll-margin-top: 20px;
 }
 #features a {
-  display: block;
-  padding: 0 12%;
-  border-left: 1px solid var(--rule);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 5px 0;
+  color: #484844;
+  font-size: clamp(15px, 1.25vw, 19px);
+  letter-spacing: -0.015em;
 }
-#features a:first-child {
-  padding-left: 0;
-  border: none;
+#features strong,
+#features svg {
+  color: var(--ink);
 }
-#features a:last-child {
-  padding-right: 0;
+#features strong {
+  margin-right: 4px;
 }
-#features a > svg {
-  width: 34px;
-  height: 34px;
-  stroke-width: 2;
+#features a:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
-#features h2 {
+#architecture {
+  border-block: 1px solid var(--rule);
+  padding: 32px 0 44px;
+}
+.arch-heading,
+.arch-heading a,
+.paths h3 {
   display: flex;
   align-items: center;
-  font-size: clamp(21px, 1.65vw, 26px);
-  letter-spacing: -0.04em;
+  gap: 12px;
+}
+.arch-heading {
+  justify-content: space-between;
+  margin-bottom: 26px;
+}
+.arch-heading h2 {
+  font: 500 clamp(32px, 3.2vw, 50px)/1.1 News;
+  letter-spacing: -0.05em;
+}
+.arch-heading a {
+  font-weight: 600;
+  font-size: 15px;
+}
+.arch-heading a:hover {
+  text-decoration: underline;
+}
+.paths {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.paths figure {
+  margin: 0;
+  padding-right: 7%;
+}
+.paths figure + figure {
+  border-left: 1px solid var(--rule);
+  padding: 0 0 0 7%;
+}
+.paths h3 {
+  margin: 0;
+  font-size: 21px;
+  letter-spacing: -0.035em;
   font-weight: 650;
-  gap: 10px;
-  margin: 16px 0 6px;
 }
-#features h2 svg {
-  width: 17px;
-  height: 17px;
-  transition: transform 0.2s;
+.paths small {
+  font: 12px Mono;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #565650;
 }
-#features a:hover h2 svg {
-  transform: translate(3px, -3px);
+.paths svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 18px auto 6px;
+  max-width: 560px;
+  stroke-width: 2;
 }
-#features p {
-  color: #53534c;
-  font-size: 16px;
-  max-width: 250px;
+.paths text {
+  text-anchor: middle;
+  fill: currentColor;
+  stroke: none;
+  font: 15px Mono;
+}
+.paths figcaption {
+  color: #484844;
+  font-size: clamp(16px, 1.2vw, 18px);
+  text-wrap: pretty;
+}
+.paths code {
+  font: 0.92em Mono;
+}
+@media (max-width: 800px) {
+  .paths {
+    grid-template-columns: 1fr;
+    gap: 26px;
+  }
+  .paths figure,
+  .paths figure + figure {
+    padding: 0;
+    border: none;
+  }
+  .paths figure + figure {
+    padding-top: 22px;
+    border-top: 1px dashed var(--rule);
+  }
+  .paths text {
+    font-size: 17px;
+  }
+  .arch-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #features a {
+    align-items: baseline;
+    gap: 9px;
+  }
+  #features svg {
+    align-self: flex-start;
+    margin-top: 2px;
+  }
 }
 .lower {
   display: grid;
@@ -452,7 +535,7 @@ footer .logo {
 footer .logo img {
   width: 39px;
 }
-@media (max-width: 1000px) {
+@media (max-width: 1100px) {
   .wrap {
     width: 92%;
   }
@@ -473,14 +556,8 @@ footer .logo img {
   .pitch h1 {
     font-size: 6.8vw;
   }
-  #features a {
-    padding: 0 9%;
-  }
-  #features p {
-    font-size: 15px;
-  }
 }
-@media (max-width: 800px) {
+@media (max-width: 940px) {
   .wrap {
     width: 89%;
   }
@@ -529,10 +606,12 @@ footer .logo img {
     font-size: 13px;
     padding: 0 12px;
   }
+}
+@media (max-width: 800px) {
   .intro {
     grid-template-columns: 1fr;
-    padding: 50px 0 32px;
-    gap: 44px;
+    padding: 32px 0;
+    gap: 28px;
   }
   .pitch h1 {
     font-size: min(12.3vw, 78px);
@@ -557,25 +636,6 @@ footer .logo img {
   }
   .scribble {
     font-size: clamp(17px, 4vw, 23px);
-  }
-  #features {
-    grid-template-columns: 1fr 1fr;
-    gap: 36px 0;
-    padding: 32px 0;
-  }
-  #features a:nth-child(3) {
-    padding-left: 0;
-    border: none;
-  }
-  #features a:nth-child(2) {
-    padding-right: 0;
-  }
-  #features h2 {
-    font-size: 19px;
-    gap: 5px;
-  }
-  #features p {
-    font-size: 14px;
   }
   .lower {
     display: block;

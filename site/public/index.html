@@ -26,6 +26,14 @@
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="handset" viewBox="0 0 40 70">
+        <rect x="2" y="2" width="36" height="66" rx="7"/>
+        <path d="M15 7h10m-11 55h12M11 35l6 6 12-13"/>
+      </symbol>
+      <symbol id="host" viewBox="0 0 78 64">
+        <rect x="2" y="3" width="74" height="47" rx="4"/>
+        <path d="M2 42h74M32 50l-3 10m17-10 3 10m-27 0h34M14 15l8 7-8 7m15 0h12"/>
+      </symbol>
       <symbol id="arrow" viewBox="0 0 24 24">
         <path d="M3 12h17m-7-7 7 7-7 7" />
       </symbol>
@@ -65,7 +73,7 @@
           Menu ☰
         </button>
         <nav id="nav">
-          <a href="/#features">Features</a><a href="/docs">Documentation</a
+          <a href="/#features">Features</a><a href="/#architecture">Architecture</a><a href="/docs">Documentation</a
           ><a href="/docs#faq">FAQ</a
           ><a class="night" href="/after-hours"
             ><svg><use href="#moon" /></svg>After Hours</a
@@ -83,10 +91,12 @@
             <span></span> Open source &nbsp; / &nbsp; Linux + Mobile
           </div>
           <h1>Your desktop,<br /><em>in your pocket.</em></h1>
-          <p>
-            Keep tabs on your Linux machine from your phone. Catch build
-            failures, review diffs, and see what your agents are up to.
-          </p>
+          <ul id="features" aria-label="Product features">
+            <li><a href="/docs#activity"><svg aria-hidden="true"><use href="#feed"/></svg><span><strong>Activity</strong> Track builds and mute noisy apps.</span></a></li>
+            <li><a href="/docs#peek"><svg aria-hidden="true"><use href="#eye"/></svg><span><strong>Live Peek</strong> Watch the active Linux window.</span></a></li>
+            <li><a href="/docs#shell"><svg aria-hidden="true"><use href="#term"/></svg><span><strong>Quick Shell</strong> Inspect branches and diffs.</span></a></li>
+            <li><a href="/docs#approvals"><svg aria-hidden="true"><use href="#shield"/></svg><span><strong>Approvals</strong> Approve sudo with a passkey.</span></a></li>
+          </ul>
           <div class="buttons">
             <a class="btn" href="/after-hours#desk"
               >Try live demo <svg><use href="#arrow" /></svg></a
@@ -118,39 +128,49 @@
           <a class="btn" href="/after-hours#desk">Try live demo <svg><use href="#arrow" /></svg></a>
         </dialog>
       </section>
-      <section id="features" aria-label="Product features">
-        <a href="/docs#activity"
-          ><svg><use href="#feed" /></svg>
-          <h2>
-            Activity feed<svg><use href="#diag" /></svg>
-          </h2>
-          <p>
-            Follow builds and desktop alerts. Mute the apps that get noisy.
-          </p></a
-        >
-        <a href="/docs#peek"
-          ><svg><use href="#eye" /></svg>
-          <h2>
-            Live Peek<svg><use href="#diag" /></svg>
-          </h2>
-          <p>See the active window on your machine as it changes.</p></a
-        >
-        <a href="/docs#shell"
-          ><svg><use href="#term" /></svg>
-          <h2>
-            Quick Shell<svg><use href="#diag" /></svg>
-          </h2>
-          <p>
-            Check a branch, read a diff, or see how much disk space is left.
-          </p></a
-        >
-        <a href="/docs#approvals"
-          ><svg><use href="#shield" /></svg>
-          <h2>
-            Approvals<svg><use href="#diag" /></svg>
-          </h2>
-          <p>Review the command and its context before you decide.</p></a
-        >
+      <section id="architecture" aria-labelledby="arch-title">
+        <div class="arch-heading">
+          <h2 id="arch-title">How it connects</h2>
+          <a href="/docs#pair">Pair a device <svg><use href="#arrow"/></svg></a>
+        </div>
+        <div class="paths">
+          <figure>
+            <h3>Direct connection</h3>
+            <svg role="img" aria-label="The phone app communicates with sudo-touchd on Linux over iroh QUIC. The daemon connects to the desktop agent." viewBox="0 0 460 126">
+              <use href="#handset" x="24" y="8" width="40" height="70"/>
+              <path d="M78 46H181m-7-6 7 6-7 6M85 40l-7 6 7 6"/>
+              <text x="130" y="34">iroh QUIC</text>
+              <use href="#host" x="198" y="11" width="78" height="64"/>
+              <path d="M290 46H365m-7-6 7 6-7 6M297 40l-7 6 7 6"/>
+              <text x="328" y="34">Local</text>
+              <g transform="translate(380 18)">
+                <rect width="64" height="50" rx="5"/>
+                <path d="M0 12h64M7 6h1m5 0h1m5 0h1M12 24l8 7-8 7m15 0h12"/>
+              </g>
+              <text x="44" y="104">Phone app</text>
+              <text x="237" y="104">Linux host</text>
+              <text x="412" y="104">Agent</text>
+            </svg>
+            <figcaption>The phone app talks to <code>sudo-touchd</code> on your Linux host. The desktop agent captures the focused window for Live Peek. Approval requests go directly to your phone.</figcaption>
+          </figure>
+          <figure>
+            <h3>Background alerts <small>Optional</small></h3>
+            <svg role="img" aria-label="Linux sends encrypted activity to a Cloudflare Worker. The phone gets push alerts and can fetch history." viewBox="0 0 460 126">
+              <use href="#host" x="6" y="11" width="78" height="64"/>
+              <path stroke-dasharray="4 5" d="M96 46H186M281 46H380"/>
+              <path d="M179 40l7 6-7 6M373 40l7 6-7 6"/>
+              <text x="141" y="34">Events</text>
+              <path d="M217 64a18 18 0 0 1-4-36 24 24 0 0 1 46 6 15 15 0 0 1-3 30Z"/>
+              <path d="M226 41h16v13h-16zM230 41v-4a4 4 0 0 1 8 0v4"/>
+              <text x="330" y="34">Web Push</text>
+              <use href="#handset" x="395" y="8" width="40" height="70"/>
+              <text x="45" y="104">Linux host</text>
+              <text x="234" y="104">Cloudflare Worker</text>
+              <text x="415" y="104">Phone app</text>
+            </svg>
+            <figcaption>Add a Cloudflare Worker for push alerts and activity history. It stores encrypted notifications so you can catch up after your phone reconnects.</figcaption>
+          </figure>
+        </div>
       </section>
       <section class="lower">
         <div>

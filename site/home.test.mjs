@@ -36,10 +36,34 @@ try {
       ),
       true,
     );
+    await page.locator(".mobile img").evaluate((img) => img.decode());
+    const features = page.locator("#features li a");
+    assert.deepEqual(
+      await features.evaluateAll((links) => links.map((link) => link.hash)),
+      ["#activity", "#peek", "#shell", "#approvals"],
+    );
+    assert.ok(
+      await features
+        .last()
+        .evaluate((link) => link.getBoundingClientRect().bottom < innerHeight),
+    );
+    assert.equal(
+      await page.locator("#architecture figure svg[role=img]").count(),
+      2,
+    );
     await page.screenshot({
       path: "target/landing" + width + ".jpg",
       quality: 95,
     });
+    if (phone) await page.click("#toggle");
+    await page.click('nav a[href="/#architecture"]');
+    await page.locator("#arch-title").waitFor();
+    assert.ok(
+      await page
+        .locator("#arch-title")
+        .evaluate((el) => el.getBoundingClientRect().top < innerHeight),
+    );
+    await page.evaluate(() => window.scrollTo(0, 0));
     const screen = page.locator(".mobile img");
     const capture = page.locator("#capture");
     const original = await page.request.get(
