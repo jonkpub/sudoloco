@@ -254,29 +254,86 @@ em {
   }
 }
 .mobile {
-  left: 67.5%;
-  top: 32%;
-  height: 54%;
-  width: 21%;
-  transform: rotate(7deg);
+  left: 70%;
+  top: 24%;
+  width: 23.5%;
+  height: auto;
+  padding: 0.83%;
+  transform-origin: top left;
+  transform: rotate(6deg);
+  border-radius: 16% / 8%;
+  background: #11110e;
+  box-shadow:
+    0 0 0 1px #faf9f4,
+    0 0 0 3px #11110e,
+    4px 3px 0 2px #11110e;
+  cursor: zoom-in;
+}
+.mobile img,
+#capture img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 13% / 6%;
+}
+.mobile:before {
+  content: "";
+  position: absolute;
+  background: black;
+  top: 3%;
+  left: 36%;
+  width: 28%;
+  height: 4%;
+  border-radius: 99px;
+}
+.mobile:hover {
+  outline: 2px solid #111;
+  outline-offset: 7px;
+}
+#capture {
+  position: fixed;
+  margin: auto;
+  width: min(393px, 82vw, calc((100dvh - 116px) * 0.46127));
+  max-height: 98dvh;
+  background: transparent;
+  border: none;
+  padding: 0;
+  overflow: visible;
+  color: white;
+}
+#capture::backdrop {
+  background: rgb(8 8 8 / 90%);
+}
+#capture button {
+  position: absolute;
+  right: -22px;
+  top: -16px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: white;
+  color: black;
+  font: 28px/1 DM;
+}
+#capture .btn {
+  display: flex;
+  margin-top: 12px;
+  background: white;
+  color: #111;
+  justify-content: center;
+}
+body:has(#capture[open]) {
+  overflow: hidden;
 }
 .scribble {
   position: absolute;
-  left: 72%;
+  left: 73%;
   top: 1%;
   transform: rotate(7deg);
   font:
     clamp(20px, 1.9vw, 31px)/1 Hand,
     cursive;
   white-space: nowrap;
-}
-.scribble svg {
-  position: absolute;
-  right: 87%;
-  top: 106%;
-  width: 65%;
-  height: auto;
-  stroke-width: 2.3;
 }
 #features {
   display: grid;
@@ -610,5 +667,24 @@ footer .logo img {
   100% {
     transform: none;
     opacity: 1;
+  }
+}
+
+@media (max-height: 560px) {
+  #capture {
+    width: min(360px, 72vw);
+    height: 94dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  #capture button {
+    position: fixed;
+    right: max(4px, calc(50vw - 240px));
+    top: 3dvh;
+  }
+  #capture .btn {
+    padding: 0 6px;
+    gap: 5px;
   }
 }

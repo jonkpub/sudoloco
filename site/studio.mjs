@@ -7,7 +7,6 @@ const stars = [
   [45, 198, 9],
   [88, 79, 15],
   [536, 57, 10],
-  [644, 158, 14],
   [601, 107, 6],
   [70, 308, 6],
   [28, 138, 4],
@@ -25,8 +24,8 @@ const keyboard = tile(5, (j) => {
   let n = 17 - (j % 2);
   const heights = [0, 13, 27, 42, 59, 78];
   const pt = (x, y) =>
-    [97 + x * (1 + y * 0.002) - y * 0.99, 0.32 * x + 1000]
-      .map((v, k) => Number(k ? y + x * 0.092 : v).toFixed(1))
+    [97 + x * (1 + y * 0.002) - y * 0.99, y + x * 0.092]
+      .map((v) => v.toFixed(1))
       .join(",");
   return tile(n, (i) => {
     const s = 313 / n,
@@ -59,9 +58,6 @@ writeFileSync(
 <g stroke="#11110e" stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round" fill="#faf9f4">
 <path d="M19 412L321 369 686 422 435 522 12 476Z" fill="url(#dots)" stroke="none"/>
 <path d="M35 475l233-81 393 28-227 90Z" fill="#111"/>
-<!-- Coiled data lead -->
-<path d="M157 334C21 307 12 380 85 386S145 357 90 361S33 408 138 416M430 362C627 361 704 431 603 467S377 464 477 436S648 502 494 516" fill="none" stroke-width="11"/>
-<path d="M157 332C21 305 12 378 85 384S145 355 90 359S33 406 138 414M430 360C627 359 704 429 603 465S377 462 477 434S648 500 494 514" fill="none" stroke="#fff" stroke-width="1.6"/>
 <!-- CRT desktop computer shell -->
 <path d="M121 78L232 29Q244 25 260 26L489 49Q510 51 512 65L534 336Q534 354 510 367L431 413 125 365Z"/>
 <path d="M123 78L234 30Q242 26 257 26L495 50 401 88Z" fill="url(#lines)" stroke-width="2"/>
@@ -99,26 +95,17 @@ ${tile(46, () => `<path d="M${Math.floor(dice() * 285)} ${Math.floor(140 + dice(
 </g>
 <!-- Keyboard -->
 <g transform="translate(19 384) rotate(-1)">
-<path d="M10 78L96 -7 426 26 430 40 357 130 9 95Z" fill="url(#shade)"/>
-<path d="M9 79L92-9 429 24 357 115Z"/>
+<path d="M10 78L96 -7 429 24 430 40 391 130 9 95Z" fill="url(#shade)"/>
+<path d="M9 79L92-9 429 24 391 115Z"/>
 <g stroke-width="1.65">${keyboard}</g></g>
-<!-- Handset -->
-<g transform="translate(482 166) rotate(7)">
-<rect x="7" y="1" width="147" height="288" rx="23" fill="url(#shade)"/>
-<rect width="145" height="290" rx="22" fill="#111"/>
-<rect x="6" y="6" width="133" height="278" rx="18" stroke-width="1.4"/>
-<rect x="50" y="12" width="46" height="9" rx="5" fill="#111" stroke="none"/>
-<path d="M16 70H128M16 208H128" stroke-width="1.5"/>
-<g stroke="none" fill="#111" font-family="monospace">
-<text x="17" y="55" font-size="18" font-weight="bold">Activity</text>
-<text x="18" y="92" font-size="11">●  TERMINAL</text>
-<text x="18" y="119" font-size="16" font-weight="bold">Build failed</text>
-<text x="18" y="139" font-size="12">ui.rs  +1 −1</text>
-<rect x="16" y="158" width="112" height="32" rx="16"/>
-<text x="72" y="179" text-anchor="middle" font-size="13" fill="white">View diff ↗</text>
-<text x="18" y="235" font-size="12">✓  All synced</text>
-<rect x="46" y="273" height="4" width="56" rx="2"/></g>
-</g>
-<path d="M632 202l19-20m-13 34 32-11m-31 26 18 1" stroke-width="4"/>
+<!-- Phone cradle. The real, accessible Rune capture sits above it in HTML. -->
+<path d="M505 383L484 471L594 482L620 451L581 381Z" fill="url(#shade)"/>
+<path d="M449 467L475 449L631 466L602 489L449 475Z" fill="url(#shade)"/>
+<path d="M449 467L475 449L631 466L603 481Z"/>
+<path d="M603 481V489"/>
+<path d="M647 172l16-18m-13 32 24-8m-26 23 18 2" stroke-width="4"/>
+<!-- Anchor the arrow to the glass at all viewport widths. -->
+<path d="M514 37Q431 34 383 120M383 120l3-28m-3 28 27-12" fill="none" stroke="#faf9f4" stroke-width="8"/>
+<path d="M514 37Q431 34 383 120M383 120l3-28m-3 28 27-12" fill="none" stroke-width="3.2"/>
 </g></svg>`,
 );

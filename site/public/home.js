@@ -86,3 +86,18 @@ function dive(e) {
 document
   .querySelectorAll(".portal,.scribble,.last,.dive")
   .forEach((a) => (a.onclick = dive));
+
+const capture = document.querySelector("#capture");
+if (capture) {
+  document.querySelector(".mobile").onclick = (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    capture.showModal();
+    capture.scrollTop = 0;
+  };
+  capture.querySelector("button").onclick = () => capture.close();
+  capture.onclick = (event) => {
+    if (event.target === capture) capture.close();
+  };
+}

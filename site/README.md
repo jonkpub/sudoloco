@@ -58,3 +58,14 @@ The browser boots Linux 6.8.12 using v86 and xterm.js. The demo shell function w
 The quoted social post, corporate characters and invoice are fictional satire.
 
 The current review URL is https://sudoloco-noir-review.newbpwn.workers.dev/. Set DEMO_URL to that URL with #demo appended when rebuilding the review film. Otherwise the film artwork uses the intended sudolo.co launch hostname. The browser bottle always uses its current origin. Film speech is synthetic and the QR in the film opens the walkthrough. Only the Linux sandbox issues a live pairing invitation.
+
+## Refresh the homepage phone
+
+The phone and enlarged view share one unmodified 2× screenshot from the app's Rune Activity fixture. The sample notifications come from the activity scene in crates/app/src/state.rs. To refresh it after app changes, run these commands at the repository root on a machine with GPU rendering support.
+
+```sh
+SUDOLOCO_THEME=dark cargo run --locked -p sudo-touch-app --bin headless_preview -- --iphone activity
+cp target/preview/iphone-dark/activity.png site/public/activity.png
+```
+
+Keep the phone screen separate from the ink illustration in studio.mjs. The browser uses the original aspect ratio and colors. Run home.test.mjs against the rebuilt preview to check the served bytes, zoom, landscape controls and monitor interaction.

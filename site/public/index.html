@@ -98,7 +98,7 @@
         <div class="art">
           <img
             src="/workstation.svg"
-            alt="An ink drawing of a desktop computer showing a shadowy street, beside a phone with a failed build alert."
+            alt="A moonlit street on a desktop computer screen."
             width="690"
             height="535"
           />
@@ -107,16 +107,16 @@
             href="/after-hours?play=1"
             aria-label="Dive into the screen and play After Hours"
           ></a>
-          <a
-            class="mobile"
-            href="/after-hours#desk"
-            aria-label="Try Sudoloco on the virtual phone"
-          ></a>
-          <a class="scribble" href="/after-hours?play=1"
-            >Click the screen<svg viewBox="0 0 90 43">
-              <path d="M87 3Q50-7 8 36M26 34 5 38 11 18" /></svg
-          ></a>
+          <a class="mobile" href="/activity.png" aria-label="Enlarge the Sudoloco Activity screenshot" aria-haspopup="dialog">
+            <img src="/activity.png" width="786" height="1704" alt="Sudoloco Activity showing Studio and Build server notifications" />
+          </a>
+          <a class="scribble" href="/after-hours?play=1">Click the screen</a>
         </div>
+        <dialog id="capture" aria-label="Sudoloco Activity screenshot">
+          <button aria-label="Close screenshot" autofocus>×</button>
+          <img src="/activity.png" width="786" height="1704" alt="Sudoloco Activity on iPhone with sample notifications from Studio and Build server" />
+          <a class="btn" href="/after-hours#desk">Try live demo <svg><use href="#arrow" /></svg></a>
+        </dialog>
       </section>
       <section id="features" aria-label="Product features">
         <a href="/docs#activity"
