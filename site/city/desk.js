@@ -75,30 +75,7 @@ function sculpt(parent, draw) {
       new T.Quaternion().setFromUnitVectors(up, dir.normalize()),
     );
   }
-  // Hand-carved palm and finger sections, with separate pads and nails.
-  function loft(rows, v) {
-    const xyz = [],
-      tri = [],
-      segments = 16;
-    for (const [j, [x, y, z, rx, rz]] of rows.entries())
-      for (let i = 0; i < segments; i++) {
-        const a = (i * 2 * PI) / segments,
-          k = j * segments + i,
-          l = j * segments + ((i + 1) % segments);
-        xyz.push(x + rx * sin(a), y, z + rz * cos(a));
-        if (j) tri.push(k - segments, l - segments, l, k - segments, l, k);
-      }
-    const geom = new T.BufferGeometry();
-    geom.setAttribute("position", new T.Float32BufferAttribute(xyz, 3));
-    geom.setIndex(tri);
-    geom.computeVertexNormals();
-    geom.setAttribute(
-      "uv",
-      new T.Float32BufferAttribute(new Float32Array((xyz.length / 3) * 2), 2),
-    );
-    add(geom, [0, 0, 0], v);
-  }
-  draw({ box, rod, line, ball, add, loft });
+  draw({ box, rod, line, ball, add });
   const mat = new T.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.66,
@@ -393,7 +370,7 @@ function notebook(rig) {
 function handset(rig) {
   const w = 0.072,
     h = 0.148;
-  sculpt(rig, ({ box, ball, rod, line, loft }) => {
+  sculpt(rig, ({ box }) => {
     // Black enamel, brushed rail, volume controls.
     box([0, 0, -0.005], 0.081, 0.16, 0.011, 185, 0.005);
     box([0, 0, 0], 0.079, 0.158, 0.003, 16, 0.0015);
@@ -401,129 +378,217 @@ function handset(rig) {
       box([-0.041, y, -0.005], 0.002, 0.012, 0.004, 183, 0.0005);
     box([0.041, 0.031, -0.005], 0.002, 0.019, 0.004, 212, 0.0005);
     box([-0.002, 0.076, 0.0018], 0.014, 0.0012, 0.0008, 97);
-    // Fingers wrap around the far rail. Knuckles are separate from fingertips.
-    ball([0.018, -0.039, -0.028], 0.059, 0.063, 0.023, 116);
-    for (let j = 0; j < 4; j++) {
-      const y = 0.02 - j * 0.0205;
-      const x = -0.0475 + 0.0002 * j;
-      rod([-0.019, y - 0.009, -0.028], [x, y, -0.013], 0.0104, 121);
-      ball([x, y, -0.011], 0.0105, 0.0108, 0.0123, 126);
-      rod([x, y, -0.012], [x + 0.001, y, 0.002], 0.0106, 143, 0.009);
-      ball([x + 0.0003, y, 0.002], 0.0091, 0.0094, 0.008, 132);
-      ball([x - 0.001, y + 0.001, 0.007], 0.007, 0.0063, 0.0027, 191);
-      line(
-        [
-          [x - 0.007, y - 0.004, 0.007],
-          [x - 0.002, y - 0.006, 0.009],
-          [x + 0.004, y - 0.005, 0.0085],
-        ],
-        0.00051,
-        48,
-      );
-    }
-    loft(
-      [
-        [0.094, -0.138, 0.024, 0.043, 0.036],
-        [0.079, -0.112, 0.009, 0.035, 0.033],
-        [0.066, -0.093, -0.004, 0.029, 0.029],
-        [0.063, -0.077, -0.014, 0.026, 0.032],
-        [0.06, -0.059, -0.015, 0.025, 0.034],
-        [0.058, -0.042, -0.013, 0.022, 0.032],
-        [0.054, -0.023, -0.013, 0.019, 0.026],
-        [0.052, -0.013, -0.015, 0.015, 0.021],
-        [0.045, -0.004, -0.011, 0.016, 0.014],
-        [0.043, 0.007, -0.012, 0.004, 0.004],
-      ],
-      124,
-    );
-    loft(
-      [
-        [0.062, -0.063, 0.012, 0.014, 0.018],
-        [0.059, -0.047, 0.019, 0.017, 0.017],
-        [0.056, -0.032, 0.019, 0.015, 0.016],
-        [0.055, -0.02, 0.019, 0.012, 0.012],
-        [0.053, -0.011, 0.018, 0.0124, 0.012],
-        [0.051, 0.002, 0.017, 0.011, 0.012],
-        [0.05, 0.009, 0.016, 0.0101, 0.01],
-        [0.05, 0.013, 0.016, 0.007, 0.007],
-        [0.05, 0.015, 0.016, 0.001, 0.001],
-      ],
-      143,
-    );
-    ball([0.0508, 0.002, 0.028], 0.0074, 0.0098, 0.0018, 202);
-    line(
-      [
-        [0.043, -0.014, 0.023],
-        [0.052, -0.016, 0.0315],
-        [0.062, -0.013, 0.025],
-      ],
-      0.00053,
-      53,
-    );
-    line(
-      [
-        [0.046, -0.016, 0.028],
-        [0.049, -0.018, 0.0305],
-        [0.055, -0.018, 0.0307],
-      ],
-      0.00036,
-      91,
-    );
-    line(
-      [
-        [0.05, -0.055, 0.021],
-        [0.057, -0.075, 0.017],
-        [0.069, -0.089, 0.023],
-      ],
-      0.00061,
-      84,
-    );
-    rod([0.065, -0.107, 0.014], [0.167, -0.202, 0.105], 0.045, 28, 0.071);
-    rod([0.065, -0.108, 0.014], [0.075, -0.117, 0.023], 0.0457, 55, 0.047);
-    rod([0.074, -0.117, 0.023], [0.076, -0.119, 0.025], 0.0478, 94, 0.0478);
   });
+  buildGrip(rig);
   return panel(rig, 0, 0, 0.002, w, h);
 }
 
-function leftArm(g) {
-  sculpt(g, ({ rod, ball, line }) => {
-    rod([-0.127, -0.033, 0.14], [-0.033, -0.002, 0.038], 0.048, 25, 0.036);
-    rod([-0.046, -0.006, 0.056], [-0.035, -0.002, 0.042], 0.039, 63, 0.04);
-    ball([-0.035, -0.002, 0.042], 0.039, 0.028, 0.034, 85);
-    ball([0, 0, 0], 0.043, 0.019, 0.05, 129);
-    for (let i = 0; i < 4; i++) {
-      const x = (i - 1.5) * 0.019,
-        z = -0.073 + Math.abs(2 - i) * 0.008;
-      rod(
-        [x, 0.007, -0.017],
-        [x + 0.006, 0.013, z + 0.022],
-        0.0093,
-        136,
-        0.009,
-      );
-      ball([x + 0.006, 0.013, z + 0.022], 0.009, 0.009, 0.009, 127);
-      rod(
-        [x + 0.006, 0.013, z + 0.022],
-        [x + 0.01, -0.015, z],
-        0.009,
-        132,
-        0.0072,
-      );
-      ball([x + 0.01, -0.015, z], 0.0077, 0.0077, 0.008, 142);
-      line(
+// Sweep elliptical sections perpendicular to a digit's bones. The dorsal
+// direction rotates with the curl, so nails lie on the skin, not on a cap.
+// Positions and radii here are millimetres in the phone's coordinate space.
+function digit(add, rows, across, tone = 132, nail = 0.7) {
+  const path = new T.CatmullRomCurve3(rows.map(([x, y, z]) => vec(x, y, z)));
+  const axis = vec(...across);
+  const radius = (t, k) => {
+    const f = t * (rows.length - 1),
+      i = Math.min(Math.floor(f), rows.length - 2);
+    return T.MathUtils.lerp(rows[i][k], rows[i + 1][k], f - i);
+  };
+  function surface(n, m, profile, value) {
+    const vertices = [],
+      uv = [],
+      indices = [];
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= m; i++) {
+        const [t, a, lift] = profile(j / n, i / m);
+        const tangent = path.getTangent(t),
+          normal = vec().crossVectors(axis, tangent).normalize();
+        const side = vec().crossVectors(tangent, normal);
+        const p = path
+          .getPoint(t)
+          .addScaledVector(normal, (radius(t, 4) + lift) * cos(a))
+          .addScaledVector(side, (radius(t, 3) + lift) * sin(a));
+        vertices.push(p.x * 0.001, p.y * 0.001, p.z * 0.001);
+        uv.push(i / m, j / n);
+        const k = j * (m + 1) + i;
+        if (i && j) indices.push(k - m - 2, k - m - 1, k, k - m - 2, k, k - 1);
+      }
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+    g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    add(g, [0, 0, 0], value);
+  }
+  surface(rows.length * 3, 20, (u, v) => [u, (v - 0.5) * 2 * PI, 0], tone);
+  if (nail === null) return;
+  // Rounded cuticle, flat free edge and natural narrowing at the nail tip.
+  surface(
+    8,
+    10,
+    (u, v) => {
+      const edge = (2 * v - 1) ** 2;
+      return [
+        nail + (0.918 - nail) * u + 0.024 * edge * (1 - 2 * u),
+        (v - 0.5) * (1.18 + 0.08 * u),
+        0.22,
+      ];
+    },
+    172,
+  );
+  for (const k of [nail - 0.074, nail - 0.094])
+    surface(
+      1,
+      8,
+      (u, v) => [
+        k + u * 0.005 + 0.012 * (2 * v - 1) ** 2,
+        (v - 0.5) * (k < nail - 0.08 ? 1.13 : 1.56),
+        0.15,
+      ],
+      98,
+    );
+}
+
+export function buildGrip(parent) {
+  sculpt(parent, ({ add, rod }) => {
+    // Continuous wrist, heel and palm nest behind the back glass.
+    digit(
+      add,
+      [
+        [77, -122, 17, 32, 28],
+        [63, -105, 3, 30, 24],
+        [50, -88, -9, 31, 20],
+        [34, -72, -18, 38, 17],
+        [20, -51, -23, 43, 16],
+        [14, -29, -25, 44, 14],
+        [12, -6, -25, 42, 13],
+        [9, 12, -25, 36, 11],
+        [6, 21, -24, 20, 6],
+        [4, 22, -23, 0.2, 0.2],
+      ],
+      [1, 0, 0],
+      114,
+      null,
+    );
+    // The first three fingers curl around the far rail. The pinky
+    // reaches less far and catches the lower edge of that rail.
+    for (const [height, tip, rise, width] of [
+      [14, -33, -3, 8.6],
+      [-7, -30.5, 1, 9.1],
+      [-27, -33.5, 3, 8.5],
+      [-46, -37, 5, 7.0],
+    ]) {
+      const y = height,
+        w = width;
+      digit(
+        add,
         [
-          [x + 0.003, 0.014, z + 0.013],
-          [x + 0.006, 0.014, z + 0.017],
-          [x + 0.01, 0.013, z + 0.016],
+          [12, y - 9, -24, w, w],
+          [-19, y - 5, -22, w, w],
+          [-38, y - 2, -19, w, w],
+          [-46, y, -14, w * 1.02, w],
+          [-49, y, -6, w * 0.94, w * 0.89],
+          [-48.5, y + rise * 0.3, 1, w * 0.91, w * 0.86],
+          [-45, y + rise * 0.6, 6, w * 0.9, w * 0.81],
+          [tip - 5, y + rise, 7.6, w * 0.82, w * 0.72],
+          [tip - 1.5, y + rise, 7.4, w * 0.5, w * 0.46],
+          [tip, y + rise, 7.3, 0.1, 0.1],
         ],
-        0.00041,
-        76,
+        [0, -1, 0],
+        132,
+        0.65,
       );
     }
-    rod([0.024, -0.003, 0.018], [0.062, -0.012, -0.006], 0.0131, 129, 0.011);
-    ball([0.062, -0.012, -0.006], 0.011, 0.011, 0.011, 145);
+    // Thumb opposes the other digits, the pad just touching the front rail.
+    digit(
+      add,
+      [
+        [59, -101, -1, 8, 7],
+        [51, -76, -6, 22, 21],
+        [52, -54, -2, 21, 18],
+        [53, -40, 1, 17, 14],
+        [53, -29, 7, 12.7, 12],
+        [49, -19, 10, 11, 10],
+        [44, -9, 11.5, 11, 10.8],
+        [41, 1, 12, 10.4, 10],
+        [40, 8, 12, 9, 8.5],
+        [39, 12, 12, 6.5, 6],
+        [38, 14, 12, 0.2, 0.2],
+      ],
+      [1, 0, 0],
+      138,
+      0.67,
+    );
+    rod([0.066, -0.108, 0.012], [0.188, -0.258, 0.12], 0.042, 26, 0.068);
+    rod([0.064, -0.105, 0.01], [0.076, -0.119, 0.023], 0.043, 46, 0.047);
+    rod([0.069, -0.111, 0.016], [0.071, -0.113, 0.018], 0.0455, 88, 0.046);
   });
 }
+
+function leftArm(g) {
+  sculpt(g, ({ rod, add }) => {
+    rod([-0.127, -0.033, 0.14], [-0.038, -0.004, 0.045], 0.048, 25, 0.035);
+    rod([-0.049, -0.006, 0.059], [-0.035, -0.002, 0.044], 0.038, 59, 0.038);
+    digit(
+      add,
+      [
+        [-43, -2, 56, 32, 24],
+        [-28, -2, 35, 32, 20],
+        [-11, 1, 15, 38, 18],
+        [-2, 2, -5, 41, 16],
+        [1, 3, -22, 37, 13],
+        [2, 2, -33, 30, 8],
+        [4, 1, -38, 19, 1],
+      ],
+      [1, 0, 0],
+      123,
+      null,
+    );
+    for (const [x, len, r, arc] of [
+      [-28, 64, 7, 7],
+      [-10, 79, 8.5, 11],
+      [9, 86, 9, 14],
+      [28, 76, 8.6, 10],
+    ]) {
+      digit(
+        add,
+        [
+          [x, 2, -14, r, r],
+          [x + 1, 5, -29, r * 1.07, r],
+          [x + 3, arc, -len * 0.61, r, r * 0.97],
+          [x + 5, arc - 1, -len * 0.73, r, r * 0.94],
+          [x + 7, arc - 8, -len * 0.86, r * 0.94, r * 0.9],
+          [x + 9, -7, -len * 0.96, r * 0.91, r * 0.88],
+          [x + 10, -15, -len, r * 0.83, r * 0.76],
+          [x + 10, -20, -len - 1, r * 0.53, r * 0.56],
+          [x + 10, -22, -len - 1, 0.1, 0.1],
+        ],
+        [1, 0, 0],
+        133,
+        0.6,
+      );
+    }
+    digit(
+      add,
+      [
+        [-8, -2, 20, 6, 6],
+        [13, -1, 17, 14, 13],
+        [29, -3, 11, 14, 12],
+        [43, -7, 4, 12, 11],
+        [55, -9, -5, 11, 10],
+        [65, -11, -14, 10, 9],
+        [71, -13, -19, 9, 8],
+        [75, -14, -22, 6, 6],
+        [78, -14, -24, 0.1, 0.1],
+      ],
+      [0.45, 0, 0.8],
+      130,
+      0.65,
+    );
+  });
+}
+
 export function buildDesk() {
   const scene = new T.Scene();
   scene.background = new T.Color(0x131313);
@@ -579,7 +644,7 @@ export function buildDesk() {
     );
     wrist.position.set(
       base.position.x - 0.084 + 0.003 * sin(t * 3),
-      0.037 + 0.001 * cos(11 * t),
+      0.038 + 0.0006 * cos(11 * t),
       0.163 + 0.003 * cos(2.6 * t),
     );
     wrist.rotation.set(-0.035 + 0.034 * sin(10 * t), -0.41, 0.046);

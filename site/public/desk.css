@@ -270,16 +270,6 @@
 .filmConsole pre {
   font: 28px/1.25 type;
 }
-#tryDesk {
-  background: white;
-  color: black;
-  text-shadow: none;
-  padding: 0 14px;
-  position: absolute;
-  left: 4%;
-  bottom: 18%;
-  z-index: 5;
-}
 #pairing {
   gap: 14px;
 }
@@ -297,10 +287,6 @@
     font-size: 11px;
     padding: 0 7px;
     letter-spacing: 0;
-  }
-  #tryDesk {
-    top: 10%;
-    bottom: auto;
   }
   #pairing span {
     display: none;
@@ -353,5 +339,75 @@
   }
   #laptop .pairingCard canvas {
     width: 385px;
+  }
+}
+/* Keep the controls in the same strip as manual navigation so the
+   phone remains fully accessible during the guided tour. */
+#room[data-guide] #deskNav {
+  display: none;
+}
+#deskGuide:not([hidden]) {
+  position: absolute;
+  z-index: 4;
+  pointer-events: auto;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(520px, calc(100% - 24px));
+  padding: 5px 6px 5px 16px;
+  gap: 12px;
+  background: #090909f5;
+  border: 1px solid #646464;
+  box-shadow: 0 6px 24px #000a;
+}
+#deskGuide small,
+#deskGuide strong {
+  display: block;
+}
+#deskGuide small {
+  font:
+    10px type,
+    monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #bbb;
+}
+#deskGuide strong {
+  margin-top: 4px;
+  font:
+    600 15px/1.15 system-ui,
+    sans-serif;
+  letter-spacing: -0.01em;
+}
+#deskGuide button {
+  flex: none;
+  background: #fff;
+  color: #090909;
+  text-shadow: none;
+  font:
+    600 12px type,
+    monospace;
+  padding: 0 14px;
+}
+@media (max-width: 520px) {
+  #deskGuide:not([hidden]) {
+    width: calc(100% - 16px);
+    gap: 6px;
+    padding-left: 10px;
+  }
+  #deskGuide strong {
+    font-size: 13px;
+  }
+  #deskGuide button {
+    font-size: 10px;
+    padding: 0 8px;
+  }
+}
+@media (max-height: 510px) {
+  #deskGuide:not([hidden]) {
+    bottom: 3px;
   }
 }

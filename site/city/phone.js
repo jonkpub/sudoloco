@@ -1,3 +1,4 @@
+import { buildGrip } from "./desk.js";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 
@@ -17,10 +18,11 @@ export function buildPhone(camera) {
   box(0.152, 0.301, 0.02, 0.01, 0x888888, 0, 0, 0);
   box(0.15, 0.299, 0.014, 0.007, 0x111111, 0, 0, 0.005);
   box(0.046, 0.006, 0.003, 0.001, 0x777777, 0, 0.141, 0.012);
-  for (let i = 0; i < 4; i++)
-    box(0.04, 0.025, 0.039, 0.012, 0x474747, -0.073, -0.027 * i, 0.002);
-  box(0.042, 0.102, 0.046, 0.02, 0x555555, 0.075, -0.069, 0);
-  box(0.117, 0.2, 0.102, 0.044, 0x191919, 0.038, -0.197, -0.04);
+  const hand = new T.Group();
+  rig.add(hand);
+  hand.scale.setScalar(1.88);
+  hand.position.z = 0.009;
+  buildGrip(hand);
   const canvas = document.createElement("canvas");
   canvas.width = 384;
   canvas.height = 740;

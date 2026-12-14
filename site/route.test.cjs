@@ -4,7 +4,7 @@ const { webkit } = require("playwright");
   try {
     const p = await b.newPage({ viewport: { width: 720, height: 440 } });
     await p.goto(
-      new URL("/after-hours", process.argv[2] || "http://127.0.0.1:4418/").href,
+      new URL("/after-hours?manual", process.argv[2] || "http://127.0.0.1:4418/").href,
     );
     await p.waitForSelector("[data-motion=soma]");
     await p.click("#enter");

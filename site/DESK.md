@@ -1,10 +1,12 @@
 # Mateo’s apartment
 
-Open [the interactive desk](https://sudoloco-noir-review.newbpwn.workers.dev/#desk) or choose **Try live demo** on the product page. The film cuts to Mateo’s laptop at 40.23 seconds. The setup recording plays on his phone while the laptop displays a one-use demo QR. A successful scan pauses the movie and opens the interactive workspace. Select **Try the desk** to take over without a second device. **Back** returns to the movie at the same time.
+Open [the interactive desk](https://sudoloco-noir-review.newbpwn.workers.dev/#desk) or choose **Try live demo** on the product page. The film cuts to Mateo’s laptop at 40.23 seconds. The setup recording plays on his phone while the laptop displays a one-use demo QR. A successful scan pauses the movie and opens the interactive workspace. Select **Use the desk** to take over without a second device. **Back** returns to the movie at the same time.
+
+The walkthrough pairs a virtual iPhone, follows a failing sample through Activity, Changes, Quick Shell and Live Peek, then applies the local repair and checks the result. During the film Linux starts in the background. The walkthrough waits for guest events and resumes the chase after the demonstration. Use **Take control**, touch a device or type to interrupt the guide. Pairing a physical phone and sending it the Linux display both require viewer interaction.
 
 ## What to try
 
-1. Select **Use virtual iPhone**. In Activity, inspect the failed build. Use Changes and Quick Shell to run the demo check, apply the fix, and restore the failure. Try muting Slack, archiving a notification and switching filters.
+1. Take control while the virtual iPhone is paired, or select **Use virtual iPhone** at the opening prompt. In Activity, inspect the failed build. Use Changes and Quick Shell to run the demo check, apply the fix, and restore the failure. Try muting Slack, archiving a notification and switching filters.
 2. Open Live Peek after Linux finishes booting. The virtual iPhone mirrors the local guest display. Switch to the laptop, move a window or open another terminal, then look back at the phone. Laptop and iPhone controls enlarge a device. Select the same control again on a wide screen to return to the full scene.
 3. Select **Pair my phone** to create a fresh invitation. Scan it with the phone camera. The browser companion can exercise the sample workflows and respond to a guest demo request. A second device cannot reuse the invitation. The room lasts ten minutes at most and closes on disconnect.
 4. In the terminal try `demo diff`, `demo fix`, `demo break`, `demo check` or `sudoloco request`. The last one asks for a demo decision. Closing the desk discards the virtual machine.

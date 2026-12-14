@@ -479,6 +479,20 @@ export function mountCompanion(el, send, getDisplay) {
   render();
   return {
     receive,
+    // Reuse the real phone controls. No pairing or approval actions are
+    // exposed to the walkthrough, including when a request interrupts it.
+    guideStep(action) {
+      if (
+        disposed ||
+        getDisplay?.remote ||
+        !["activity", "changes", "shell", "peek", "fix"].includes(action)
+      )
+        return false;
+      const button = dom.querySelector(`[data-action="${action}"]`);
+      if (!button || button.disabled) return false;
+      button.click();
+      return true;
+    },
     destroy() {
       disposed = true;
       clearInterval(timer);

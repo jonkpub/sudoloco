@@ -128,6 +128,10 @@ export function createWorkspace(root, exit, joinFilm) {
   const room = buildDesk();
   root.innerHTML =
     '<section id="laptop"><div id="guest"></div><div id="deskTask"></div><div id="deskNotice" role="status"></div></section><section id="handset"></section><nav id="deskNav"><button data-focus="laptop">Laptop</button><button data-focus="phone">iPhone</button><button id="linkPhone">Pair my phone</button><button id="leaveDesk">Back ↗</button></nav>';
+  root.insertAdjacentHTML(
+    "beforeend",
+    '<aside id="deskGuide" hidden><div role="status"><small></small><strong></strong></div><button type="button" id="takeDesk">Take control</button></aside>',
+  );
   const $ = (id) => root.querySelector("#" + id);
   const laptop = $("laptop"),
     phone = $("handset"),
@@ -144,6 +148,7 @@ export function createWorkspace(root, exit, joinFilm) {
     shareTimer,
     shareExpiry,
     noticeTimer,
+    guide,
     current = "off";
   const post = (type, approved) =>
     frame?.contentWindow?.postMessage({ type, approved }, location.origin);
@@ -225,13 +230,14 @@ export function createWorkspace(root, exit, joinFilm) {
         $("shareLinux").textContent = "Share Linux";
       }
       send("ready");
-      notice("Linux desktop ready");
+      if (current === "interactive") notice("Linux desktop ready");
     } else if (
       e.data?.type === "sl-build" &&
       ["passed", "failed"].includes(e.data.state)
     ) {
       build(e.data.state);
     } else if (e.data?.type === "sl-request") {
+      takeover();
       finishSharing();
       if (!connected) {
         post("sl-decision", false);
@@ -302,6 +308,7 @@ export function createWorkspace(root, exit, joinFilm) {
     }
   }
   function resetPair() {
+    takeover();
     finishSharing();
     if (pending) post("sl-decision", false);
     pending = false;
@@ -420,34 +427,174 @@ export function createWorkspace(root, exit, joinFilm) {
               : b.dataset.focus,
           )),
     );
-  function stop() {
+  // The guide only visits the local phone. User input cancels at capture
+  // time without swallowing the event that hands control to the viewer.
+  function takeover() {
+    if (!guide) return;
+    clearInterval(guide.interval);
+    guide.abort.abort();
+    guide = null;
+    delete root.dataset.guide;
+    $("deskGuide").hidden = true;
+  }
+  $("takeDesk").onclick = takeover;
+  function watchInput(target) {
+    if (!guide || !target) return;
+    const options = {
+      capture: true,
+      passive: true,
+      signal: guide.abort.signal,
+    };
+    for (const name of ["pointerdown", "keydown", "wheel", "touchstart"])
+      target.addEventListener(
+        name,
+        (event) => {
+          // Keep the button in place until its native click is complete.
+          if (event.target !== $("takeDesk") || name === "wheel") takeover();
+        },
+        options,
+      );
+    target.addEventListener(
+      "click",
+      (e) => {
+        if (e.isTrusted && e.target !== $("takeDesk")) takeover();
+      },
+      options,
+    );
+  }
+  function startGuide(onDone) {
+    const ui = $("deskGuide");
+    const focused = () => setFocus("phone");
+    const showBoth = () =>
+      setFocus(innerWidth / innerHeight < 1.1 ? "phone" : "");
+    const steps = [
+      ["pair", "Pair the virtual iPhone", 2300],
+      [
+        "boot",
+        "Start Linux in this tab",
+        900,
+        () => {
+          paired("local");
+          showBoth();
+        },
+        () => ready && buildState === "failed",
+      ],
+      ["activity", "A failed check lands in Activity", 3000, focused],
+      [
+        "changes",
+        "Inspect the change to ui.rs",
+        3200,
+        () => app.guideStep("changes"),
+      ],
+      [
+        "shell",
+        "Run the check in Quick Shell",
+        2500,
+        () => app.guideStep("shell"),
+        () => buildState === "failed",
+      ],
+      [
+        "peek",
+        "Watch Linux through Live Peek",
+        3600,
+        () => {
+          showBoth();
+          return app.guideStep("peek");
+        },
+        () => display()?.width >= 640,
+      ],
+      [
+        "review",
+        "Review the demo fix",
+        1600,
+        () => {
+          focused();
+          return app.guideStep("activity") && app.guideStep("changes");
+        },
+      ],
+      [
+        "repair",
+        "Apply the fix in Linux",
+        1600,
+        () => app.guideStep("fix"),
+        () => buildState === "passed",
+      ],
+      [
+        "passed",
+        "The check passes in Activity",
+        3000,
+        () => {
+          showBoth();
+          return app.guideStep("activity");
+        },
+      ],
+    ];
+    let index = -1,
+      started = 0,
+      confirmed;
+    const tour = (guide = { abort: new AbortController() });
+    watchInput(window);
+    watchInput(frame?.contentWindow);
+    ui.hidden = false;
+    function tick() {
+      if (guide !== tour || document.hidden) return;
+      const now = performance.now();
+      if (index >= 0) {
+        if (pending || connected === "real" || now - started > 240000) {
+          takeover();
+          return;
+        }
+        const [, , duration, , confirmedByGuest] = steps[index];
+        if (confirmedByGuest && !confirmedByGuest()) return;
+        confirmed ??= now;
+        if (now - confirmed < duration) return;
+      }
+      if (++index === steps.length) {
+        takeover();
+        onDone();
+        return;
+      }
+      started = now;
+      confirmed = undefined;
+      const [id, title, , begin] = steps[index];
+      root.dataset.guide = id;
+      ui.querySelector("small").textContent =
+        "Live demo  /  " + (index + 1) + " of " + steps.length;
+      ui.querySelector("strong").textContent = title;
+      if (begin?.() === false) takeover();
+    }
+    tour.interval = setInterval(tick, 100);
+    tick();
+  }
+  function stop(keepGuest = false) {
     resetPair();
     clearTimeout(noticeTimer);
     note.textContent = "";
-    window.removeEventListener("message", guest);
-    document.removeEventListener("visibilitychange", visibility);
-    frame?.remove();
-    frame = null;
-    ready = false;
-    buildState = "booting";
+    if (!keepGuest) {
+      window.removeEventListener("message", guest);
+      document.removeEventListener("visibilitychange", visibility);
+      frame?.remove();
+      frame = null;
+      ready = false;
+      buildState = "booting";
+    }
     task.replaceChildren();
     phone.replaceChildren();
     phone.style.visibility = "";
     root.hidden = true;
     current = "off";
   }
-  function enter() {
-    stop();
-    current = "interactive";
-    root.hidden = false;
-    root.dataset.cut = "interactive";
-    setFocus(innerWidth / innerHeight < 1.1 ? "laptop" : "");
-    $("linkPhone").textContent = "Pair my phone";
+  // Warm the disposable guest behind the film. Leave it in the same DOM
+  // parent so its session survives the transition to the interactive desk.
+  function prepare() {
+    if (frame) return;
+    $("guest").hidden = true;
     frame = document.createElement("iframe");
     frame.title = "Disposable Linux desktop";
     frame.src = "/linux/desktop.html";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
     frame.onload = () => {
+      watchInput(frame?.contentWindow);
       if (!ready) return;
       finishSharing();
       ready = false;
@@ -456,12 +603,23 @@ export function createWorkspace(root, exit, joinFilm) {
     window.addEventListener("message", guest);
     document.addEventListener("visibilitychange", visibility);
     $("guest").append(frame);
+  }
+  function enter(onDone) {
+    stop(current !== "interactive");
+    current = "interactive";
+    root.hidden = false;
+    root.dataset.cut = "interactive";
+    setFocus(innerWidth / innerHeight < 1.1 ? "laptop" : "");
+    $("linkPhone").textContent = "Pair my phone";
+    prepare();
+    $("guest").hidden = false;
     welcome();
     prompt();
+    if (typeof onDone === "function") startGuide(onDone);
   }
   function cinematic(t) {
     if (current !== "film") {
-      stop();
+      stop(true);
       root.hidden = false;
       root.dataset.cut = current = "film";
       setFocus("");
@@ -537,7 +695,9 @@ export function createWorkspace(root, exit, joinFilm) {
   }
   return {
     enter,
+    prepare,
     stop,
+    takeover,
     draw,
     get active() {
       return current !== "off";

@@ -147,12 +147,135 @@ init().then(() => {
   stage.dataset.rune = "ready";
   if (modal.open && modal.className === "chapters") chapterMenu();
 });
+// Timings are per reading beat, in seconds. Videos instead advance on ended.
+// Explicit chapter, demo and pairing links start under the reader's control.
+const delays = [
+  [3.8],
+  [8.8],
+  [7.8],
+  [8.2],
+  [8.7, 6],
+  [],
+  [9.2, 6.5, 9.3],
+  [6.5],
+  [8.8],
+  [7.5],
+];
+const walkthrough = by("walkthrough");
+let playing =
+    !location.hash && !new URLSearchParams(location.search).has("manual"),
+  ended = false,
+  timer,
+  remaining,
+  deadline;
+function cancelCue() {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+    remaining = Math.max(0, deadline - performance.now());
+  }
+}
+function reflectPlayback() {
+  stage.dataset.playback = playing ? "playing" : ended ? "ended" : "paused";
+  const label = playing ? "Pause" : ended ? "Replay" : "Resume";
+  walkthrough.querySelector("span").textContent = label;
+  walkthrough
+    .querySelector("path")
+    .setAttribute(
+      "d",
+      playing ? "M4 3h4v14H4zm8 0h4v14h-4z" : "M4 2l14 8-14 8z",
+    );
+  walkthrough.setAttribute("aria-label", label + " story");
+  walkthrough.title = label + " story (Space)";
+}
+function cue(ms) {
+  cancelCue();
+  remaining = ms;
+  if (!playing || document.hidden || ms === undefined) return;
+  deadline = performance.now() + ms;
+  timer = setTimeout(() => {
+    timer = undefined;
+    if (page === pages.length - 1) {
+      ended = true;
+      playing = false;
+      reflectPlayback();
+    } else if (
+      page === 5 &&
+      scene.querySelector("video")?.src.endsWith("setup.mp4")
+    ) {
+      playClip("features.mp4");
+    } else advance();
+  }, ms);
+}
+function pauseStory(pauseVideo = true) {
+  if (!playing) return;
+  cancelCue();
+  playing = false;
+  if (pauseVideo) scene.querySelector("video")?.pause();
+  reflectPlayback();
+}
+function resumeStory() {
+  playing = true;
+  if (ended) go(1);
+  else {
+    const video = scene.querySelector("video");
+    if (video && !video.ended && !video.error) startVideo(video);
+    else cue(remaining);
+  }
+  reflectPlayback();
+}
+function toggleStory() {
+  if (playing) pauseStory();
+  else resumeStory();
+}
+function startVideo(video) {
+  video.play().catch((error) => {
+    if (video.isConnected && error.name === "NotAllowedError") pauseStory();
+  });
+}
+function playClip(source) {
+  cue();
+  const video = scene.querySelector("video");
+  video.src = source;
+  scene.querySelector("button").textContent =
+    source === "setup.mp4" ? "See feature reel ▶" : "Show setup ▶";
+  startVideo(video);
+}
+walkthrough.onclick = toggleStory;
+// Take control at pointer-down, before a pending timeout can change the target.
+stage.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#walkthrough,#audio"))
+    pauseStory(!e.target.closest("video"));
+});
+stage.addEventListener(
+  "click",
+  (e) => {
+    // Enter, assistive technology and other non-pointer activations.
+    if (e.target.closest("button:not(#walkthrough):not(#audio)")) pauseStory();
+  },
+  true,
+);
+document.addEventListener("visibilitychange", () => {
+  if (!playing) return;
+  if (document.hidden) {
+    cancelCue();
+    scene.querySelector("video")?.pause();
+  } else resumeStory();
+});
+reflectPlayback();
+
 function show(i) {
+  if (ended) {
+    ended = false;
+    reflectPlayback();
+  }
+  scene.querySelector("video")?.pause();
   modal.close();
   dispose();
   dispose = () => {};
   page = i;
   beat = 0;
+  cue(i === 5 ? undefined : delays[i][0] * 1000);
   stage.classList.toggle("play", !!i);
   stage.dataset.page = i;
   by("cover").hidden = !!i;
@@ -178,19 +301,24 @@ function show(i) {
     video.controls = true;
     video.muted = true;
     video.playsInline = true;
-    video.src = "setup.mp4";
     scene.append(video);
-    video.play().catch(() => {});
-    const swap = btn(
+    video.onended = () => {
+      if (video.isConnected) cue(600);
+    };
+    // Leave time to read the caption if the media is unavailable.
+    video.onerror = () => {
+      if (video.isConnected) cue(8000);
+    };
+    btn(
       "See feature reel ▶",
       () => {
-        const features = video.src.endsWith("setup.mp4");
-        video.src = features ? "features.mp4" : "setup.mp4";
-        swap.textContent = features ? "Show setup ▶" : "See feature reel ▶";
-        video.play().catch(() => {});
+        playClip(
+          video.src.endsWith("setup.mp4") ? "features.mp4" : "setup.mp4",
+        );
       },
       scene,
     );
+    playClip("setup.mp4");
     article.insertAdjacentHTML(
       "beforeend",
       '<div class="note">Browser recording through pairing input · Feature reel uses sample data</div>',
@@ -242,11 +370,12 @@ function go(i, key) {
   i = (i + pages.length) % pages.length;
   const target = reader ? (key ? reader.press(key) : reader.select(i)) : i;
   show(target);
-  history.replaceState(
-    null,
-    "",
-    target ? "#" + (target === 5 ? "demo" : target) : location.pathname,
-  );
+  if (!playing)
+    history.replaceState(
+      null,
+      "",
+      target ? "#" + (target === 5 ? "demo" : target) : location.pathname,
+    );
 }
 async function advance() {
   if (page === 4 && !beat) {
@@ -254,11 +383,27 @@ async function advance() {
     article.querySelector(".cta").textContent = "Scan the code →";
     article.querySelector("p").textContent =
       "Turn the bottle. Scan the label with your phone or tap below to jump back to Mateo’s computer.";
-    const token = scene.firstChild;
-    const { bottle } = await import("./bottle.js");
-    if (scene.contains(token)) dispose = await bottle(scene, reduce);
+    cue();
+    const slot = document.createElement("div");
+    slot.className = "bottleView";
+    slot.append(scene.firstChild);
+    scene.append(slot);
+    try {
+      const { bottle } = await import("./bottle.js");
+      if (!slot.isConnected) return;
+      const release = await bottle(slot, reduce);
+      if (slot.isConnected) dispose = release;
+      else release();
+    } catch {
+      // A missing WebGL asset must not leave the story stranded.
+      if (slot.isConnected)
+        article.querySelector("p").textContent =
+          "The label read Sudoloco. I scanned the code and the alley went dark.";
+    }
+    if (slot.isConnected) cue(delays[4][1] * 1000);
   } else if (page === 6 && !beat) {
     beat = 1;
+    cue(delays[6][1] * 1000);
     scene.insertAdjacentHTML("beforeend", '<div id="cards"></div>');
     article.querySelector("p").textContent =
       "A gunfight broke out over the last taco. The fifth card hit the felt. Call with four aces or fold?";
@@ -274,13 +419,15 @@ async function advance() {
 }
 async function finish(call) {
   beat = 2;
+  const cards = by("cards");
+  cue(delays[6][2] * 1000);
   article.querySelector(".fold").remove();
   const r = await engine.execute(
     "const call=" +
       call +
       '; let total=1; for(let i=0;i<(call?14:12);i++) total*=2; return [total,call?"K♠":"×",call?"I won the pot.":"I folded. The dealer tipped me in compute."]',
   );
-  if (page !== 6 || !r.ok || !by("cards")) return;
+  if (!cards.isConnected || !r.ok) return;
   const [total, card, line] = r.value;
   by("cards").lastChild.textContent = card;
   article.querySelector("h2").textContent =
@@ -380,17 +527,29 @@ onkeydown = (e) => {
     rows[next].focus();
     return;
   }
-  if (e.target.closest("video")) return;
+  if (e.target.closest("video")) {
+    pauseStory(false);
+    return;
+  }
+  if (e.code === "Space" && !e.target.closest("button")) {
+    e.preventDefault();
+    if (!e.repeat) toggleStory();
+    return;
+  }
+  if (["ArrowRight", "ArrowLeft", "Tab"].includes(e.key)) pauseStory();
   if (e.key === "ArrowRight") advance();
   if (e.key === "ArrowLeft" && page) go(page - 1, "prev");
 };
-show(
-  location.hash === "#demo"
-    ? 5
-    : /^#[1-9]$/.test(location.hash)
-      ? +location.hash.slice(1)
-      : 0,
-);
+function linkedPage() {
+  if (location.hash === "#demo") return 5;
+  return /^#[0-9]$/.test(location.hash) ? Number(location.hash.slice(1)) : 0;
+}
+show(linkedPage());
+addEventListener("hashchange", () => {
+  if (!/^#(?:[0-9]|demo)$/.test(location.hash)) return;
+  pauseStory();
+  go(linkedPage());
+});
 let audio;
 by("audio").onclick = async () => {
   if (!audio) {

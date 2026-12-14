@@ -71,7 +71,10 @@ function sound(enabled) {
     : "Sound off";
   $("audio").setAttribute("aria-pressed", String(enabled));
 }
-$("audio").onclick = () => sound(muted);
+$("audio").onclick = () => {
+  sound(muted);
+  if (mode === "film" && !paused && !muted) runFilm();
+};
 function view(v) {
   first = v;
   $("view").querySelector("span").textContent = v ? "1st person" : "3rd person";
@@ -89,19 +92,70 @@ function reset() {
   pos.set(4.45, 0, 6);
   finished = false;
 }
-const missions = buildMissions(main);
-let opening = 0;
-function enterDesk() {
+// The film, captions and Rune choices use the same clock. A silent visual
+// clock keeps the entire route playable when the browser blocks autoplay.
+let silent = false,
+  paused = true,
+  deskShown = false,
+  playback = 0;
+function playbackState(stopped) {
+  paused = stopped;
+  $("pause").textContent = stopped ? "▶" : "Ⅱ";
+  $("pause").ariaLabel = stopped ? "Resume film" : "Pause film";
+}
+function pauseFilm() {
+  playback++;
+  playbackState(true);
+  voice.pause();
+}
+function runFilm() {
+  const attempt = ++playback;
+  playbackState(false);
+  voice.muted = muted;
+  if (silent) voice.currentTime = time;
+  voice
+    .play()
+    .then(() => {
+      if (attempt === playback) silent = false;
+    })
+    .catch(() => {
+      if (attempt !== playback) return;
+      silent = true;
+      sound(false);
+    });
+}
+function takeControl() {
+  if (mode !== "film") return;
+  if (time >= 40.23 && time < 55) enterDesk();
+  else change("play");
+}
+const missions = buildMissions(main, takeControl);
+let deskClock = 0;
+function enterDesk(guided = false) {
   if (!workspace) {
     pair();
     return;
   }
+  deskClock = time;
   prior = mode;
-  wasPlaying = !voice.paused;
+  wasPlaying = mode === "film" && !paused;
   keys.clear();
   stopStick();
   change("desk");
-  workspace.enter();
+  deskShown = true;
+  workspace.enter(
+    guided === true
+      ? () => {
+          if (mode !== "desk") return;
+          if (prior === "film") leaveDesk();
+          else {
+            history.replaceState(null, "", "/after-hours");
+            change("film", true);
+            deskShown = true;
+          }
+        }
+      : undefined,
+  );
 }
 function leaveDesk() {
   workspace.stop();
@@ -109,18 +163,15 @@ function leaveDesk() {
     history.replaceState(null, "", "/after-hours");
   if (prior === "film") {
     main.dataset.mode = mode = "film";
-    if (wasPlaying) voice.play();
+    if (wasPlaying) runFilm();
   } else change(prior === "play" ? "play" : "title");
 }
-$("tryDesk").onclick = enterDesk;
-function change(next) {
-  opening = 0;
+function change(next, automatic = false) {
   if (next === "title") missions.reset();
   else if (next !== "play") missions.hide();
-  if (workspace?.active) workspace.stop();
-  $("tryDesk").hidden = true;
+  if (next !== "desk") workspace?.stop();
   main.dataset.mode = mode = next;
-  voice.pause();
+  pauseFilm();
   $("insert").replaceChildren();
   $("sub").textContent = "";
   $("hint").textContent = "";
@@ -133,15 +184,27 @@ function change(next) {
   if (mode === "film") {
     missions.reset();
     manual = null;
-    sound(true);
+    scrubbed = false;
+    deskShown = false;
+    time = 0;
+    silent = false;
+    // A browser may block unprompted narration. Keep captions and the
+    // silent clock ticking, then sync the voice on the first sound tap.
+    if (!automatic) sound(true);
+    else if (!context) {
+      muted = false;
+      $("audio").querySelector("span").textContent = "Sound on";
+      $("audio").setAttribute("aria-pressed", "true");
+    }
     voice.currentTime = 0;
-    voice.play();
+    runFilm();
   }
   if (mode === "play") {
     air = pos.y = speed = 0;
     action = "idle";
   }
 }
+let scrubbed = false;
 change("title");
 $("enter").onclick = () => change("play");
 $("film").onclick = () => change("film");
@@ -149,21 +212,28 @@ $("home").onclick = () => {
   if (mode === "title") location.href = "/";
   else change("title");
 };
-$("control").onclick = () => change("play");
-$("pause").onclick = () => (voice.paused ? voice.play() : voice.pause());
-voice.onplay = () => {
-  $("pause").textContent = "Ⅱ";
-  $("pause").ariaLabel = "Pause film";
-};
-voice.onpause = () => {
-  $("pause").textContent = "▶";
-  $("pause").ariaLabel = "Resume film";
-};
-voice.onended = () => {
+$("control").onclick = takeControl;
+$("pause").onclick = () => (paused ? runFilm() : pauseFilm());
+function endFilm() {
+  if (mode !== "film") return;
   change("title");
   menu();
+}
+voice.onended = endFilm;
+$("seek").oninput = (e) => {
+  time = voice.currentTime = +e.target.value;
+  deskShown = time >= 55;
+  // Explicit scrubbing skips the automated decisions and goes to the shot.
+  missions.hide();
+  scrubbed = true;
 };
-$("seek").oninput = (e) => (voice.currentTime = +e.target.value);
+document.addEventListener("visibilitychange", () => {
+  if (mode !== "film" || paused) return;
+  if (document.hidden) {
+    playback++;
+    voice.pause();
+  } else runFilm();
+});
 let captions = [];
 const seconds = (s) => s.split(":").reduce((a, b) => 60 * a + Number(b), 0);
 fetch("/night.vtt")
@@ -179,8 +249,10 @@ fetch("/night.vtt")
           return [...range.split(" --> ").map(seconds), words.join(" ")];
         })),
   );
-function film() {
-  const t = voice.currentTime,
+function film(elapsed) {
+  const t = silent
+      ? Math.min(103.2, time + (paused ? 0 : elapsed))
+      : voice.currentTime,
     d = direct(t);
   time = t;
   pos.set(d.x, d.y, d.z);
@@ -207,15 +279,15 @@ function film() {
       const target = ((t - 43) * video.duration) / 12;
       if (abs(target - video.currentTime) > 0.18) video.currentTime = target;
       video.playbackRate = clamp(video.duration / 12, 0.25, 4);
-      if (voice.paused) video.pause();
+      if (paused) video.pause();
       else if (video.paused) video.play().catch(() => {});
     }
   } else if (box.firstChild) box.replaceChildren();
 }
 function openPanel(html, wide = false) {
   if (!dialog.open) {
-    resume = !voice.paused;
-    voice.pause();
+    resume = mode === "film" && !paused;
+    pauseFilm();
     $("insert").firstChild?.pause();
     keys.clear();
     stopStick();
@@ -231,7 +303,7 @@ dialog.onclose = () => {
   cleanup?.();
   cleanup = null;
   sheet.replaceChildren();
-  if (resume) voice.play();
+  if (resume && mode === "film") runFilm();
   if (!started) boot();
 };
 function pair(join = false) {
@@ -247,6 +319,18 @@ function demo(features = false) {
       " ↗</button>",
     true,
   );
+  const clip = sheet.querySelector("video");
+  let guided = true;
+  const interrupt = () => {
+    guided = false;
+  };
+  clip.addEventListener("pointerdown", interrupt);
+  clip.addEventListener("keydown", interrupt);
+  clip.onended = () => {
+    if (!guided || !clip.isConnected) return;
+    if (!features) demo(true);
+    else dialog.close();
+  };
   $("swap").onclick = () => demo(!features);
 }
 function menu() {
@@ -275,7 +359,7 @@ function menu() {
       () => {
         resume = false;
         dialog.close();
-        enterDesk();
+        enterDesk(true);
       },
     ],
     ["Watch setup & PWA", () => demo()],
@@ -290,7 +374,7 @@ function menu() {
     ],
     ["Documentation ↗", () => (location.href = "/docs")],
     ["Sudoloco home ↗", () => (location.href = "/")],
-    ["Explore chapters ↗", () => (location.href = "/chapters#1")],
+    ["Explore chapters ↗", () => (location.href = "/chapters")],
   ]) {
     if (
       started &&
@@ -326,6 +410,13 @@ window.onkeydown = (e) => {
     return;
   if (e.code === "Space" && e.target.tagName === "BUTTON" && mode !== "play")
     return;
+  if (
+    mode === "film" &&
+    /^(Key[WASD]|Arrow(Left|Right|Up|Down))$/.test(e.code)
+  ) {
+    takeControl();
+    if (mode === "desk") return;
+  }
   if (!e.repeat) {
     if (e.code === "KeyV") $("view").click();
     if (e.code === "Escape") menu();
@@ -372,7 +463,8 @@ stick.onpointermove = (e) => {
 stick.onlostpointercapture = stopStick;
 let lx, ly;
 canvas.onpointerdown = (e) => {
-  if (mode === "film" || mode === "desk") return;
+  if (mode === "film") takeControl();
+  if (mode === "desk") return;
   canvas.setPointerCapture(e.pointerId);
   lx = e.clientX;
   ly = e.clientY;
@@ -465,6 +557,10 @@ async function boot() {
     canvas.style.background = "center / cover url(/street.jpg)";
     $("loading").textContent = "Enable WebGL 2 to enter the city";
     $("enter").hidden = $("view").hidden = true;
+    openPanel(
+      '<video controls muted autoplay playsinline src="/noir.mp4"><track default kind="captions" src="/noir.vtt"></video>',
+      true,
+    );
     $("film").onclick = () =>
       openPanel(
         '<video autoplay playsinline controls src="/noir.mp4"></video>',
@@ -478,7 +574,7 @@ async function boot() {
     antialias: true,
   });
   workspace = createWorkspace($("room"), leaveDesk, enterDesk);
-  if (location.hash === "#desk") enterDesk();
+  if (location.hash === "#desk") enterDesk(true);
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(65, 1, 0.023, 185);
   scene.background = new T.Color(0x494949);
@@ -534,34 +630,38 @@ async function boot() {
   function frame(now) {
     requestAnimationFrame(frame);
     let dt = clamp((now - prev) / 1000, 0, 0.09);
+    const lastFrame = prev;
     prev = now;
     if (dialog.open || document.hidden) return;
     if (mode === "film") {
-      film();
-      if (voice.paused) dt = 0;
-    } else time += dt;
+      film(Math.max(0, (now - lastFrame) / 1000));
+      if (time >= 103.2 && silent) {
+        endFilm();
+        return;
+      }
+      if (!deskShown && time >= 8 && time < 55) workspace.prepare();
+      if (!deskShown && !paused && time >= 54.8 && time < 58) {
+        voice.currentTime = time = 55.15;
+        enterDesk(true);
+      }
+      if (paused) dt = 0;
+      if (!scrubbed && mode === "film" && !(time >= 40.23 && time < 55)) {
+        missions.update(pos, time, true);
+      }
+      $("control").textContent =
+        time >= 40.23 && time < 55 ? "Use the desk ↗" : "Take control ↗";
+    } else if (mode === "desk") deskClock += dt;
+    else time += dt;
     const deskShot = mode === "film" && time >= 40.23 && time < 55;
-    $("tryDesk").hidden = !deskShot;
     if (deskShot || mode === "desk") {
-      workspace.draw(renderer, time, deskShot, $("insert"));
+      workspace.draw(renderer, deskShot ? time : deskClock, deskShot, $("insert"));
       $("loading").textContent = "";
       return;
     }
     if (workspace.active) workspace.stop();
     world.update(time, dt, pos);
     if (mode === "play") {
-      if (opening > 0 && !keys.size && !joyX && !joyY) {
-        const stride = Math.min(dt * 3.5, opening);
-        opening -= stride;
-        pos.z -= stride;
-        action = "run";
-        speed = 3.5;
-        $("location").textContent = "Barrio Root";
-        $("goal").textContent = "02:13 AM · One last build";
-      } else {
-        opening = 0;
-        travel(world, dt);
-      }
+      travel(world, dt);
       missions.update(pos, time);
     }
     props(
@@ -636,21 +736,12 @@ async function boot() {
     });
     $("loading").textContent = "";
   }
-  if (new URLSearchParams(location.search).has("play") && mode === "title") {
-    change("play");
-    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) pos.z = 1.85;
-    else {
-      opening = 4.15;
-      canvas.animate(
-        [
-          { filter: "brightness(.1) contrast(2.6)", transform: "scale(1.25)" },
-          { filter: "none", transform: "none" },
-        ],
-        { duration: 950, easing: "ease-out" },
-      );
-    }
-    history.replaceState(null, "", "/after-hours");
+  if (
+    mode === "title" &&
+    !new URLSearchParams(location.search).has("manual") &&
+    (!location.hash || location.hash === "#demo")
+  ) {
+    change("film", true);
   }
   requestAnimationFrame(frame);
 }
@@ -665,5 +756,5 @@ else boot();
 window.addEventListener("hashchange", () => {
   if (location.hash !== "#desk" || mode === "desk") return;
   if (!workspace || dialog.open) location.reload();
-  else enterDesk();
+  else enterDesk(true);
 });

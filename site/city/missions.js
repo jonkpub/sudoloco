@@ -26,7 +26,12 @@ const stops = [
   ],
 ];
 
-export function buildMissions(main) {
+// A guided run follows the director's cuts, including the return trip.
+const cues = [1.4, 10.5, 20, 55.2, 65, 72];
+// Only local narrative decisions. The final fictional bill matches the voiceover.
+const defaults = [0, 1, 0, 0, 1, 0];
+export function buildMissions(main, takeControl) {
+  let chooseAt;
   const box = document.createElement("aside");
   box.id = "missions";
   box.hidden = true;
@@ -56,10 +61,12 @@ export function buildMissions(main) {
   let spared = false,
     ready;
   function show(text, sample, labels = []) {
+    chooseAt = labels.length ? now + 3.8 : Infinity;
     panel.present(stops[step][1], labels);
     find("p").textContent = text;
     find("samp").textContent = sample;
     for (const [i, button] of buttons.entries()) {
+      button.classList.remove("autoChoice");
       button.hidden = !labels[i];
       if (labels[i]) button.lastChild.textContent = labels[i];
     }
@@ -117,7 +124,7 @@ export function buildMissions(main) {
 
   const active = () =>
     !box.hidden &&
-    main.dataset.mode === "play" &&
+    ["play", "film"].includes(main.dataset.mode) &&
     !main.ownerDocument.querySelector("dialog[open]");
   toggle.onclick = () => {
     body.hidden = panel.toggle();
@@ -125,8 +132,16 @@ export function buildMissions(main) {
   };
   for (const [i, button] of buttons.entries())
     button.onclick = () => {
-      if (active() && !body.hidden) choices[i]?.();
+      if (active() && !body.hidden && choices[i]) {
+        if (main.dataset.mode === "film") takeControl();
+        choices[i]();
+      }
     };
+  // Stop the timed decision on press, before the click is dispatched.
+  find(".decisions").addEventListener("pointerdown", (e) => {
+    if (main.dataset.mode === "film" && e.target.closest("button"))
+      takeControl();
+  });
   window.addEventListener("keydown", (e) => {
     const index = ["Digit1", "Digit2"].indexOf(e.code);
     if (
@@ -167,7 +182,7 @@ export function buildMissions(main) {
     toggle.disabled = false;
     delete box.dataset.step;
   }
-  function update(pos, time) {
+  function update(pos, time, guided = false) {
     if (!controller) {
       controller = new AbortController();
       const { signal } = controller;
@@ -183,7 +198,20 @@ export function buildMissions(main) {
       });
     }
     now = time;
-    while (reached + 1 < stops.length && pos.z <= stops[reached + 1][0])
+    if (choices.length && guided) {
+      const index = defaults[step];
+      const next = buttons[index];
+      next.classList.add("autoChoice");
+      next.style.setProperty(
+        "--progress",
+        Math.max(0, Math.min(100, 100 * (1 - (chooseAt - now) / 3.8))) + "%",
+      );
+      if (now >= chooseAt) choices[index]();
+    }
+    while (
+      reached + 1 < stops.length &&
+      (guided ? time >= cues[reached + 1] : pos.z <= stops[reached + 1][0])
+    )
       reached++;
     if (scheduled && now >= due) {
       const run = scheduled;

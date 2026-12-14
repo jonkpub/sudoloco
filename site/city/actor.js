@@ -487,57 +487,93 @@ function sleeve(lower, side) {
   };
 }
 
+// Wrist is the origin. +Y follows the forearm, +Z is the thumb edge.
+// Sweep individual digits along flexed joints with narrowing fingertips.
 function fist(side) {
   return (add, oval, line) => {
+    const m = (x, y, z) => [x * side, y, z];
+    const digit = (points, radii, color) => {
+      const path = new T.CatmullRomCurve3(points.map((p) => V(...p)));
+      const segments = (points.length - 1) * 4;
+      const g = new T.TubeGeometry(path, segments, 1, 10);
+      const pos = g.attributes.position;
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments,
+          center = path.getPointAt(t);
+        const k = path.getUtoTmapping(t) * (points.length - 1);
+        const j = Math.min(radii.length - 2, Math.floor(k));
+        const r = T.MathUtils.lerp(radii[j], radii[j + 1], k - j);
+        for (let u = 0; u <= 10; u++) {
+          const n = i * 11 + u;
+          const point = V()
+            .fromBufferAttribute(pos, n)
+            .sub(center)
+            .multiplyScalar(r)
+            .add(center);
+          pos.setXYZ(n, point.x, point.y, point.z);
+        }
+      }
+      g.computeVertexNormals();
+      add(g, color);
+    };
     add(
       cut([
-        [-0.018, 0.032, 0.035],
-        [0.021, 0.028, 0.046],
-        [0.063, 0.025, 0.045],
-        [0.08, 0.015, 0.039],
+        [-0.029, 0.023, 0.032],
+        [0.006, 0.024, 0.034],
+        [0.032, 0.026, 0.04],
+        [0.056, 0.023, 0.043],
+        [0.073, 0.02, 0.041, 0.004],
+        [0.083, 0.014, 0.03, 0.009],
       ]),
       skin,
     );
-    for (let f = 0; f < 4; f++) {
-      const z = -0.033 + 0.021 * f,
-        y = 0.081 - 0.004 * Math.abs(f - 1);
-      oval(
-        0x909090,
-        [0.006 * side, y, z],
-        [0.015, 0.026, 0.012],
-        [0, 0, 0.43 * side],
+    for (let i = 0; i < 4; i++) {
+      const z = [0.031, 0.01, -0.011, -0.03][i];
+      const y = [0.075, 0.08, 0.074, 0.064][i];
+      const r = [0.0115, 0.0116, 0.011, 0.0097][i];
+      const length = [0.034, 0.037, 0.034, 0.028][i];
+      digit(
+        [
+          m(0.009, y - 0.021, z),
+          m(0.011, y, z),
+          m(-0.003, y + length, z),
+          m(-0.026, y + length - 0.003, z),
+          m(-0.034, y + 0.009, z),
+          m(-0.031, y + 0.002, z),
+        ],
+        [r * 1.12, r * 1.08, r, r * 0.92, r * 0.78, 0.0001],
+        0x929292,
       );
-      oval(skin, [-side * 0.014, y + 0.013, z], [0.021, 0.012, 0.011]);
-      oval(0x797979, [-side * 0.032, y + 0.002, z], [0.01, 0.017, 0.009]);
-      line(0x5d5d5d, 0.0014, [
-        [0.018 * side, y - 0.006, z - 0.007],
-        [0.02 * side, y - 0.002, z],
-        [0.018 * side, y - 0.005, z + 0.007],
+      // Extensor tendons converge toward the sleeve.
+      line(0x575757, 0.00085, [
+        m(0.017, y, z),
+        m(0.024 - 0.006 * Math.abs(z / 0.03), 0.052, z * 0.89),
+        m(0.023, 0.019, z * 0.43),
       ]);
-      line(0x515151, 0.0012, [
-        [0.025 * side, 0.056, z],
-        [0.029 * side, 0.035, z * 0.85],
-        [0.031 * side, 0.006, z * 0.54],
+      line(0x4d4d4d, 0.001, [
+        m(-0.006, y + length + r * 0.87, z - 0.005),
+        m(-0.004, y + length + r, z),
+        m(-0.005, y + length + r * 0.9, z + 0.005),
       ]);
     }
     oval(
-      0x878787,
-      [-side * 0.023, 0.033, -0.038],
-      [0.018, 0.035, 0.018],
-      [0.08, 0.1, 0.55 * side],
+      skin,
+      m(-0.016, 0.035, 0.022),
+      [0.019, 0.034, 0.022],
+      [0.2, 0, 0.29 * side],
     );
-    oval(
-      0x858585,
-      [-side * 0.041, 0.058, -0.021],
-      [0.014, 0.029, 0.014],
-      [0.65, 0, 0.09 * side],
+    digit(
+      [
+        m(-0.008, 0.017, 0.019),
+        m(-0.021, 0.038, 0.036),
+        m(-0.033, 0.068, 0.036),
+        m(-0.043, 0.083, 0.015),
+        m(-0.044, 0.083, 0.007),
+      ],
+      [0.019, 0.017, 0.014, 0.011, 0.0001],
+      0x989898,
     );
-    oval(
-      0xdedede,
-      [-side * 0.053, 0.064, -0.016],
-      [0.002, 0.011, 0.007],
-      [0.65, 0, 0],
-    );
+    oval(0xc6c6c6, m(-0.053, 0.08, 0.019), [0.0018, 0.006, 0.008], [0.6, 0, 0]);
   };
 }
 
@@ -891,14 +927,18 @@ export function buildActor(scene) {
         );
         const to = V(
           (0.217 - compact * 0.104 - 0.057 * amount * swing) * s,
-          -0.237 - 0.029 * compact + lift + 0.008 * sin(2.5 * t + s),
+          -0.27 -
+            0.029 * compact -
+            0.15 * (1 - amount) +
+            lift +
+            0.008 * sin(2.5 * t + s),
           -reach,
         );
         span(povArm, from, to, 0.266, V(1, 0, 0));
         povHand.position.copy(to);
         povHand.quaternion.copy(povArm.quaternion);
-        povHand.rotateX(0.38);
-        povHand.rotateY(-s * 0.61);
+        povHand.rotateX(0.09 + swing * amount * 0.08);
+        povHand.rotateY(s * (0.34 + 0.14 * amount * swing));
       }
     }
   }

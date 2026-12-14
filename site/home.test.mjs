@@ -104,14 +104,16 @@ try {
     await page.locator('#missions[data-rune="ready"][data-step="1"]').waitFor();
     assert.equal(
       await page.locator("#night").getAttribute("data-mode"),
-      "play",
+      "film",
     );
     await page.locator("#missions .decisions button").first().click();
-    await page.waitForSelector('#missions[data-state="result"]');
+    await page.waitForSelector(
+      '#night[data-mode="play"] #missions[data-state="result"]',
+    );
     await page.click("#menu");
     await page.getByRole("button", { name: "Sudoloco home" }).click();
     await page.click('a.btn[href="/after-hours#desk"]');
-    await page.waitForSelector("#room #useLocal");
+    await page.waitForSelector('#room[data-cut="interactive"]');
     assert.deepEqual(errors, []);
     console.log(
       engine.name(),

@@ -1,5 +1,5 @@
 /* Keep the centre sightline and movement surface available for camera drags. */
-#night:not([data-mode="play"]) #missions {
+#night:not([data-mode="play"]):not([data-mode="film"]) #missions {
   display: none;
 }
 #missions {
@@ -168,5 +168,26 @@
   }
   #missions .dispatch i {
     margin-left: auto;
+  }
+}
+
+[data-mode="film"] #missions .autoChoice {
+  background-image: linear-gradient(90deg, #fff var(--progress), #fff2 0);
+  background-size: 100% 3px;
+  background-repeat: no-repeat;
+  background-position: bottom;
+}
+:is([data-mode="film"], [data-mode="play"]) #missions {
+  top: max(12%, 65px);
+}
+@media (max-height: 540px) {
+  :is([data-mode="film"], [data-mode="play"]) #missions {
+    top: 50px;
+  }
+  [data-mode="film"] #sub:not(:empty) {
+    bottom: 17%;
+    max-width: 52%;
+    left: 3%;
+    transform: none;
   }
 }

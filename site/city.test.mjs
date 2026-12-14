@@ -44,7 +44,7 @@ async function check(mobile) {
   const press = (selector) =>
     mobile ? page.tap(selector) : page.click(selector);
   try {
-    await page.goto(new URL("/after-hours", base).href, {
+    await page.goto(new URL("/after-hours?manual", base).href, {
       waitUntil: "domcontentloaded",
     });
     await page.waitForSelector("#night[data-camera]");
@@ -110,7 +110,7 @@ async function check(mobile) {
       () => document.querySelector("#insert video")?.videoWidth > 0,
     );
     await press("#control");
-    await wait("mode", "play");
+    await wait("mode", "desk");
     assert.equal(await page.locator("#insert video").count(), 0);
     assert.deepEqual(errors, []);
     console.log(

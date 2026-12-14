@@ -14,7 +14,7 @@ try {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 720 },
   });
-  await page.goto(new URL("/after-hours", url).href);
+  await page.goto(new URL("/after-hours?manual", url).href);
   await page.waitForSelector("#night[data-camera]");
   await page.click("#film");
   await page.click("#pause");
@@ -60,7 +60,7 @@ try {
     .waitFor();
   step = "return to the paused movie";
   await page.click("#leaveDesk");
-  await page.waitForSelector("#night[data-mode=film] #tryDesk");
+  await page.waitForSelector("#night[data-mode=film] #control");
   await phone.getByText(/Demo ended/).waitFor();
   console.log(
     engine.name(),

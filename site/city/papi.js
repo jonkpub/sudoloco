@@ -252,18 +252,43 @@ export function buildPapi(scene) {
     );
   });
   const hand = node(elbow, 0, 0, 0.37);
-  piece(hand, ({ ball, rod }) => {
-    ball([-0.039, 0, -0.011], 0.076, 0.073, 0.069, 78);
-    for (let i = 0; i < 4; i++)
-      rod(
-        [-0.086, 0.019 - i * 0.027, 0.035],
-        [-0.056, 0.026 - i * 0.027, 0.099],
-        0.015,
-        130,
-        0.012,
+  // Keep the finger pads just outside the glass and rotate the wrist and
+  // bottle as one rigid grip. The thumb opposes the fingers on the far side.
+  piece(hand, ({ ball, rod, line }) => {
+    ball([-0.043, -0.003, -0.042], 0.055, 0.065, 0.031, 92);
+    rod([-0.006, -0.016, -0.069], [-0.056, -0.012, -0.044], 0.044, 92, 0.049);
+    rod([-0.04, 0.022, -0.047], [0.021, 0.046, -0.065], 0.024, 101, 0.018);
+    rod([0.021, 0.046, -0.065], [0.064, 0.074, -0.046], 0.018, 120, 0.014);
+    ball([0.064, 0.074, -0.046], 0.014, 0.014, 0.014, 120);
+    for (let i = 0; i < 4; i++) {
+      const y = 0.04 - i * 0.027,
+        r = 0.014 - i * 0.00065;
+      const path = [
+        [-0.068, y, -0.029],
+        [-0.085, y + 0.002, 0.019],
+        [-0.074, y + 0.007, 0.071],
+        [-0.047 - i * 0.003, y + 0.012, 0.104 - i * 0.002],
+        [-0.027 - i * 0.006, y + 0.013, 0.116 - i * 0.003],
+      ];
+      for (let k = 0; k < path.length; k++) {
+        const radius = r * (1.17 - k * 0.085);
+        ball(path[k], radius, radius, radius, 126);
+        if (k) rod(path[k - 1], path[k], radius + r * 0.085, 126, radius);
+      }
+      const [x, h, z] = path[4];
+      ball([x - 0.004, h, z + 0.008], 0.009, 0.006, 0.003, 178);
+      line(
+        [
+          [-0.077, y + 0.001, 0.081],
+          [-0.08, y + 0.007, 0.082],
+          [-0.077, y + 0.014, 0.081],
+        ],
+        0.0014,
+        57,
       );
+    }
   });
-  const glass = bottle(hand);
+  bottle(hand);
   piece(head, ({ ball, rod, line, add }) => {
     ball([0, 0, 0], 0.135, 0.181, 0.136, 96);
     ball([0, -0.072, 0.026], 0.116, 0.113, 0.113, 80);
@@ -451,6 +476,6 @@ export function buildPapi(scene) {
     elbow.rotation.x = -0.38 - offer * 0.32 + 0.062 * sin(t * 3);
     elbow.rotation.y = 0.15 + 0.17 * offer;
     hand.quaternion.copy(elbow.quaternion).invert();
-    glass.rotation.z = 0.097 * sin(t * 2);
+    hand.rotateZ(0.075 * sin(t * 2));
   };
 }
