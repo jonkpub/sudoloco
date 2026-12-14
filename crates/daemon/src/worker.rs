@@ -55,7 +55,7 @@ const CONTROL_PLANE_TIMEOUT: Duration = Duration::from_secs(8);
 /// control plane ever stores — never free text.
 pub fn decision_label(method: DecisionMethod) -> &'static str {
     match method {
-        DecisionMethod::FaceIdIroh => "approved_face_id",
+        DecisionMethod::FaceIdIroh | DecisionMethod::LocalFingerprint => "approved",
         DecisionMethod::DeniedByUser => "denied",
         DecisionMethod::Timeout => "timeout",
         DecisionMethod::OfflineFailFast => "offline_fail_fast",
@@ -149,6 +149,7 @@ fn envelope_blob(envelope: &EncryptedEnvelope) -> anyhow::Result<String> {
 
 pub struct WorkerClient {
     http: reqwest::Client,
+    relay_header: Option<reqwest::header::HeaderValue>,
     base: String,
     ws_base: String,
     host_id: String,
@@ -165,11 +166,23 @@ impl WorkerClient {
         if !valid || base.is_empty() {
             bail!("worker URL must be http(s): got {worker_url:?}");
         }
+        let mut headers = reqwest::header::HeaderMap::new();
+        let mut relay_header = None;
+        if let Ok(token) = std::env::var("SUDO_TOUCH_HOST_TOKEN") {
+            if !base.starts_with("https://") { bail!("relay credentials require HTTPS"); }
+            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value.clone());
+            relay_header = Some(value);
+        }
         let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers)
             .user_agent(USER_AGENT)
             .build()
             .map_err(|e| anyhow!("http client: {e}"))?;
         Ok(WorkerClient {
+            relay_header,
             http,
             base,
             ws_base,
@@ -185,10 +198,15 @@ impl WorkerClient {
         hostname: &str,
         iroh_node_id: &str,
         pubkey: &str,
+        anchor: (u64, String),
         timeout: Duration,
     ) -> anyhow::Result<()> {
         let url = format!("{}/api/host/register", self.base);
-        let body = register_body(&self.host_id, hostname, iroh_node_id, pubkey);
+        let mut body = register_body(&self.host_id, hostname, iroh_node_id, pubkey);
+        if anchor.0 > 0 {
+            body["audit_seq"] = anchor.0.into();
+            body["audit_hash"] = anchor.1.into();
+        }
         let response = self
             .http
             .post(url)
@@ -221,6 +239,10 @@ impl WorkerClient {
         let status = response.status();
         if !status.is_success() {
             bail!("push wake returned {status}");
+        }
+        let stats: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
+        if stats["sent"].as_u64().unwrap_or(0) == 0 {
+            bail!("no push provider accepted the wake");
         }
         Ok(())
     }
@@ -306,6 +328,41 @@ impl WorkerClient {
         Ok(())
     }
 
+    // Only the host opens encrypted history. Never send the history key to a browser.
+    pub async fn recent<T: serde::de::DeserializeOwned>(&self, path: &str, key: &[u8; 32]) -> anyhow::Result<Vec<T>> {
+        Ok(self.history_page(path, key, None).await?.0)
+    }
+
+    // Independent cursors for notifications and signed decisions. Zero ends a stream.
+    pub async fn history_page<T: serde::de::DeserializeOwned>(&self, path: &str, key: &[u8; 32],
+        before: Option<u64>) -> anyhow::Result<(Vec<T>, u64)> {
+        if before == Some(0) { return Ok((vec![], 0)); }
+        let (param, field) = if path == "audit" { ("before_seq","seq") } else { ("before_id","id") };
+        let mut req = self.http.get(format!("{}/api/{path}", self.base))
+            .query(&[("limit","100"), ("hostId", self.host_id.as_str())]);
+        if let Some(cursor) = before { req = req.query(&[(param, cursor)]); }
+        let mut res = req
+            .timeout(Duration::from_secs(5)).send().await?.error_for_status()?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res.chunk().await? {
+            if bytes.len() + chunk.len() > 8 * 1024 * 1024 { bail!("history page too large"); }
+            bytes.extend_from_slice(&chunk);
+        }
+        let page: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let rows = page["rows"].as_array().ok_or_else(|| anyhow!("missing rows"))?;
+        let next = if page["has_more"] == true {
+            rows.last().and_then(|r| r[field].as_u64())
+                .filter(|v| *v > 0 && before.is_none_or(|old| *v < old))
+                .ok_or_else(|| anyhow!("invalid history cursor"))?
+        } else { 0 };
+        let items = rows.iter().filter_map(|row| {
+            if row["host_id"].as_str()? != self.host_id { return None; }
+            let env: EncryptedEnvelope = serde_json::from_str(row["encrypted_blob"].as_str()?).ok()?;
+            open_json(key, &env).ok()
+        }).collect();
+        Ok((items, next))
+    }
+
     /// `GET /api/rules` — fetch the raw `{ encrypted_blob }` response
     /// body. Fails when the DO has no rules stored yet.
     pub async fn fetch_rules(&self, timeout: Duration) -> anyhow::Result<String> {
@@ -339,7 +396,15 @@ impl WorkerClient {
         let mut backoff = Duration::from_secs(1);
         loop {
             let url = self.ws_url();
-            match tokio_tungstenite::connect_async(url.as_str()).await {
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+            let Ok(mut request) = url.as_str().into_client_request() else {
+                warn!("invalid Worker WebSocket URL");
+                return;
+            };
+            if let Some(value) = self.relay_header.clone() {
+                request.headers_mut().insert("authorization", value);
+            }
+            match tokio_tungstenite::connect_async(request).await {
                 Ok((mut stream, _response)) => {
                     info!("worker ws connected ({url})");
                     backoff = Duration::from_secs(1);
@@ -426,7 +491,7 @@ fn apply_rules_update(ctx: &Arc<Ctx>, rules: NotificationRules) {
         let mut state = ctx.state.lock().unwrap();
         state.rules = rules.clone();
     }
-    if let Err(e) = ctx.persist_state() {
+    if let Err(e) = ctx.persist_fields(true) {
         warn!("persisting rules update failed: {e:#}");
     }
     use sudo_touch_protocol::AgentIpcMessage;
@@ -578,7 +643,7 @@ mod tests {
         assert_eq!(obj["seq"], 1);
         assert_eq!(obj["prev_hash"], GENESIS_HASH);
         assert_eq!(obj["hash"], record.hash);
-        assert_eq!(obj["decision"], "approved_face_id");
+        assert_eq!(obj["decision"], "approved");
         assert_eq!(obj["push"], false);
         // encrypted_blob is the serialized JSON STRING of the envelope and
         // parses back into the same envelope.
@@ -597,7 +662,8 @@ mod tests {
     #[test]
     fn audit_body_decision_labels_cover_every_method() {
         for (method, label) in [
-            (DecisionMethod::FaceIdIroh, "approved_face_id"),
+            (DecisionMethod::LocalFingerprint, "approved"),
+            (DecisionMethod::FaceIdIroh, "approved"),
             (DecisionMethod::DeniedByUser, "denied"),
             (DecisionMethod::Timeout, "timeout"),
             (DecisionMethod::OfflineFailFast, "offline_fail_fast"),

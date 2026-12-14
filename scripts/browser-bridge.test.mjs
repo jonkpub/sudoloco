@@ -1,0 +1,113 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import '../crates/app/web/bridge.js';
+
+const bridge = globalThis.stBridge;
+const data = new Map();
+globalThis.localStorage = {
+  getItem: k => data.get(k),
+  setItem: (k,v) => data.set(k,v),
+};
+globalThis.location = { hostname: 'phone.example', reload() {} };
+
+test('ES256 enrollment exports the daemon format and restores the selected host', async () => {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign','verify']);
+  const spki = await crypto.subtle.exportKey('spki', kp.publicKey);
+  const raw = await crypto.subtle.exportKey('raw', kp.publicKey);
+  const rawId = new Uint8Array([251, 255, 3, 1]);
+  navigator.credentials = {
+    create: async () => ({ rawId, response: {getPublicKey: () => spki} }),
+    get: async ({publicKey}) => {
+      assert.equal(publicKey.rpId, location.hostname);
+      assert.deepEqual(publicKey.allowCredentials[0].id, rawId);
+      assert.equal(publicKey.userVerification, 'required');
+      return { rawId, response: {authenticatorData: rawId, clientDataJSON: rawId, signature: rawId} };
+    },
+  };
+  await assert.rejects(bridge.enrollPasskey('different.example'));
+  const reg = JSON.parse(await bridge.enrollPasskey(location.hostname));
+  assert.deepEqual(Buffer.from(reg.publicKeyB64,'base64'), Buffer.from(raw).subarray(1));
+  assert.equal(Buffer.from(reg.seed,'base64').length, 32);
+  assert.equal(bridge.pairedHosts(), '[]');
+  bridge.rememberHost('a', 'one', reg.seed, reg.credentialId, location.hostname);
+  bridge.rememberHost('b', 'two', 'other', 'other', location.hostname);
+  bridge.activateHost('a');
+  assert.equal(bridge.deviceSeed('a'), reg.seed);
+  assert.deepEqual(JSON.parse(bridge.pairedHosts())[0], { node:'a', name:'one' });
+  assert.equal(JSON.parse(await bridge.webauthnAssert('AQ==','a')).credentialId, reg.credentialId);
+  await assert.rejects(bridge.webauthnAssert('AQ==','unknown'));
+});
+
+test('push calls use the Worker field names and propagate rejection', async () => {
+  globalThis.window = globalThis;
+  globalThis.Notification = { permission: 'granted' };
+  globalThis.PushManager = class {};
+  const endpoint = 'https://push.example/sub';
+  const keys = {p256dh: 'point', auth: 'auth'};
+  navigator.serviceWorker = { ready: Promise.resolve({pushManager: {
+    getSubscription: async () => ({endpoint, toJSON: () => ({endpoint, keys})}),
+  }}) };
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.headers.get('Authorization'), 'Bearer test-phone');
+    if (url === '/api/push/vapid') return Response.json({public_key: 'AQ=='});
+    calls.push([url, JSON.parse(options.body)]);
+    return Response.json({sent:1});
+  };
+  await assert.rejects(bridge.pushSubscribe(), /notification service/);
+  bridge.setPhoneToken('test-phone');
+  await bridge.pushSubscribe();
+  await bridge.pushWake();
+  assert.deepEqual(calls, [
+    ['/api/push/subscribe',{endpoint, ...keys}],
+    ['/api/push/wake',{kind:'notification',id:'test'}],
+  ]);
+  globalThis.fetch = async () => Response.json({sent:0,failed:1});
+  await assert.rejects(bridge.pushWake(), /No push service/);
+  globalThis.fetch = async () => new Response('', {status:503});
+  await assert.rejects(bridge.pushSubscribe(), /503/);
+});
+
+test('Live Peek only counts rendered frames, contains wide pictures and discards late decodes after stop', async () => {
+  const draws = [];
+  const canvas = { style: {}, isConnected: true, getContext: () => ({
+    clearRect() {}, drawImage(_, ...args) { draws.push(args); }
+  }) };
+  globalThis.window = { addEventListener() {}, devicePixelRatio: 1 };
+  globalThis.document = { getElementById: () => canvas };
+  globalThis.createImageBitmap = async () => ({ width: 800, height: 400 });
+  bridge.streamLayout(0,0,320,240);
+  assert.equal(bridge.paintCount(),0);
+  await bridge.streamFrame(0,0,800,400,true,'jpeg','AA==');
+  assert.deepEqual(draws, [[0,40,320,160]]);
+  assert.equal(bridge.paintCount(),1);
+  const pending = bridge.streamFrame(1,1,800,400,true,'jpeg','AA==');
+  bridge.streamHide();
+  await pending;
+  assert.equal(canvas.style.display,'none');
+  assert.equal(bridge.paintCount(),0);
+  await bridge.streamFrame(0,0,800,400,true,'jpeg','AA==');
+  assert.deepEqual(draws[1], [0,40,320,160]);
+  bridge.streamHide();
+});
+
+test('Live Peek spans the long edge and preserves the picture across tray and orientation changes', async () => {
+  const canvas = document.getElementById('voxl-canvas');
+  let removed = false;
+  document.createElement = () => ({style:{}, appendChild(){}, remove(){removed=true;}});
+  document.body = {appendChild(){}};
+  bridge.streamLayout(0,0,320,240);
+  bridge.streamViewer(390,844,766,false,false);
+  await bridge.streamFrame(0,0,800,400,true,'jpeg','AA==');
+  assert.equal(canvas.style.transform,'rotate(-90deg)');
+  assert.equal(canvas.style.width,'780px');
+  bridge.streamViewer(390,844,648,true,true);
+  assert.equal(canvas.style.width,'390px');
+  assert.equal(canvas.style.transform,'none');
+  bridge.streamViewer(844,390,320,false,false);
+  assert.equal(canvas.style.width,'780px');
+  assert.equal(canvas.style.transform,'none');
+  assert.equal(bridge.paintCount(),1);
+  bridge.streamHide();
+  assert.ok(removed);
+});

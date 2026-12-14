@@ -209,6 +209,18 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         }
     }
 
+    {
+        let controls = ctx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if let Err(e) = controls.refresh_controls() {
+                    tracing::warn!("refreshing local controls failed: {e:#}");
+                }
+            }
+        });
+    }
+
     // ---- local sockets ----
     {
         let ctx = ctx.clone();
@@ -247,8 +259,12 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
                         return;
                     }
                 };
+                let anchor = {
+                    let st = ctx.state.lock().unwrap();
+                    (st.audit_seq, st.last_audit_hash.clone())
+                };
                 match worker
-                    .register(&hostname, &node_id_for_register, &pubkey, Duration::from_secs(8))
+                    .register(&hostname, &node_id_for_register, &pubkey, anchor, Duration::from_secs(8))
                     .await
                 {
                     Ok(()) => info!("host registered with the worker control plane"),

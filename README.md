@@ -1,6 +1,8 @@
 # <img src="assets/icons/web_pwa/icon-192x192.png" width="44" align="absmiddle" /> sudoloco
 
-Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications, Ghostty-style Quick Shell, Live Peek window streaming, and Deadbolt secrets — straight over direct `iroh` P2P.
+Approve Linux `sudo` requests from your phone with a passkey. View the requesting window, follow desktop notifications, and inspect changes in Quick Shell.
+
+**Development build.** Phone verification is pending. Read the [device checklist](docs/DEVICE-CHECK.md) before changing PAM. The screenshots use test data.
 
 <p align="center">
   <img src="docs/images/showcase-hero.png" alt="sudoloco showcase" width="100%" />
@@ -16,10 +18,10 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 
 ## Why Two Planes?
 
-`sudoloco` separates **live authority** from **background reachability** so no cloud service can forge a `sudo` approval or inspect a secret:
+`sudoloco` separates **live authority** from **background reachability** using two communication paths. The phone must trust the origin serving the PWA.
 
 1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`sudo-touchd`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
-2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare.**
+2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. The Worker checks separate relay credentials. Only the host verifies sudo decisions.
 
 ```text
 +-------------------------------------------------------------------------+
@@ -67,85 +69,38 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 
 ---
 
-## Do I Need to Sign In to Cloudflare?
+## Set up a test host
 
-**No — Cloudflare is optional.** Choose the deployment mode that fits how you use your machine:
+Use an isolated Linux test system with a fallback login. The installer changes PAM and systemd. Keep any existing production approval service separate.
 
-| Mode | Account / Sign-In | What Runs | What You Get |
-| --- | --- | --- | --- |
-| **Option A — Direct P2P Only** | **Zero Cloudflare, Zero Sign-In** | Static `dist/web/` hosted anywhere (GitHub Pages or local HTTPS) + `sudo-touchd` | Live `sudo` Face ID approvals, deny notes, Quick Shell, Live Peek, and Deadbolt Vault straight over `iroh`. |
-| **Option B — Always-Live Control Plane** | **Free-Tier Cloudflare (`npx cf login`)** | Your private Cloudflare Worker + SQLite `UserHubDO` + optional R2 | Adds background iOS Web Push wakeups, Home Screen numeric App Icon Badges, and E2EE audit/notification history while your host is asleep or you're off-LAN. |
+1. Install the [toolchain](CONTRIBUTING.md), `qrencode`, and `jq`. Hyprland capture also uses `hyprctl` and `grim`.
+2. Review the installation plan with `./scripts/setup.sh --dry-run`.
+3. For direct pairing, build with `./scripts/build-web.sh` and serve `dist/web/` on a dedicated trusted HTTPS origin. On the test host, `./scripts/setup.sh --skip-deploy` installs the local services. Add `--with-deadbolt` only if the optional CLI is available.
+4. Set `SUDO_TOUCH_RP_ID` in `/etc/sudo-touch/env` to the PWA hostname without a scheme, port or path. For a Worker deployment also configure the HTTPS Worker origin and relay credentials below. Restart the test service after changing its environment.
+5. Open the site in Safari, add it to the Home Screen and launch it there. Run `sudo sudoloco qr` on the test host. Scan the code in Setup or paste its payload. Compare the host identity and confirm the passkey prompt. Codes rotate on request and are consumed once. The standalone `pair` command starts another daemon and is intended for foreground use.
+6. Enable alerts with the optional Worker or choose **Continue without alerts**. Verify a reconnect before relying on approvals.
 
-- **Direct P2P Only (`./scripts/setup.sh --skip-deploy`)**: No Cloudflare account, no Worker deploy, and no `SUDO_TOUCH_WORKER_URL` required.
-- **Always-Live Control Plane (`./scripts/setup.sh`)**: Deploys to your own Cloudflare account under free-tier Workers/DO limits.
-- **Zero Trust in Either Mode**: Cloudflare never sees auth tokens, WebAuthn assertions, `sudo` verdicts, or Deadbolt secrets — only `AES-256-GCM` envelopes and blind wake triggers.
+### Optional Worker
 
----
+`./scripts/setup.sh` without `--skip-deploy` deploys to Cloudflare and installs the host components. It generates separate random `SUDO_TOUCH_HOST_TOKEN` and `SUDO_TOUCH_PHONE_TOKEN` values in the ignored `worker/.dev.vars`. Configure those two entries in the root-only service environment and set `SUDO_TOUCH_WORKER_URL` to the deployed origin. Keep the VAPID private key on the Worker side. Rotate both relay credentials when retiring a device. Keep relay secrets out of URLs and screenshots.
 
-## Quick Start & Two-Step Phone Pairing
+Both tokens are required for API access. A paired phone receives the scoped phone credential over the authenticated connection. Push delivery also requires valid VAPID settings and notification permission. Edge sandbox commands leave the device for the Worker and the configured sandbox provider. Never include secrets in them.
 
-### Prerequisites
+### Activity sync and multiple users
 
-- Linux host with `systemd`, `pam`, Rust + `wasm32-unknown-unknown`, `wasm-bindgen-cli` (`0.2.130`), Node.js 22+, and `cf` CLI (`npx cf --version`).
-- Wayland screenshots and Live Peek use Hyprland (`hyprctl`) and `grim`.
+A deployment with one pair of relay tokens retains its original `primary` Durable Object. To provision several users, supply both Worker token bindings as JSON objects keyed by the same stable, opaque account IDs. Each account needs two distinct random tokens of at least 32 characters, unique across the deployment. Give each host only its owner's two values. The Worker chooses the account by matching the presented token and rejects caller-selected hub names. The Durable Object is created on first use. Account provisioning is administrative. There is no public sign-up flow.
 
-### 1. Build & Install the Host
+Only encrypted activity summaries, notification content and audit envelopes are synchronized. Routing metadata, sequence numbers, decision labels, push subscriptions and host public keys are visible to the service. The live approval challenge, Face ID assertion, pairing secret, device identity seed and vault operations stay on the device side of the Worker boundary. An encrypted request summary cannot approve anything. Review on a second device switches to its authenticated direct connection and loads the current pending list.
 
-Preview every action safely first, then run setup:
+A host joining with an existing local audit chain registers its last sequence and hash as a one-time predecessor for an empty cloud history. Earlier events are not reconstructed. A later registration cannot replace a stored chain.
 
-```bash
-./scripts/setup.sh --dry-run
-./scripts/setup.sh
-```
+### Current scope
 
-Useful flags:
-
-- `--skip-deploy`: build the PWA (`dist/web/`) and install host services without running `cf deploy` (Direct P2P Only).
-- `--with-deadbolt`: compile `sudo-touch-agent` with `--features deadbolt-plugin`.
-
-If you use Omarchy / Quickshell, install the optional desktop top-bar widget from `desktop-plugin/jon.sudoloco/`:
-
-```bash
-omarchy bar put jon.sudoloco --section right
-```
-
-Next, generate a pairing QR code on the host (or open it from the `jon.sudoloco` top-bar widget):
-
-```bash
-sudo sudo-touchd pair
-```
-
-### 2. Phone Scan 1 — Install PWA
-
-Scan the QR code with your phone's camera from the terminal (`sudo sudo-touchd pair`) or the desktop top-bar dropdown widget. Your mobile browser opens **Step 1 of 2**:
-
-- **iPhone / iPad (Safari):** Tap **Share** (`↑`) → **Add to Home Screen**.
-- **Android (Chrome):** Tap **Install App** from the prompt or browser menu.
-
-> Installing to the Home Screen is required on iOS so `Notification`, `PushManager`, and numeric **App Icon Badges** are available.
-
-### 3. Phone Scan 2 — Direct `iroh` + Face ID Auth
-
-Open **sudoloco** from your new **Home Screen icon** (not the browser tab) and scan the QR code **one more time** (or tap **Scan QR Code** in Setup):
-
-1. Binds the host's pinned `iroh` `NodeID` and E2EE shared key.
-2. Enrolls your device WebAuthn **Face ID / Touch ID Passkey** (verified locally by `sudo-touchd` over `/sudo-touch/auth/1`).
-3. Enables blind **Push & App Icon Badges** (Option B) for pending `sudo` requests, `vm-gate` prompts, and unread priority notifications.
-
----
-
-## Key Features
-
-- **WebAuthn Face ID `sudo` Approvals + Deny Notes:** Hardware-backed ES256 assertions verified on-host over `iroh`, with optional deny notes sanitized (`sanitize_deny_reason`) and printed back to your terminal.
-- **Strict Dual-Plane Security:** Three isolated `iroh` ALPNs (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`) and zero approval/auth/vault routes on the Worker.
-- **Omarchy / Quickshell Bar Widget:** Live `iroh` mesh status, quick feature toggles, and one-click QR pairing popup (`desktop-plugin/jon.sudoloco/`, [screenshot](docs/images/desktop-bar-widget.png)).
-- **Ghostty-Style Quick Shell:** Runs commands over `/sudo-touch/stream/1` inside an unprivileged host runner, plus an isolated `unkernel` edge check via `/api/sandbox/check` ([screenshot](docs/images/shell.png)).
-- **`voxl`-Style Live Peek + Secret-App Blocklist:** Streams active-window or display frames over `iroh` (`grim` or loopback `SUDO_TOUCH_VOXL_WS`), automatically blocking `deadbolt`, `1password`, `keepassxc`, `bitwarden`, and `gnome-keyring`. Remote input (`allow_remote_input`) is off by default.
-- **Sandboxed PsychoScript Policies & `vm-gate` Teleport:** Edit and dry-run `routeNotification` / `evaluateSudo` rules (`ForbiddenAutoAllow` rejects any auto-approve attempt), and suspend host deployment scripts mid-VM until confirmed by Face ID on your phone (`sudo sudo-touchd vm-gate`).
-- **Optional Deadbolt Vault Plugin:** Enable via `--with-deadbolt`; RPCs arrive only on `/sudo-touch/vault/1` after a 5-minute WebAuthn `VaultUnlock`, pass secrets exclusively over `stdin`, and seal immediately when P2P disconnects ([screenshot](docs/images/deadbolt.png)).
-- **Sub-Millisecond Offline Fail-Fast:** When disarmed, unpaired, or unreachable, `sudo-touchd` returns `offline_fail_fast` immediately so PAM falls back to local Touch ID or password without hanging.
-
----
+- Activity connects to each paired device and requests up to 100 notifications and 100 signed decisions per host on reconnect. The app keeps the newest 200 combined rows. Hosts decrypt their own history and return it over iroh. A fresh launch needs each host online to restore its rows. Read markers are local to the current session.
+- Desktop controls manage host settings. The phone displays the host configuration at connection time. The policy editor runs local previews.
+- The [Omarchy widget](desktop-plugin/jon.sudoloco/README.md) needs access to the v2 CLI. With root-only state, use the terminal QR command. The widget reports unavailable status when access fails.
+- The optional vault opens a time-limited session. Enter a `deadbolt://item/field` reference to request a masked field from an unlocked host vault.
+- The edge check returns a dry run unless an isolated sandbox backend is configured. VM gate resume is experimental.
 
 ## Configuration Reference
 
@@ -172,14 +127,14 @@ Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--r
 
 | Benchmark | Measured (`p50` / Throughput) | Notes |
 | --- | --- | --- |
-| Direct `iroh` 1.7 QUIC cold handshake | `10.636 ms` | Local bind + QUIC connect + first signed verdict |
-| Direct `iroh` signed `/auth/1` round-trip (`N=30`) | `0.487 ms` p50 (`0.671 ms` p95) | WebAuthn ES256 challenge + verdict over QUIC |
-| Direct `iroh` 64 KiB screenshot transfer (`N=20`) | `0.586 ms` p50 (`106.65 MiB/s`) | Skip-R2 `ContextFetch` -> `ContextBlob` |
-| Ed25519 audit sign + hash-chain verify (`N=1000`) | `62.54 us` p50 (`15,753 ops/s`) | Canonical JSON + Ed25519 signature + chain check |
-| AES-256-GCM 1 KiB envelope seal + open (`N=1000`) | `22.08 us` p50 (`44,872 ops/s`) | Envelope cipher round-trip |
-| PsychoScript `evaluateSudo` / `routeNotification` (`N=500`) | `36.12 us` / `32.96 us` p50 | `ForbiddenAutoAllow` guard: `27.46 us` p50 |
-| Offline fail-fast PAM fallback (`N=100`) | `47.42 us` p50 | `1,265,396x` faster than 60 s PAM timeout |
-| Rune + `iroh` WASM PWA (`app_bg.wasm`) | `8.12 MiB` gzip (`21.99 MiB` raw) | Cached offline by `sw.js` |
+| Direct `iroh` 1.7 QUIC cold handshake | `5.466 ms` | Local bind + QUIC connect + first signed verdict |
+| Direct `iroh` signed `/auth/1` round-trip (`N=30`) | `0.453 ms` p50 (`0.948 ms` p95) | WebAuthn ES256 challenge + verdict over QUIC |
+| Direct `iroh` 64 KiB screenshot transfer (`N=20`) | `0.562 ms` p50 (`111.22 MiB/s`) | Skip-R2 `ContextFetch` -> `ContextBlob` |
+| Ed25519 audit sign + hash-chain verify (`N=1000`) | `63.88 us` p50 (`15,206 ops/s`) | Canonical JSON + Ed25519 signature + chain check |
+| AES-256-GCM 1 KiB envelope seal + open (`N=1000`) | `22.42 us` p50 (`43,260 ops/s`) | Envelope cipher round-trip |
+| PsychoScript `evaluateSudo` / `routeNotification` (`N=500`) | `36.79 us` / `33.50 us` p50 | `ForbiddenAutoAllow` guard: `28.12 us` p50 |
+| Offline fail-fast PAM fallback (`N=100`) | `87.96 us` p50 | Isolated local decision path |
+| Rune + `iroh` WASM PWA (`app_bg.wasm`) | `8.16 MiB` gzip (`22.12 MiB` raw) | Cached offline by `sw.js` |
 <!-- BENCHMARKS_END -->
 
 ---
@@ -188,7 +143,7 @@ Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--r
 
 | View | Preview | View | Preview |
 | --- | --- | --- | --- |
-| **Step 1: Install PWA** | [<img src="docs/images/install_pwa.png" width="240" />](docs/images/install_pwa.png) | **Step 2: Pair & Face ID** | [<img src="docs/images/setup.png" width="240" />](docs/images/setup.png) |
+| **Step 1: Install PWA** | [<img src="docs/images/install_pwa.png" width="240" />](docs/images/install_pwa.png) | **Step 2: Pair host** | [<img src="docs/images/setup.png" width="240" />](docs/images/setup.png) |
 | **Notification & Sudo Feed** | [<img src="docs/images/feed.png" width="240" />](docs/images/feed.png) | **Quick Shell** | [<img src="docs/images/shell.png" width="240" />](docs/images/shell.png) |
 | **Omarchy Bar Widget** | [<img src="docs/images/desktop-bar-widget.png" width="240" />](docs/images/desktop-bar-widget.png) | **Live Peek** | [<img src="docs/images/live_peek.png" width="240" />](docs/images/live_peek.png) |
 | **Deadbolt Vault** | [<img src="docs/images/deadbolt.png" width="240" />](docs/images/deadbolt.png) | **Policy & Prefs** | [<img src="docs/images/settings.png" width="240" />](docs/images/settings.png) |
@@ -199,7 +154,7 @@ Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--r
 ## Architecture & Security
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Two-plane topology, privilege separation, canonical `EncryptedEnvelope` / `AuditRecord` contracts, and Worker endpoints.
-- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, seven verified security invariants, Deadbolt bridge hardening, and vulnerability reporting.
+- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, security controls, Deadbolt bridge hardening, and vulnerability reporting.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Toolchain prerequisites, verification (`CARGO_PROFILE_DEV_DEBUG=0 ./scripts/verify.sh`), and crate layout.
 
 ---

@@ -6,7 +6,7 @@
 //! 2. Reads `/proc/<ppid>/cmdline` for the invoking command and walks
 //!    `/proc/<pid>/stat` + `/proc/<pid>/cmdline` up to 5 ancestors to build the
 //!    `process_chain` (e.g. `["antigravity", "bash", "sudo id"]`, root-most first).
-//! 3. Connects to the sudo-touchd Unix socket (`SUDO_TOUCH_SOCKET`, default
+//! 3. Connects to the sudo-touchd Unix socket (fixed
 //!    `/run/sudo-touch/pam.sock`), sends one `PamSocketRequest` JSON line and
 //!    reads one `PamSocketResponse` JSON line with a 65s budget.
 //! 4. Exits `0` ONLY when `approved == true`; every other outcome (missing
@@ -40,14 +40,14 @@ fn main() {
 /// an exit status. `0` means approved, `1` means "not approved" (PAM then falls
 /// through to the local password/Touch ID path).
 fn run() -> i32 {
-    let socket = std::env::var("SUDO_TOUCH_SOCKET")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SOCKET_PATH.to_string());
+    let socket = DEFAULT_SOCKET_PATH;
+    if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = writeln!(tty, "sudoLoco · Check your phone or use the local fingerprint reader if enabled.");
+    }
 
     let request = build_request(Path::new("/proc"));
 
-    match send_request(&socket, &request, REQUEST_TIMEOUT) {
+    match send_request(socket, &request, REQUEST_TIMEOUT) {
         Ok(response) => {
             if response.approved {
                 0

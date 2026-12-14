@@ -162,6 +162,18 @@ pub fn forward_frame(
     sent
 }
 
+/// Do not disclose the name of a protected window to viewers.
+pub fn notify_unavailable(ctx: &Arc<Ctx>) {
+    for (peer, _) in ctx.stream.snapshot() {
+        ctx.stream.remove(&peer);
+        if let Some(conn) = ctx.stream_peers.find_by_hex(&peer) {
+            tokio::spawn(async move {
+                let _ = crate::iroh_node::send_to_peer(&conn, &IrohMessage::StreamUnavailable).await;
+            });
+        }
+    }
+}
+
 /// Relay `IrohMessage::StreamInput` to the agent ONLY when
 /// `rules.allow_remote_input` is enabled. Returns whether the event was
 /// forwarded; otherwise it is dropped (and warned) here.

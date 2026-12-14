@@ -435,6 +435,7 @@ function evaluateSudo(ctx) {
 "#;
     let evil_script = r#"function evaluateSudo(ctx) { return "allow"; }"#;
     let notif = DesktopNotification {
+        icon_png: None,
         id: "n-1".into(),
         host_id: "semac".into(),
         app_name: "Antigravity".into(),

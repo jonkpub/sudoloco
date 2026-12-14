@@ -20,35 +20,212 @@
     dec: (s) => Uint8Array.from(atob(s.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0)),
   };
 
-  const CRED_KEY = 'sudo-touch.webauthn.credId';
-
-  // # WebAuthn
-  //
-  // The pairing handshake (IrohMessage::PairComplete) registers the device's
-  // credential with the host; the cred id is kept here until the daemon's own
-  // PairAck pins it. If none exists yet, create one with the platform
-  // authenticator — this is the demo path; production pairs via QR.
-  async function ensureCredential(rpId) {
-    const stored = localStorage.getItem(CRED_KEY);
-    if (stored) return { id: b64.dec(stored) };
-
-    const credential = await navigator.credentials.create({
-      publicKey: {
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        rp: { name: 'sudo-touch', id: rpId },
-        user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'sudo-touch device', displayName: 'sudo-touch device' },
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'required' },
-        timeout: 60_000,
-        attestation: 'none',
-      },
-    });
-    localStorage.setItem(CRED_KEY, b64.enc(credential.rawId));
-    return { id: new Uint8Array(credential.rawId) };
+  // Per-origin browser identity. Never persist the QR bearer token.
+  const PROFILE = 'sudoloco.devices.v1';
+  const appearance = () => localStorage.getItem('sl.appearance') || 'system';
+  const darkMode = () => appearance() === 'dark' ||
+    (appearance() === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  function paintShell() {
+    const dark = darkMode();
+    document.documentElement.dataset.mode = dark ? 'dark' : 'light';
+    document.querySelector('meta[name=theme-color]').content = dark ? '#101115' : '#F2F2F7';
+  }
+  function setAppearance(mode) {
+    localStorage.setItem('sl.appearance', mode);
+    paintShell();
   }
 
-  async function webauthnAssert(challengeB64, rpId) {
-    const allow = await ensureCredential(rpId);
+  // The protected record replaces the old array in one storage write. Never
+  // persist a PRF result, unlocked key, or a second copy of the device seeds.
+  const stored = () => localStorage.getItem(PROFILE) || '[]';
+  const lockEnabled = () => !Array.isArray(JSON.parse(stored()));
+  const random = n => crypto.getRandomValues(new Uint8Array(n));
+  let session, candidate, vaultOpen = false, generation = 0;
+  const dialog = () => document.getElementById('gate');
+  const action = () => document.getElementById('verify');
+  const errorText = () => document.getElementById('lock-error');
+  async function derive(record) {
+    const credential = await navigator.credentials.get({publicKey: {
+      challenge: random(32), rpId: record.rp, userVerification:'required',
+      allowCredentials:[{type:'public-key',id:b64.dec(record.credential)}],
+      extensions:{prf:{eval:{first:b64.dec(record.salt)}}}, timeout:60000
+    }});
+    const bytes = credential?.getClientExtensionResults?.().prf?.results?.first;
+    if (!bytes || bytes.byteLength !== 32) throw new Error('prf');
+    return crypto.subtle.importKey('raw',bytes,'AES-GCM',false,['encrypt','decrypt']);
+  }
+  async function seal(record,key,hosts) {
+    const iv = random(12);
+    const data = await crypto.subtle.encrypt({name:'AES-GCM',iv}, key,
+      new TextEncoder().encode(JSON.stringify(hosts)));
+    return JSON.stringify({...record,iv:b64.enc(iv),data:b64.enc(data)});
+  }
+  async function unseal(record,key) {
+    const plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:b64.dec(record.iv)},key,b64.dec(record.data));
+    const hosts = JSON.parse(new TextDecoder().decode(plain));
+    if (!Array.isArray(hosts) || !hosts.length) throw new Error('profile');
+    return hosts;
+  }
+  function profiles() {
+    const raw = stored();
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) return list;
+    if (!session || session.raw !== raw) throw new Error('App locked');
+    return session.hosts;
+  }
+  function saveProfiles(hosts) {
+    const raw = stored();
+    if (Array.isArray(JSON.parse(raw))) {
+      localStorage.setItem(PROFILE,JSON.stringify(hosts));
+      return;
+    }
+    const active = session;
+    if (!active || active.raw !== raw) throw new Error('App locked');
+    return seal(JSON.parse(raw),active.key,hosts).then(next => {
+      if (session !== active || raw !== stored()) throw new Error('Profile changed');
+      localStorage.setItem(PROFILE,next);
+      session = {...active,raw:next,hosts};
+    });
+  }
+  function shut() {
+    generation++;
+    candidate = session = null;
+    phoneToken = '';
+    document.documentElement.classList.add('sealed');
+    location.reload();
+  }
+  function promptLock(mode, resume) {
+    const gate = dialog(), button = action(), cancel = document.getElementById('cancel');
+    const raw = stored();
+    const item = JSON.parse(raw);
+    const setup = mode === 'enable';
+    const opening = mode === 'open';
+    const host = setup ? item[0] : item;
+    const epoch = ++generation;
+    let createLockKey = false;
+    candidate = null;
+    document.getElementById('lock-title').textContent = opening ? 'sudoLoco is locked' : 'App Lock';
+    document.getElementById('lock-copy').textContent = opening ?
+      'Use your passkey to reconnect to your devices.' : setup ?
+      'Protect all paired devices with two checks of your current passkey. The app locks when you leave. If you lose this passkey, you’ll need to pair again.' :
+      'App Lock is on. Turning it off stores your pairing profiles without passkey encryption on this device.';
+    button.textContent = opening ? 'Unlock with passkey' : setup ? 'Enable App Lock' : 'Turn off App Lock';
+    cancel.hidden = opening;
+    cancel.onclick = () => gate.close();
+    gate.oncancel = e => { if (opening) e.preventDefault(); };
+    gate.onclose = () => { candidate = null; generation++; };
+    const lockNow = document.getElementById('lock-now');
+    lockNow.hidden = opening || setup;
+    lockNow.onclick = shut;
+    errorText().textContent = host ? '' : 'Pair a device first.';
+    button.disabled = !host;
+    button.onclick = async () => {
+      button.disabled = true;
+      errorText().textContent = '';
+      try {
+        const record = candidate || (setup ? {version:1,rp:host.rp,credential:host.credential,salt:b64.enc(random(32))} : item);
+        let key;
+        if (createLockKey && !candidate) {
+          record.rp = location.hostname;
+          const created = await navigator.credentials.create({ publicKey: {
+            rp:{id:record.rp,name:'sudoLoco'},challenge:random(32),
+            user:{id:random(32),name:'sudoLoco App Lock',displayName:'sudoLoco App Lock'},
+            pubKeyCredParams:[{type:'public-key',alg:-7}],
+            authenticatorSelection:{residentKey:'required',userVerification:'required',authenticatorAttachment:'platform'},
+            extensions:{prf:{eval:{first:b64.dec(record.salt)}}}
+          }});
+          record.credential = b64.raw(created.rawId);
+          const extension = created.getClientExtensionResults().prf;
+          if (!extension?.enabled && !extension?.results?.first) throw new Error('prf');
+          if (epoch !== generation || !gate.open || document.hidden || stored() !== raw) return;
+          // Some providers only evaluate PRF during get(), not creation.
+          candidate = record;
+          button.textContent = 'Verify new passkey';
+          document.getElementById('lock-copy').textContent = 'Verify your new App Lock passkey twice to protect your paired devices.';
+          return;
+        }
+        key = await derive(record);
+        const check = () => {
+          if (epoch !== generation || raw !== stored() || document.hidden || !gate.open) throw new Error('changed');
+        };
+        check();
+        if (setup && !candidate?.data) {
+          const encrypted = await seal(record,key,item);
+          check();
+          candidate = JSON.parse(encrypted);
+          button.textContent = 'Confirm with passkey';
+          document.getElementById('lock-copy').textContent = 'Verify again to confirm you can reopen the encrypted profiles. Nothing has been changed yet.';
+          return;
+        }
+        const hosts = await unseal(record,key);
+        check();
+        if (opening) {
+          session = {raw,key,hosts};
+          gate.close();
+          resume();
+        } else {
+          localStorage.setItem(PROFILE,JSON.stringify(setup ? record : hosts));
+          shut();
+        }
+      } catch (e) {
+        if (setup && e.message === 'prf' && !createLockKey && !candidate) {
+          createLockKey = true;
+          document.getElementById('lock-copy').textContent = 'Your existing passkey doesn’t support encryption. Create a separate App Lock passkey and verify it twice. Keep this passkey to unlock your devices.';
+          button.textContent = 'Create App Lock passkey';
+          return;
+        }
+        errorText().textContent = e.message === 'prf' ?
+          'This passkey or browser doesn’t support PRF encryption. Try a compatible device.' :
+          'Couldn’t verify your passkey. Try again. Your saved pairing was not changed.';
+      } finally { button.disabled = false; }
+    };
+    gate.showModal();
+  }
+  function lockSettings() { promptLock(lockEnabled() ? 'disable' : 'enable'); }
+  function startProtected(launch) {
+    paintShell();
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change',paintShell);
+    addEventListener('storage',e => {
+      if (e.key === PROFILE || e.key === null) shut();
+      if (e.key === 'sl.appearance') paintShell();
+    });
+    const leave = () => {
+      if (session || vaultOpen) shut();
+      else if (candidate) dialog().close();
+    };
+    document.addEventListener('visibilitychange',() => { if (document.hidden) leave(); });
+    addEventListener('pagehide',leave);
+    addEventListener('pageshow',e => { if (e.persisted && document.documentElement.classList.contains('sealed')) location.reload(); });
+    if (lockEnabled()) promptLock('open',launch);
+    else launch();
+  }
+  function pairedHosts() {
+    return JSON.stringify(profiles().map(({node, name}) => ({node, name})));
+  }
+  function activateHost(node) {
+    const hosts = profiles();
+    const active = hosts.find(h => h.node === node);
+    if (!active) throw new Error('Host is not paired');
+    if (hosts[0] !== active) {
+      const pending = saveProfiles([active,...hosts.filter(h => h !== active)]);
+      if (pending) return pending.then(() => location.reload(), () => alert('Could not switch hosts'));
+    }
+    location.reload();
+  }
+  async function rememberHost(node, name, seed, credential, rp, auditKey) {
+    const hosts = profiles().filter(h => h.node !== node);
+    return saveProfiles([{node, name, seed, credential, rp, auditKey}, ...hosts]);
+  }
+  function deviceSeed(node) {
+    const host = profiles().find(h => h.node === node);
+    if (!host) throw new Error('Pair this device first');
+    return host.seed;
+  }
+  async function webauthnAssert(challengeB64, node) {
+    const host = profiles().find(h => h.node === node);
+    if (!host) throw new Error('Pair this device first');
+    const rpId = host.rp;
+    const allow = { id: b64.dec(host.credential) };
     const assertion = await navigator.credentials.get({
       publicKey: {
         challenge: b64.dec(challengeB64),
@@ -67,12 +244,29 @@
     });
   }
 
+  let phoneToken = '';
+  function relay(path, options = {}) {
+    if (!phoneToken) throw new Error('Wait for the host to connect. If this continues, check the host’s notification service.');
+    const headers = new Headers(options.headers);
+    headers.set('Authorization', 'Bearer ' + phoneToken);
+    return fetch(path, {...options, headers, redirect:'error', cache:'no-store'});
+  }
+
   // # Web Push (blind wakes only)
   async function pushSubscribe() {
+    if (!phoneToken) throw new Error('Wait for the host to connect, then try again. The host needs a notification service.');
+    if (!('Notification' in window) || !navigator.serviceWorker || !('PushManager' in window)) {
+      throw new Error('Open sudoLoco from your Home Screen to enable notifications.');
+    }
+    // Request permission during the tap, before waiting on any network calls.
+    if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
+      throw new Error('Allow notifications for sudoLoco in Settings, then try again.');
+    }
     const registration = await navigator.serviceWorker.ready;
-    const keyRes = await fetch('/api/push/vapid');
+    const keyRes = await relay('/api/push/vapid');
     if (!keyRes.ok) throw new Error(`vapid: ${keyRes.status}`);
-    const { publicKey } = await keyRes.json();
+    const { public_key: publicKey } = await keyRes.json();
+    if (!publicKey) throw new Error("Push is not configured on this server");
     const applicationServerKey = b64.dec(publicKey);
     let subscription = await registration.pushManager.getSubscription();
     if (!subscription) {
@@ -81,24 +275,27 @@
         applicationServerKey,
       });
     }
-    const res = await fetch('/api/push/subscribe', {
+    const { endpoint, keys } = subscription.toJSON();
+    const res = await relay('/api/push/subscribe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ subscription: subscription.toJSON() }),
+      body: JSON.stringify({ endpoint, p256dh: keys.p256dh, auth: keys.auth }),
     });
     if (!res.ok) throw new Error(`subscribe: ${res.status}`);
     return `endpoint ${new URL(subscription.endpoint).host}`;
   }
 
   async function pushWake() {
-    const res = await fetch('/api/push/wake', {
+    const res = await relay('/api/push/wake', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // The whole payload: nothing here names a command, a user, or a secret.
-      body: JSON.stringify({ type: 'wake', kind: 'notification', id: 'test' }),
+      body: JSON.stringify({ kind: 'notification', id: 'test' }),
     });
     if (!res.ok) throw new Error(`wake: ${res.status}`);
-    return 'blind wake queued';
+    const stats = await res.json();
+    if (!(stats.sent > 0)) throw new Error('No push service accepted the alert. Check your subscription.');
+    return 'Push service accepted the alert';
   }
 
   // # WebCrypto: open an EncryptedEnvelope fanned out via the Cloudflare DO.
@@ -130,11 +327,64 @@
     const canvas = voxlEnsure();
     Object.assign(canvas.style, {
       left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
-      display: 'block', borderRadius: '10px',
+      borderRadius: '18px',
     });
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.round(w * dpr));
-    canvas.height = Math.max(1, Math.round(h * dpr));
+    const cw = Math.max(1, Math.round(w * dpr)), ch = Math.max(1, Math.round(h * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+      canvas.style.display = 'none';
+    }
+  }
+
+  // Canvas sits above Rune. Cut out only the grabber and the revealed tray,
+  // so those gestures always stay local, including while input is enabled.
+  function voxlViewer(w, h, handleY, expanded, upright) {
+    const canvas = voxlEnsure();
+    if (!voxl.layer) {
+      const layer = document.createElement('div');
+      Object.assign(layer.style, { position:'fixed', inset:'0', pointerEvents:'none',
+        overflow:'hidden', background:'#000', zIndex:30 });
+      document.body.appendChild(layer);
+      layer.appendChild(canvas);
+      voxl.layer = layer;
+    }
+    voxl.viewer = { w, h, handleY, expanded, upright };
+    voxlClip();
+    voxlPlace(canvas.width, canvas.height);
+  }
+
+  function voxlClip() {
+    const { w, h, handleY, expanded } = voxl.viewer;
+    const edge = expanded ? handleY + 44 : h;
+    // Pass the entire touch target through when the stream accepts input.
+    // In view-only mode just expose the rounded visual grip.
+    if (voxl.allowInput) {
+      voxl.layer.style.clipPath = `polygon(0 0,100% 0,100% ${edge}px,${w/2+40}px ${edge}px,${w/2+40}px ${handleY}px,${w/2-40}px ${handleY}px,${w/2-40}px ${edge}px,0 ${edge}px)`;
+      return;
+    }
+    const x = w/2-32, r = w/2+32;
+    const y = handleY + 11, b = handleY + 33, d = 9;
+    voxl.layer.style.clipPath = `polygon(evenodd,0 0,100% 0,100% ${edge}px,0 ${edge}px,0 0,
+      ${x+d}px ${y}px,${r-d}px ${y}px,${r-2}px ${y+3}px,${r}px ${y+d}px,
+      ${r}px ${b-d}px,${r-2}px ${b-3}px,${r-d}px ${b}px,${x+d}px ${b}px,
+      ${x+2}px ${b-3}px,${x}px ${b-d}px,${x}px ${y+d}px,${x+2}px ${y+3}px,${x+d}px ${y}px)`;
+  }
+
+  // Layout changes only on resize, mode switch or a source aspect change.
+  // Keep the decoded frame at its own resolution and let CSS scale it once.
+  function voxlPlace(fw, fh) {
+    const { w, h, upright } = voxl.viewer;
+    voxl.rotated = !upright && h > w && fw > fh;
+    const width = voxl.rotated ? h : w, height = voxl.rotated ? w : h;
+    const scale = Math.min(width/fw, height/fh);
+    const dw = fw*scale, dh = fh*scale;
+    Object.assign(voxl.canvas.style, {
+      position:'absolute', borderRadius:'0', width:dw+'px', height:dh+'px',
+      left:(w-dw)/2+'px', top:(h-dh)/2+'px',
+      transform:voxl.rotated ? 'rotate(-90deg)' : 'none',
+    });
   }
 
   function voxlEnsure() {
@@ -162,7 +412,7 @@
       }, { passive: false });
     }
     if (!voxl) {
-      voxl = { canvas, decoder: null, decoderCodec: null, allowInput: false, lastSeq: 0 };
+      voxl = { canvas, decoder: null, decoderCodec: null, allowInput: false, lastSeq: -1, painted: 0, epoch: 0 };
       window.addEventListener('keydown', (e) => {
         if (!voxlInputAllowed()) return;
         e.stopPropagation();
@@ -200,29 +450,44 @@
     e.stopPropagation();
     const rect = voxl.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const xNorm = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const yNorm = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const area = voxl.area;
+    if (!area) return;
+    const x = (e.clientX - rect.left) / rect.width;
+    const y = (e.clientY - rect.top) / rect.height;
+    const xNorm = Math.min(1, Math.max(0, ((voxl.rotated ? 1-y : x) - area.x) / area.w));
+    const yNorm = Math.min(1, Math.max(0, ((voxl.rotated ? x : y) - area.y) / area.h));
     const button = e.button === 2 ? 2 : e.button === 1 ? 1 : 0;
     if (phase === 'down') voxlSendInput({ kind: 'pointer_down', x_norm: xNorm, y_norm: yNorm, button });
     else if (phase === 'up') voxlSendInput({ kind: 'pointer_up', x_norm: xNorm, y_norm: yNorm, button });
     else voxlSendInput({ kind: 'pointer_move', x_norm: xNorm, y_norm: yNorm });
   }
 
-  // Cover-fit any decoded frame (VideoFrame or ImageBitmap) into the canvas.
+  // Contain any decoded frame (VideoFrame or ImageBitmap) into the canvas.
   function voxlDraw(source) {
     const ctx = voxl.canvas.getContext('2d');
-    const [cw, ch] = [voxl.canvas.width, voxl.canvas.height];
+
     const [fw, fh] = [source.displayWidth ?? source.width, source.displayHeight ?? source.height];
     if (!fw || !fh) return;
-    const scale = Math.max(cw / fw, ch / fh);
+    if (voxl.viewer && (fw !== voxl.canvas.width || fh !== voxl.canvas.height)) {
+      voxl.canvas.width = fw;
+      voxl.canvas.height = fh;
+      voxlPlace(fw, fh);
+    }
+    const [cw, ch] = [voxl.canvas.width, voxl.canvas.height];
+    const scale = Math.min(cw / fw, ch / fh);
     const dw = fw * scale, dh = fh * scale;
+    ctx.clearRect(0, 0, cw, ch);
     ctx.drawImage(source, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+    voxl.area = { x:(1-dw/cw)/2, y:(1-dh/ch)/2, w:dw/cw, h:dh/ch };
+    voxl.painted++;
+    voxl.canvas.style.display = 'block';
   }
 
   async function voxlFrame(seq, tsUs, width, height, keyframe, codec, dataB64) {
     if (!voxl?.canvas?.isConnected) return; // no layout yet: drop, more follow
     if (seq <= voxl.lastSeq) return; // stale reorder guard
     voxl.lastSeq = seq;
+    const epoch = voxl.epoch;
     const bytes = b64.dec(dataB64);
     const codecLower = String(codec).toLowerCase();
     if ((codecLower.includes('264') || codecLower.includes('avc')) && typeof VideoDecoder !== 'undefined') {
@@ -230,12 +495,12 @@
         if (!voxl.decoder || voxl.decoderCodec !== 'h264') {
           voxl.decoder?.close();
           voxl.decoder = new VideoDecoder({
-            output: (frame) => { try { voxlDraw(frame); } finally { frame.close(); } },
+            output: (frame) => { try { if (voxl.epoch === epoch) voxlDraw(frame); } finally { frame.close(); } },
             error: (e) => console.warn('voxl: decode error', e),
           });
           voxl.decoder.configure({ codec: VOXL_H264_CODEC, optimizeForLatency: true });
           voxl.decoderCodec = 'h264';
-          voxl.lastSeq = 0;
+
         }
         voxl.decoder.decode(new EncodedVideoChunk({
           type: keyframe ? 'key' : 'delta',
@@ -249,7 +514,7 @@
       // JPEG (or a browser without WebCodecs): decode the whole frame as an image.
       try {
         const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
-        voxlDraw(bitmap);
+        if (epoch === voxl.epoch && seq === voxl.lastSeq) voxlDraw(bitmap);
         bitmap.close?.();
       } catch {
         // ignore a torn frame; the next one is a keyframe away
@@ -258,7 +523,7 @@
   }
 
   async function sandboxCheck(command, boxId) {
-    const res = await fetch('/api/sandbox/check', {
+    const res = await relay('/api/sandbox/check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ command, box_id: boxId || 'edge-check' }),
@@ -283,10 +548,14 @@
   }
 
   async function enrollPasskey(rpId) {
-    const host = rpId && rpId !== 'localhost' ? rpId : location.hostname;
+    const host = rpId;
+    if (host !== location.hostname && !location.hostname.endsWith('.' + host)) {
+      throw new Error('The host RP ID must match the PWA domain');
+    }
     const credential = await navigator.credentials.create({
       publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
+        extensions:{prf:{}},
         rp: { name: 'sudo-touch', id: host },
         user: {
           id: crypto.getRandomValues(new Uint8Array(16)),
@@ -303,11 +572,16 @@
         attestation: 'none',
       },
     });
-    localStorage.setItem(CRED_KEY, b64.enc(credential.rawId));
     const spki = credential.response?.getPublicKey?.();
+    if (!spki) throw new Error('This browser cannot export the passkey public key');
+    const key = await crypto.subtle.importKey('spki', spki,
+      {name: 'ECDSA', namedCurve: 'P-256'}, true, ['verify']);
+    const point = new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    if (point.length !== 65 || point[0] !== 4) throw new Error('Expected an ES256 passkey');
     return JSON.stringify({
       credentialId: b64.raw(credential.rawId),
-      publicKeyB64: spki ? b64.raw(new Uint8Array(spki)) : '',
+      publicKeyB64: b64.raw(point.slice(1)),
+      seed: b64.raw(crypto.getRandomValues(new Uint8Array(32))),
     });
   }
 
@@ -334,37 +608,151 @@
     return h;
   }
 
-  async function scanQrCode() {
-    if (typeof BarcodeDetector === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+  // Pairing motion belongs to the browser camera surface. Detection and
+  // cancellation stay independent of the two one-shot card animations.
+  function liftKings(frame, video, x, y) {
+    if (!frame.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timing = {duration: 1060, fill: 'both'};
+    const rect = frame.getBoundingClientRect();
+    const size = rect.width;
+    if (!size) return;
+    // Translate from the actual Rune hand in CSS points. Scans without
+    // a pairing sheet start with the hand centered in the viewfinder.
+    const dx = x > 0 ? x - rect.left - size / 2 : 0;
+    const dy = y > 0 ? y - rect.top - size / 2 : 0;
+    const table = document.createElement('div');
+    table.setAttribute('aria-hidden', 'true');
+    Object.assign(table.style, {position:'absolute', inset:'0', pointerEvents:'none', perspective:'750px'});
+    frame.append(table);
+    for (const right of [false, true]) {
+      const side = right ? 1 : -1;
+      const card = document.createElement('div');
+      Object.assign(card.style, {
+        position:'absolute', width:'50%', height:'100%', top:'0', left:right ? '50%' : '0',
+        border:'2px solid #f5edda', borderRadius:'16px', boxSizing:'border-box',
+        background:'#101113', color:'#f5edda',
+      });
+      const suit = right ? 'M0 7C-18-6-5-12 0-5C5-12 18-6 0 7Z'
+                         : 'M0-8C-18 5-5 10 0 4C5 10 18 5 0-8ZM0 4V9M-3 9H3';
+      const rank = '<path stroke="' + (right ? '#e8b649' : '#f5edda') +
+        '" d="M-6-30v17M6-30l-12 10 12 7M0 0' + suit + '"/>';
+      // Only fixed artwork is inserted here. No camera or pairing data.
+      card.innerHTML = `<svg viewBox="0 0 150 210" width="100%" height="100%" preserveAspectRatio="none"
+          fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+        <g transform="translate(18 42)">${rank}</g><g transform="translate(132 168) rotate(180)">${rank}</g>
+        <g transform="translate(15 47) scale(1.2)">
+          <path d="M4 28H96Q94 38 85 38H15Q6 38 4 28ZM31 28L39 9Q40 5 46 5H54Q60 5 61 9L69 28M34 21H66"/>
+          <path stroke-width="1.4" d="M33 27L37 22L41 27L45 22L49 27L53 22L57 27L61 22L65 27"/>
+          <path d="M29 38C25 88 75 88 71 38M28 44C19 44 22 56 30 56M72 44C81 44 78 56 70 56M41 48v3M59 48v3M44 62H56"/>
+          <g stroke="#e8b649" stroke-width="1.8">
+            <path d="M25 54V60m0 5v6m-2-2h2M75 54V60m0 5v6m2-2h-2M32 66Q50 104 68 66M45 87V84A5 5 0 0 1 55 84V87"/>
+            <circle cx="25" cy="62" r="2.7"/><circle cx="75" cy="62" r="2.7"/>
+            <path stroke-width="4" stroke-dasharray="1 6" d="M32 66Q50 104 68 66"/>
+            <rect x="44" y="86" width="12" height="10" rx="1" fill="#e8b649"/><path stroke="#101113" d="M50 90v2"/>
+          </g>
+        </g></svg>
+        <svg viewBox="0 0 150 210" width="100%" height="100%" preserveAspectRatio="none"
+          style="position:absolute;inset:0;background:#101113;border-radius:14px" fill="none" stroke="#e8b649" stroke-width="2">
+          <rect x="9" y="9" width="132" height="192" rx="10"/>
+          <g stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M75 17L132 105L75 193L18 105ZM75 30L123 105L75 180L27 105Z"/>
+          <path d="M18 58V35Q35 35 35 18H56M94 18H115Q115 35 132 35V58M18 152V175Q35 175 35 192H56M94 192H115Q115 175 132 175V152"/>
+          <path d="M29 68Q20 46 46 41Q56 41 51 50Q45 57 40 51M121 68Q130 46 104 41Q94 41 99 50Q105 57 110 51M29 142Q20 164 46 169Q56 169 51 160Q45 153 40 159M121 142Q130 164 104 169Q94 169 99 160Q105 153 110 159"/>
+          <path d="M75 48L80 61L75 72L70 61ZM75 162L80 149L75 138L70 149Z"/>
+          <circle cx="75" cy="105" r="35"/>
+          <path stroke="#f5edda" stroke-width="4" d="M47 106H103Q99 117 91 117H59Q51 117 47 106ZM62 106L69 87H81L88 106M66 98H84"/>
+          <path d="M62 124Q75 130 88 124"/>
+          </g>
+        </svg>`;
+      table.append(card);
+      const wait = right ? .055 : 0;
+      const start = `translate(${dx + side*(28-size/4)}px,${dy}px) rotateX(51.68deg) rotate(${side*.23}rad) scale(${120/size},${84/size})`;
+      const hand = `translate(${-side*9}%,0%) rotateX(0deg) rotate(${side*10}deg) scale(.81,.57)`;
+      card.animate([
+        {offset:0, transform:start, easing:'ease-in'},
+        {offset:.23+wait, transform:`translate(${dx*.32-side*size*.07}px,${dy*.32}px) rotateX(18deg) rotate(${side*9}deg) scale(.65,.46)`},
+        {offset:.34+wait, transform:`translate(${-side*5}%,0%) rotateX(89deg) rotate(${side*10}deg) scale(.78,.55)`, easing:'ease-out'},
+        {offset:.54+wait, transform:hand},
+        {offset:.77, transform:hand, easing:'ease-in-out',backgroundColor:'#101113',borderRadius:'16px',[right?'borderLeftColor':'borderRightColor']:'#f5edda'},
+        {offset:1, transform:'none', opacity:1, borderRadius:right?'0 16px 16px 0':'16px 0 0 16px',
+          backgroundColor:'transparent', [right?'borderLeftColor':'borderRightColor']:'transparent'},
+      ], timing);
+      card.lastElementChild.animate([{opacity:1},{opacity:1,offset:.34+wait},{opacity:0,offset:.341+wait},{opacity:0}], timing);
+      card.firstElementChild.animate([{opacity:1,offset:.79},{opacity:0,offset:.94},{opacity:0}], timing);
+    }
+    const rim = video.animate([{borderColor:'transparent'}, {borderColor:'transparent',offset:.975}, {borderColor:'#f5edda'}], timing);
+    const reveal = video.animate([{opacity:0},{opacity:0,offset:.82},{opacity:1,offset:.965},{opacity:1}], timing);
+    reveal.onfinish = () => { table.remove(); rim.cancel(); reveal.cancel(); };
+  }
+
+  async function scanQrCode(x, y) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Use your iPhone Camera app on the terminal QR, or paste the pairing URL.');
     }
-    const detector = new BarcodeDetector({ formats: ['qr_code'] });
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    let detector;
+    try {
+      detector = new BarcodeDetector({ formats: ['qr_code'] });
+    } catch {
+      // Safari may expose a camera without a native QR detector.
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      detector = {
+        detect(frame) {
+          const size = Math.min(frame.videoWidth, frame.videoHeight);
+          if (!size) return [];
+          const side = Math.min(720, size);
+          if (canvas.width !== side || canvas.height !== side) canvas.width = canvas.height = side;
+          ctx.drawImage(frame, (frame.videoWidth-size)/2, (frame.videoHeight-size)/2,
+            size, size, 0, 0, side, side);
+          const code = globalThis.jsQR(ctx.getImageData(0, 0, side, side).data, side, side);
+          return code ? [{ rawValue: code.data }] : [];
+        },
+      };
+    }
+    const camera = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     const overlay = document.createElement('div');
     Object.assign(overlay.style, {
-      position: 'fixed', inset: '0', background: 'rgba(5,6,8,0.92)', zIndex: '90',
+      position: 'fixed', inset: '0', background: '#0b0c0e', zIndex: '90',
       display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px',
       fontFamily: 'system-ui, sans-serif', color: '#e8e8e8',
     });
     const video = document.createElement('video');
     video.playsInline = true;
     video.muted = true;
-    video.srcObject = stream;
-    Object.assign(video.style, { width: 'min(82vw, 320px)', borderRadius: '16px', border: '1px solid #3f3f46' });
+    const frame = document.createElement('div');
+    Object.assign(frame.style, {
+      position:'relative', width:'min(82vw, 320px, 64dvh)', aspectRatio:'1', flexShrink:'0',
+    });
+    Object.assign(video.style, {
+      width:'100%', height:'100%', objectFit:'cover', borderRadius:'16px',
+      boxSizing:'border-box', border:'2px solid #f5edda',
+    });
+    frame.append(video);
+    const title = document.createElement('strong');
+    title.textContent = 'Scan the pairing QR code';
     const cancel = document.createElement('button');
     cancel.textContent = 'Cancel Scan';
     Object.assign(cancel.style, {
       padding: '10px 18px', borderRadius: '10px', border: '1px solid #3f3f46',
       background: '#161616', color: '#e8e8e8', fontSize: '14px',
     });
-    overlay.append(video, cancel);
+    overlay.append(title, frame, cancel);
     document.body.appendChild(overlay);
-    await video.play();
+    try {
+      liftKings(frame, video, x, y);
+      if (frame.childElementCount > 1) {
+        overlay.animate([{backgroundColor:'rgba(11,12,14,.4)'},{backgroundColor:'#0b0c0e'}], 100);
+      }
+    } catch {
+      frame.replaceChildren(video);
+      video.getAnimations?.().forEach(a => a.cancel());
+    }
     return await new Promise((resolve, reject) => {
       let done = false;
+      let stream;
       const cleanup = () => {
         done = true;
-        stream.getTracks().forEach((t) => t.stop());
+        stream?.getTracks().forEach(t => t.stop());
         overlay.remove();
       };
       cancel.onclick = () => { cleanup(); reject(new Error('Scan cancelled')); };
@@ -378,13 +766,36 @@
             return;
           }
         } catch { /* ignore frame error */ }
-        requestAnimationFrame(tick);
+        setTimeout(tick, 120);
       };
-      requestAnimationFrame(tick);
+      camera.then(async capture => {
+        stream = capture;
+        if (done) { cleanup(); return; }
+        video.srcObject = stream;
+        await video.play();
+        if (!done) requestAnimationFrame(tick);
+      }).catch(error => { cleanup(); reject(error); });
     });
   }
 
   globalThis.stBridge = {
+    selectionTick() {
+      try { globalThis.navigator?.vibrate?.(8); } catch { /* Optional device feedback. */ }
+    },
+    setVaultOpen: open => { vaultOpen = open; if (open && document.hidden) shut(); },
+    startProtected, lockSettings, lockEnabled, appearance, darkMode, setAppearance,
+    newId: () => crypto.randomUUID(),
+    finishSetup() { try { sessionStorage.setItem('sudoloco.setup','push'); } catch {} },
+    resumeSetup() {
+      try {
+        const resume = sessionStorage.getItem('sudoloco.setup') === 'push';
+        sessionStorage.removeItem('sudoloco.setup');
+        return resume;
+      } catch { return false; }
+    },
+    setPhoneToken: token => { phoneToken = token; },
+    pairedHosts, activateHost, rememberHost, deviceSeed,
+    auditKey: node => profiles().find(h => h.node === node)?.auditKey || '',
     webauthnAssert,
     enrollPasskey,
     pushSubscribe,
@@ -398,11 +809,24 @@
     decryptEnvelope,
     // voxl Live Peek: Rust drives the overlay canvas through these.
     streamLayout: (x, y, w, h) => voxlRectCss(x, y, w, h),
+    streamViewer: voxlViewer,
     streamFrame: voxlFrame,
+    paintCount: () => voxl?.painted ?? 0,
     streamHide: () => {
       if (!voxl) return;
       voxl.allowInput = false;
-      voxl.lastSeq = 0;
+      voxl.lastSeq = -1;
+      voxl.epoch++;
+      voxl.painted = 0;
+      voxl.area = null;
+      if (voxl.layer) {
+        document.body.appendChild(voxl.canvas);
+        voxl.layer.remove();
+        voxl.layer = voxl.viewer = null;
+        voxl.rotated = false;
+        Object.assign(voxl.canvas.style, {position:'fixed', transform:'none'});
+      }
+      voxl.canvas.getContext('2d')?.clearRect(0, 0, voxl.canvas.width, voxl.canvas.height);
       try { voxl.decoder?.close(); } catch { /* already closed */ }
       voxl.decoder = null;
       voxl.decoderCodec = null;
@@ -412,6 +836,7 @@
     streamSetInput: (enabled) => {
       if (!voxl) { if (!enabled) return; voxlEnsure(); }
       voxl.allowInput = Boolean(enabled);
+      if (voxl.viewer) voxlClip();
       voxl.canvas.style.pointerEvents = voxl.allowInput ? 'auto' : 'none';
     },
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

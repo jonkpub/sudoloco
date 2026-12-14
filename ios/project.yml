@@ -1,0 +1,19 @@
+name: SudoLocoPreview
+packages:
+  RuneView:
+    path: Generated/RuneView
+targets:
+  SudoLocoPreview:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources: [Preview]
+    dependencies:
+      - package: RuneView
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.sudoloco.preview
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Preview/Bridge.h
+        SWIFT_VERSION: "5.0"

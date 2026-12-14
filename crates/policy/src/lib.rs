@@ -290,6 +290,7 @@ mod tests {
 
     fn sample_notif(app: &str, summary: &str) -> DesktopNotification {
         DesktopNotification {
+            icon_png: None,
             id: "n-1".into(),
             host_id: "h-1".into(),
             app_name: app.into(),

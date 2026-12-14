@@ -159,6 +159,7 @@ pub struct SudoRequestPayload {
 #[serde(rename_all = "snake_case")]
 pub enum DecisionMethod {
     FaceIdIroh,
+    LocalFingerprint,
     DeniedByUser,
     Timeout,
     OfflineFailFast,
@@ -198,6 +199,8 @@ pub enum NotificationPriority {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesktopNotification {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_png: Option<String>,
     pub id: String,
     pub host_id: String,
     pub app_name: String,
@@ -276,6 +279,34 @@ impl Default for NotificationRules {
     }
 }
 
+/// Only desktop delivery preferences can be changed through this message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryChange {
+    Forward(bool),
+    Quiet(QuietHours),
+    App { name: String, rule: AppRule },
+}
+
+impl DeliveryChange {
+    pub fn apply(self, rules: &mut NotificationRules) -> bool {
+        match self {
+            Self::Forward(enabled) => rules.forward_enabled = enabled,
+            Self::Quiet(q) if q.start_hour < 24 && q.end_hour < 24 && q.start_hour != q.end_hour =>
+                rules.quiet_hours = Some(q),
+            Self::App { name, rule } => {
+                let name = name.trim();
+                if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) { return false; }
+                let key = rules.app_rules.keys().find(|s| s.eq_ignore_ascii_case(name)).cloned();
+                if key.is_none() && rules.app_rules.len() >= 512 { return false; }
+                rules.app_rules.insert(key.unwrap_or_else(|| name.to_owned()), rule);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 impl NotificationRules {
     pub fn classify_app(&self, app_name: &str) -> AppRule {
         let key = app_name.trim().to_ascii_lowercase();
@@ -327,6 +358,18 @@ pub enum IrohMessage {
         peer_name: String,
         protocol_version: u8,
     },
+    /// Host-to-phone events on a pinned auth connection.
+    HostStatus { #[serde(default)] view_only: bool, armed: bool, rules: Box<NotificationRules>, phone_token: Option<String> },
+    ChangeDelivery { change: DeliveryChange },
+    DeliverySaved { rules: Box<NotificationRules> },
+    FeedHistoryRequest,
+    EarlierActivity { before_id: u64, before_seq: u64 },
+    DecisionPoll { ids: Vec<String> },
+    FeedHistory { notifications: Vec<DesktopNotification>, audits: Vec<AuditRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<(u64, u64)> },
+    HostNotification { notification: DesktopNotification },
+    HostAudit { record: Box<AuditRecord> },
     PendingRequests {
         requests: Vec<SudoRequestPayload>,
     },
@@ -382,6 +425,7 @@ pub enum IrohMessage {
         max_width: u16,
     },
     StreamStop,
+    StreamUnavailable,
     StreamFrame {
         seq: u64,
         ts_us: u64,

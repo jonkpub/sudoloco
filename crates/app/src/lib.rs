@@ -29,8 +29,9 @@ pub mod net_wasm;
 
 pub use state::{App, SCENES};
 
-fn spec() -> rune::AppSpec<App> {
+pub fn spec() -> rune::AppSpec<App> {
     rune::AppSpec {
+        #[cfg(not(target_arch = "wasm32"))]
         scenes: SCENES,
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,

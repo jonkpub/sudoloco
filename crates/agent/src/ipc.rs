@@ -216,6 +216,17 @@ async fn dispatch(
     shell_manager: &mut ShellManager,
     msg: AgentIpcMessage,
 ) -> anyhow::Result<()> {
+    // The preview service accepts only alerts and on-demand active-window viewing.
+    if std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1")
+        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_) | AgentIpcMessage::StreamStop
+            | AgentIpcMessage::StreamStart { mode: sudo_touch_protocol::StreamMode::ActiveWindow, .. })
+    {
+        return Ok(());
+    }
+    if std::env::var("SUDOLOCO_NOTIFICATIONS_ONLY").as_deref() == Ok("1")
+        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_)) {
+        return Ok(());
+    }
     match msg {
         AgentIpcMessage::RulesUpdated(rules) => {
             log_info("rules updated by sudo-touchd");
@@ -414,6 +425,7 @@ mod tests {
     async fn frame_round_trip_all_message_kinds() {
         let messages = vec![
             AgentIpcMessage::NotificationEvent(sudo_touch_protocol::DesktopNotification {
+                icon_png: None,
                 id: "n1".into(),
                 host_id: "semac".into(),
                 app_name: "Firefox".into(),

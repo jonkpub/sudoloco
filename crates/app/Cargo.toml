@@ -8,7 +8,12 @@ description = "sudo-touch PWA: Rune UI (wasm32 + native headless previews), iroh
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+design-lab = ["rune-knobs/panel"]
+
 [dependencies]
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
 sudo-touch-protocol = { workspace = true }
 # Phase 4: in-app `psychoscript` policy dry-runs (`evaluate_notification_policy` /
 # `evaluate_sudo_policy`) — pure interpreter, so the same code runs natively in
@@ -33,7 +38,7 @@ iroh = { workspace = true, features = ["tls-ring"] }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 js-sys = { workspace = true }
-web-sys = { workspace = true, features = ["Window", "Navigator", "ServiceWorkerContainer", "ServiceWorkerRegistration", "console"] }
+web-sys = { workspace = true, features = ["Window", "Storage", "Navigator", "ServiceWorkerContainer", "ServiceWorkerRegistration", "console"] }
 # Only the parts of tokio that exist on the browser target: channels between the
 # iroh client task (spawn_local) and the UI loop. No rt/net/process here.
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
@@ -41,3 +46,6 @@ tokio = { version = "1", default-features = false, features = ["sync", "macros"]
 [[bin]]
 name = "headless_preview"
 path = "src/bin/headless_preview.rs"
+
+[build-dependencies]
+png = "0.18.1"

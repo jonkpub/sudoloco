@@ -29,9 +29,19 @@ test -d "dist/web/snippets" || { echo "missing dist/web/snippets" >&2; exit 1; }
 
 echo "==> 5/7 Headless Rune preview renders"
 cargo run -p sudo-touch-app --bin headless_preview
-for img in feed.png audit.png deadbolt.png settings.png live_peek.png shell.png setup.png install_pwa.png; do
+for img in activity.png feed.png audit.png deadbolt.png settings.png live_peek.png shell.png setup.png install_pwa.png; do
     test -s "target/preview/$img" || { echo "missing target/preview/$img" >&2; exit 1; }
 done
+
+node scripts/browser-bridge.test.mjs
+node scripts/push-frame.test.mjs
+if command -v jq >/dev/null && command -v qrencode >/dev/null; then
+    cargo build -p sudo-touchd --bin sudo-touchd
+    ./scripts/check-widget.sh
+fi
+if command -v omarchy >/dev/null; then
+    omarchy plugin validate "$root/desktop-plugin/jon.sudoloco"
+fi
 
 echo "==> 6/7 Cloudflare Worker typecheck, tests & cf build"
 (

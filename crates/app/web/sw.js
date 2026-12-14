@@ -15,6 +15,7 @@ const SHELL = [
   './icon-512x512.png',
   './icon-512x512-maskable.png',
   './apple-touch-icon.png',
+  './jsQR.js',
   './bridge.js',
   './app.js',
   './app_bg.wasm',
@@ -38,7 +39,7 @@ async function applyAppBadge(count) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await Promise.allSettled(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' }))));
+    await Promise.all(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' }))));
     await self.skipWaiting();
   })());
 });
@@ -46,7 +47,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k.startsWith('sudoloco-') && k !== CACHE).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -57,19 +58,9 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
 
   event.respondWith((async () => {
-    const cached = await caches.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
-    if (cached) {
-      event.waitUntil((async () => {
-        try {
-          const fresh = await fetch(event.request, { cache: 'reload' });
-          if (fresh && fresh.ok) {
-            const cache = await caches.open(CACHE);
-            await cache.put(event.request, fresh.clone());
-          }
-        } catch { /* offline: cached shell */ }
-      })());
-      return cached;
-    }
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
+    if (cached) return cached;
     return fetch(event.request);
   })());
 });
@@ -92,23 +83,25 @@ self.addEventListener('push', (event) => {
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
       client.postMessage(wake);
-      if ('focus' in client) return client.focus();
     }
     return self.registration.showNotification('sudoloco', {
       body: wake.kind === 'sudo' ? 'A sudo approval is waiting.' : 'New activity on your host.',
       icon: './icon-192x192.png',
       badge: './icon-192x192.png',
       tag: `sudo-touch-${wake.kind}`,
-      silent: wake.kind !== 'sudo',
+      silent: false,
     });
   })());
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {
     for (const client of clients) {
-      if ('focus' in client) return client.focus();
+      if ('focus' in client) {
+        await client.focus();
+        return client.navigate('./');
+      }
     }
     return self.clients.openWindow('./');
   }));

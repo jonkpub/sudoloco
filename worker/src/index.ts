@@ -34,9 +34,50 @@ const MAX_JSON_BODY = 256 * 1024; // 256 KiB for envelope-carrying JSON
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024; // 8 MiB encrypted WebP/JPEG
 const R2_KEY_PATTERN = /^screenshots\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\.enc$/;
 
+// These credentials authorize relay operations only. They never decide sudo.
+// Both bindings may be parallel JSON maps of stable account IDs to relay
+// tokens. A plain pair retains the original single-owner hub on upgrades.
+function accountFor(request: Request, url: URL, env: Env): string | null {
+  if (url.searchParams.has("hub")) return null;
+  const parse = (value: string): Record<string, string> => {
+    if (!value) throw new Error("Missing relay binding");
+    if (!value.trimStart().startsWith("{")) return { [DEFAULT_HUB]: value };
+    return JSON.parse(value);
+  };
+  const enc = new TextEncoder();
+  const supplied = enc.encode(request.headers.get("Authorization") ?? "");
+  const seen = new Set<string>();
+  let account: string | null = null;
+  try {
+    const hosts = parse(env.SUDO_TOUCH_HOST_TOKEN);
+    const phones = parse(env.SUDO_TOUCH_PHONE_TOKEN);
+    if (Object.keys(hosts).length !== Object.keys(phones).length) return null;
+    for (const [id, host] of Object.entries(hosts)) {
+      if (!isOpaqueId(id, 64) || !Object.hasOwn(phones, id)) return null;
+      const phone = phones[id];
+      for (const secret of [host, phone]) {
+        if (typeof secret !== "string" || secret.length < 32 || seen.has(secret)) return null;
+        seen.add(secret);
+        const expected = enc.encode("Bearer " + secret);
+        if (supplied.length !== expected.length || !crypto.subtle.timingSafeEqual(supplied, expected)) continue;
+        const allowed = secret === host ||
+          (request.method === "GET" && ["/api/push/vapid", "/api/notifications", "/api/audit"].includes(url.pathname)) ||
+          (request.method === "POST" && ["/api/push/subscribe", "/api/push/wake", "/api/sandbox/check"].includes(url.pathname));
+        if (allowed) account = id;
+      }
+    }
+  } catch { return null; }
+  return account;
+}
+
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      const account = accountFor(request, url, env);
+      if (!account) return jsonError(401, "unauthorized");
+      url.searchParams.set("hub", account);
+    }
     if (url.pathname === "/api/ws") return handleWebSocketUpgrade(request, env, url);
     if (url.pathname.startsWith("/api/")) return handleApi(request, env, url);
     // Everything else is the static PWA from ../dist/web.
@@ -81,7 +122,10 @@ async function handleWebSocketUpgrade(request: Request, env: Env, url: URL): Pro
   // Sockets are not RPC-serializable: the DO completes the upgrade in its
   // own fetch() and returns the 101 carrying the client half. Hibernation
   // tags keep the role/host association out of memory entirely.
-  return hubStub(env, url).fetch(request);
+  const headers = new Headers(request.headers);
+  headers.delete("Authorization");
+  headers.delete("Cookie");
+  return hubStub(env, url).fetch(new Request(request.url, { headers }));
 }
 
 // ---------------------------------------------------------------------------
@@ -102,14 +146,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       hostname: "string",
       iroh_node_id: "string",
       pubkey: "string",
-    });
+    }, { audit_seq: "number", audit_hash: "string" });
     if (!check.ok) return check.response;
     const { host_id, hostname, iroh_node_id, pubkey } = check.value;
     if (!isOpaqueId(host_id, 128)) return jsonError(400, "invalid_host_id");
     if (hostname.length > 256 || iroh_node_id.length > 128 || pubkey.length > 128) {
       return jsonError(400, "field_too_long");
     }
-    const result = await stub.registerHost({ host_id, hostname, iroh_node_id, pubkey });
+    const { audit_seq, audit_hash } = check.value;
+    if (audit_seq != null || audit_hash != null) {
+      if (!Number.isSafeInteger(audit_seq) || !audit_seq || audit_seq < 1 || !audit_hash || !isSha256Hex(audit_hash)) {
+        return jsonError(400, "invalid_audit_anchor");
+      }
+    }
+    const result = await stub.registerHost({ host_id, hostname, iroh_node_id, pubkey, audit_seq, audit_hash });
     return json({ ok: true, host_id, ...result });
   }
 
@@ -248,7 +298,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (pathname === "/api/notifications" && method === "GET") {
     const beforeIdRaw = url.searchParams.get("before_id");
+    const hostId = url.searchParams.get("hostId");
+    if (hostId != null && !isOpaqueId(hostId, 128)) return jsonError(400, "invalid_host_id");
     const page = await stub.getNotifications({
+      hostId,
       beforeId: beforeIdRaw != null ? intParam(url, "before_id", 0, Number.MAX_SAFE_INTEGER, 0) : null,
       limit: intParam(url, "limit", 1, 200, 50),
     });

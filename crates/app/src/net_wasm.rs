@@ -28,6 +28,30 @@ use sudo_touch_protocol::{
 };
 
 use iroh::{Endpoint, EndpointAddr, endpoint::presets};
+
+// Private builds can route every lane through a known relay without public lookup.
+// The QR-pinned node identity is still verified by QUIC.
+fn pinned_relay() -> Result<Option<iroh::RelayUrl>, String> {
+    option_env!("SUDOLOCO_BROWSER_RELAY")
+        .map(|url| url.parse().map_err(|_| "Invalid relay URL".to_string()))
+        .transpose()
+}
+
+fn browser_endpoint() -> Result<iroh::endpoint::Builder, String> {
+    Ok(match pinned_relay()? {
+        Some(relay) => Endpoint::builder(presets::Minimal)
+            .relay_mode(iroh::RelayMode::custom([relay])),
+        None => Endpoint::builder(presets::N0),
+    })
+}
+
+fn host_addr(id: iroh::EndpointId) -> Result<EndpointAddr, String> {
+    let addr = EndpointAddr::new(id);
+    Ok(match pinned_relay()? {
+        Some(relay) => addr.with_relay_url(relay),
+        None => addr,
+    })
+}
 use iroh::endpoint::{Connection, PathId};
 
 use crate::bridge;
@@ -44,7 +68,12 @@ thread_local! {
 }
 
 /// Commands the UI posts to the client task.
+pub fn change_delivery(net: &NetHandle, change: sudo_touch_protocol::DeliveryChange) -> bool {
+    net.tx.send(Cmd::Delivery(change)).is_ok()
+}
+
 enum Cmd {
+    Delivery(sudo_touch_protocol::DeliveryChange),
     Approve { request_id: String, challenge_b64: String },
     Deny { request_id: String, reason: Option<String> },
     VaultUnlock,
@@ -60,13 +89,6 @@ enum Cmd {
     ShellOpen { session_id: String, cols: u16, rows: u16, command: Option<String> },
     ShellInput { session_id: String, data_b64: String },
     ShellClose { session_id: String },
-    /// Pairing completion over `/sudo-touch/auth/1`.
-    PairComplete {
-        pairing_token: String,
-        device_name: String,
-        webauthn_cred_id: Option<String>,
-        webauthn_pubkey_b64: Option<String>,
-    },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
     VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
     Ping,
@@ -84,34 +106,270 @@ pub struct NetHandle {
 pub fn connect(node_id: &str, app: rune::AppHandle<App>) -> NetHandle {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Cmd>();
     let node = node_id.to_string();
-    let err_handle = app.clone();
+
     let handle = NetHandle { tx };
     // The JS-exported `stream_input_event` forwards remote input through this
     // stashed clone (it cannot reach `App::net` from a free function).
     NET.with(|n| *n.borrow_mut() = Some(handle.clone()));
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = run(node, app, rx).await {
-            err_handle.update(move |s, tx| {
+        let mut receiver = rx;
+        loop {
+            if run(node.clone(), app.clone(), &mut receiver).await.is_ok() { break; }
+            bridge::set_phone_token("");
+            app.update(move |s, tx| {
+                s.pending.clear();
+                if s.stream.active {
+                    s.end_stream(false);
+                    s.stream.blocked_reason = Some("Computer disconnected. Retry once it reconnects.".into());
+                }
+                s.sync_app_badge();
+                let lost_connection = !matches!(s.link, Link::Offline { .. });
+                s.lock_vault();
                 s.link = Link::Offline { fail_fast: s.rules.fail_fast_offline };
-                s.show_toast(format!("iroh: {e}"));
+                if let Some(host) = s.hosts.first_mut() { host.link = s.link; }
+                if lost_connection { s.show_toast("Reconnecting to host…"); }
                 tx.instant();
             });
+            bridge::sleep(3000.0).await;
+            // Never replay an approval, vault or input command after disconnect.
+            while receiver.try_recv().is_ok() {}
         }
     });
     handle
 }
 
+/// Each additional device has its own pinned identity and read-only event loop.
+/// Never route a secondary connection into the selected device's command handler.
+pub fn watch_host(node: String, app: rune::AppHandle<App>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            let _ = observe(&node, &app).await;
+            let id = node.clone();
+            app.update(move |s, tx| {
+                s.other_requests.remove(&id);
+                if let Some(h) = s.hosts.iter_mut().find(|h| h.node_id == id) {
+                    h.link = Link::Offline { fail_fast: false };
+                }
+                s.sync_app_badge();
+                tx.instant();
+            });
+            bridge::sleep(5000.0).await;
+        }
+    });
+}
+
+// One page at connection time. Older pages are fetched only on demand.
+fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
+    secondary: Option<ed25519_dalek::VerifyingKey>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let (sender, mut clicks) = tokio::sync::mpsc::channel(1);
+        let (refresh, mut pulls) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(1);
+        let peer = node.clone();
+        app.update(move |s, _| { s.inbox.latest.insert(peer, refresh); });
+        let mut page = None;
+        let mut done: Option<tokio::sync::oneshot::Sender<bool>> = None;
+        let mut query = IrohMessage::FeedHistoryRequest;
+        loop {
+            let result = tokio::select! {
+                _ = conn.closed() => break,
+                _ = bridge::sleep(12000.0) => None,
+                response = exchange(&conn, &query, 8 << 20) =>
+                    response.ok().and_then(|bytes| serde_json::from_slice::<IrohMessage>(&bytes).ok()),
+            };
+            let source = node.clone();
+            let load = sender.clone();
+            if let Some(IrohMessage::FeedHistory { notifications, mut audits, next }) = result {
+                let older = matches!(query, IrohMessage::EarlierActivity { .. });
+                // Refresh the head without rewinding an existing pagination cursor.
+                if done.is_none() || page.is_none() { page = next; }
+                let has_earlier = page.is_some();
+                audits.sort_by_key(|a| a.seq);
+                app.update(move |s, tx| {
+                    if secondary.is_none() && s.host.node_id != source { return; }
+                    if has_earlier { s.inbox.earlier.insert(source.clone(), load); }
+                    else { s.inbox.earlier.remove(&source); }
+                    for mut notification in notifications {
+                        notification.host_id = source.clone();
+                        s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
+                    }
+                    for record in audits {
+                        if secondary.is_none() && !older {
+                            s.accept_audit(record);
+                        } else if let Some(key) = secondary.or(s.audit_key)
+                            && sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_ok() {
+                            if let Some(rows) = s.other_requests.get_mut(&source) {
+                                rows.retain(|r| r.0 != record.request.id);
+                            }
+                            s.record_outcome(&record, source.clone());
+                        }
+                    }
+                    s.sync_app_badge();
+                    tx.instant();
+                });
+                if let Some(reply) = done.take() { let _ = reply.send(true); }
+            } else if let Some(reply) = done.take() {
+                let _ = reply.send(false);
+            } else {
+                app.update(move |s, tx| {
+                    s.inbox.earlier.insert(source, load);
+                    s.show_toast("History unavailable. Tap Load earlier activity to retry.");
+                    tx.instant();
+                });
+            }
+            query = tokio::select! {
+                _ = conn.closed() => break,
+                Some(reply) = pulls.recv() => {
+                    done = Some(reply);
+                    IrohMessage::FeedHistoryRequest
+                }
+                _ = clicks.recv() => match page.clone() {
+                    Some((before_id, before_seq)) => IrohMessage::EarlierActivity { before_id, before_seq },
+                    None => IrohMessage::FeedHistoryRequest,
+                },
+            };
+        }
+    });
+}
+
+// Push is the fast path. Read encrypted history through the paired host only
+// while a challenge is outstanding. An empty result never resolves a request.
+fn poll_decisions(conn: Connection, app: rune::AppHandle<App>, node: String,
+    secondary: Option<ed25519_dalek::VerifyingKey>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            tokio::select! {
+                _ = conn.closed() => break,
+                _ = bridge::sleep(4000.0) => {}
+            }
+            let (send, receive) = tokio::sync::oneshot::channel::<Vec<String>>();
+            let source = node.clone();
+            app.update(move |s, _| {
+                let ids = if secondary.is_some() {
+                    s.other_requests.get(&source).into_iter().flatten().take(64).map(|r| r.0.clone()).collect()
+                } else if s.host.node_id == source {
+                    s.pending.iter().take(64).map(|p| p.request.id.clone()).collect()
+                } else { vec![] };
+                let _ = send.send(ids);
+            });
+            let Ok(ids) = receive.await else { break };
+            if ids.is_empty() { continue; }
+            let poll = IrohMessage::DecisionPoll { ids };
+            let bytes = tokio::select! {
+                _ = bridge::sleep(5000.0) => continue,
+                result = exchange(&conn, &poll, 8 << 20) => result,
+            };
+            let Ok(bytes) = bytes else { continue };
+            let Ok(IrohMessage::FeedHistory { mut audits, .. }) = serde_json::from_slice(&bytes) else { continue };
+            audits.sort_by_key(|a| a.seq);
+            let source = node.clone();
+            app.update(move |s, tx| {
+                for record in audits {
+                    if let Some(key) = secondary {
+                        if sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
+                        if let Some(rows) = s.other_requests.get_mut(&source) {
+                            rows.retain(|r| r.0 != record.request.id);
+                        }
+                        s.record_outcome(&record, source.clone());
+                    } else if s.host.node_id == source { s.accept_audit(record); }
+                }
+                s.sync_app_badge();
+                tx.instant();
+            });
+        }
+    });
+}
+
+async fn observe(node: &str, app: &rune::AppHandle<App>) -> Result<(), String> {
+    let id = node.parse().map_err(|_| "Invalid node")?;
+    let key = parse_audit_key(&bridge::audit_key(node).map_err(|_| "Missing key")?)?;
+    let seed = bridge::device_seed(node).map_err(|_| "Missing identity")?;
+    let endpoint = browser_endpoint()?.secret_key(device_key(&seed)?)
+        .bind().await.map_err(|_| "Endpoint unavailable")?;
+    let conn = endpoint.connect(host_addr(id)?, IROH_ALPN_AUTH).await.map_err(|_| "Offline")?;
+    let hello = IrohMessage::Hello { peer_name: "sudoLoco activity".into(), protocol_version: 1 };
+    if !matches!(request(&conn, &hello).await?, Some(IrohMessage::HostStatus { .. })) {
+        return Err("Unpaired".into());
+    }
+    let name = node.to_owned();
+    let rtt_ms = conn.rtt(PathId::ZERO).map(|d| d.as_millis() as u32).unwrap_or_default();
+    app.update(move |s, tx| {
+        s.record_beat(&name, bridge::now_fractional());
+        if let Some(h) = s.hosts.iter_mut().find(|h| h.node_id == name) {
+            h.link = Link::Direct { rtt_ms };
+        }
+        tx.instant();
+    });
+    poll_decisions(conn.clone(), app.clone(), node.to_owned(), Some(key));
+    history_pages(conn.clone(), app.clone(), node.to_owned(), Some(key));
+    loop {
+        let (mut send, mut recv) = tokio::select! {
+            stream = conn.accept_bi() => stream.map_err(|_| "Closed")?,
+            _ = bridge::sleep(10000.0) => {
+                let ping = IrohMessage::Ping { ts: bridge::now_secs() };
+                let reply = tokio::select! {
+                    result = request(&conn, &ping) => result?,
+                    _ = bridge::sleep(6000.0) => return Err("Host timed out".into()),
+                };
+                if !matches!(reply, Some(IrohMessage::Pong { .. })) { return Err("Missing pong".into()); }
+                let source = node.to_owned();
+                let rtt = conn.rtt(PathId::ZERO).map(|d| d.as_millis() as u32);
+                app.update(move |s, tx| {
+                    s.record_beat(&source, bridge::now_fractional());
+                    if let (Some(h), Some(rtt_ms)) = (s.hosts.iter_mut().find(|h| h.node_id == source), rtt) {
+                        h.link = Link::Direct { rtt_ms };
+                    }
+                    tx.instant();
+                });
+                continue;
+            }
+        };
+        let _ = send.finish();
+        let bytes = recv.read_to_end(1 << 20).await.map_err(|_| "Read failed")?;
+        let Ok(msg) = serde_json::from_slice::<IrohMessage>(&bytes) else { continue; };
+        let source = node.to_owned();
+        app.update(move |s, tx| {
+            s.record_beat(&source, bridge::now_fractional());
+            let (notes, records) = match msg {
+                IrohMessage::PendingRequests { requests } => {
+                    let now = bridge::now_secs();
+                    s.other_requests.insert(source.clone(), requests.into_iter()
+                        .filter(|r| r.expires_at > now).map(|r| (r.id, r.command, r.expires_at)).collect());
+                    (vec![], vec![])
+                }
+                IrohMessage::HostNotification { notification } => (vec![notification], vec![]),
+                IrohMessage::HostAudit { record } => (vec![], vec![*record]),
+                _ => return,
+            };
+            for mut notification in notes {
+                notification.host_id = source.clone();
+                s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
+            }
+            for record in records {
+                if sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
+                if let Some(rows) = s.other_requests.get_mut(&source) {
+                    rows.retain(|r| r.0 != record.request.id);
+                }
+                s.record_outcome(&record, source.clone());
+            }
+            s.sync_app_badge();
+            tx.instant();
+        });
+    }
+}
+
 async fn run(
     node_id: String,
     app: rune::AppHandle<App>,
-    mut rx: tokio::sync::mpsc::UnboundedReceiver<Cmd>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Cmd>,
 ) -> Result<(), String> {
     let endpoint_id: iroh::EndpointId = node_id
         .parse()
         .map_err(|e| format!("invalid pinned NodeID {node_id:?}: {e}"))?;
 
     // The browser endpoint advertises all three ALPN lanes on one UDP/relay identity.
-    let endpoint = Endpoint::builder(presets::N0)
+    let seed = bridge::device_seed(&node_id).map_err(|_| "Device identity unavailable")?;
+    let endpoint = browser_endpoint()?
+        .secret_key(device_key(&seed)?)
         .alpns(vec![
             IROH_ALPN_AUTH.to_vec(),
             IROH_ALPN_STREAM.to_vec(),
@@ -122,36 +380,59 @@ async fn run(
         .map_err(|e| format!("endpoint bind failed: {e}"))?;
 
     let auth_conn = endpoint
-        .connect(EndpointAddr::new(endpoint_id), IROH_ALPN_AUTH)
+        .connect(host_addr(endpoint_id)?, IROH_ALPN_AUTH)
         .await
         .map_err(|e| format!("auth lane dial failed: {e}"))?;
 
-    publish_link(&auth_conn, &app);
+    let audit_key = parse_audit_key(&bridge::audit_key(&node_id).map_err(|_| "Missing audit key")?)?;
+    app.update(move |s, _| s.audit_key = Some(audit_key));
 
     // Handshake: identify ourselves on the auth lane.
     let hello = IrohMessage::Hello { peer_name: "sudo-touch PWA".into(), protocol_version: 1 };
-    match request(&auth_conn, &hello).await {
-        Ok(reply) => {
-            if let Some(reply) = reply {
-                apply_event(&app, &auth_conn, reply);
-            }
+    match request(&auth_conn, &hello).await? {
+        Some(status @ IrohMessage::HostStatus { .. }) => {
+            publish_link(&auth_conn, &app);
+            apply_event(&app, &auth_conn, status);
         }
-        Err(e) => return Err(format!("handshake failed: {e}")),
+        _ => return Err("Host did not confirm pairing. Check host version or pair again.".into()),
     }
 
     // Host-pushed events (new sudo challenges, ContextBlob, VmTeleport) arrive on auth_conn.
-    wasm_bindgen_futures::spawn_local(accept_loop(auth_conn.clone(), app.clone()));
+    wasm_bindgen_futures::spawn_local(accept_loop(auth_conn.clone(), app.clone(), true));
 
+    poll_decisions(auth_conn.clone(), app.clone(), node_id.clone(), None);
+    history_pages(auth_conn.clone(), app.clone(), node_id.clone(), None);
     let mut stream_conn: Option<Connection> = None;
     let mut vault_conn: Option<Connection> = None;
 
     // UI commands routed strictly to their dedicated ALPN lane.
-    while let Some(cmd) = rx.recv().await {
+    let mut last_ping = bridge::now_secs();
+    loop {
+        let cmd = tokio::select! {
+            _ = auth_conn.closed() => return Err("Disconnected".into()),
+            _ = bridge::sleep(5000.0) => {
+                let now = bridge::now_secs();
+                if now.saturating_sub(last_ping) >= 10 {
+                    last_ping = now;
+                    let ping = IrohMessage::Ping { ts: now };
+                    tokio::select! {
+                        result = request(&auth_conn, &ping) => {
+                            if let Some(IrohMessage::Pong { .. }) = result? {
+                                publish_link(&auth_conn, &app);
+                            }
+                        }
+                        _ = bridge::sleep(6000.0) => return Err("Host timed out".into()),
+                    }
+                }
+                continue;
+            }
+            cmd = rx.recv() => match cmd { Some(c) => c, None => break },
+        };
         match cmd {
             Cmd::Approve { request_id, challenge_b64 } => {
                 // Face ID first: the assertion is produced by the browser's
                 // platform authenticator, then shipped strictly over the auth lane.
-                let assertion = bridge::webauthn_assert(&challenge_b64, "sudo-touch").await;
+                let assertion = bridge::webauthn_assert(&challenge_b64, &node_id).await;
                 let msg = match assertion {
                     Ok(json) => {
                         let fields: serde_json::Value =
@@ -186,9 +467,22 @@ async fn run(
                 }
             }
             Cmd::ContextFetch { request_id } => {
-                let msg = IrohMessage::ContextFetch { request_id };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
+                let msg = IrohMessage::ContextFetch { request_id: request_id.clone() };
+                match exchange(&auth_conn, &msg, 12 << 20).await {
+                    Ok(bytes) if !bytes.is_empty() => {
+                        for line in bytes.split(|&b| b == b'\n').take(128) {
+                            if let Ok(chunk @ IrohMessage::ContextBlob { .. }) = serde_json::from_slice(line) {
+                                apply_event(&app, &auth_conn, chunk);
+                            }
+                        }
+                    }
+                    _ => app.update(move |s, tx| {
+                        if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
+                            p.screenshot_revealed = false;
+                        }
+                        s.show_toast("No capture available from this host");
+                        tx.instant();
+                    }),
                 }
             }
             Cmd::VmResume { vm_id, snapshot_b64, approved, reason } => {
@@ -197,22 +491,21 @@ async fn run(
                     apply_event(&app, &auth_conn, reply);
                 }
             }
-            Cmd::PairComplete {
-                pairing_token,
-                device_name,
-                webauthn_cred_id,
-                webauthn_pubkey_b64,
-            } => {
-                let msg = IrohMessage::PairComplete {
-                    pairing_token,
-                    device_name,
-                    peer_node_id: endpoint.id().to_string(),
-                    webauthn_cred_id,
-                    webauthn_pubkey_b64,
+            Cmd::Delivery(change) => {
+                let query = IrohMessage::ChangeDelivery { change };
+                let reply = tokio::select! {
+                    response = request(&auth_conn, &query) => response.ok().flatten(),
+                    _ = bridge::sleep(5000.0) => None,
                 };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
-                }
+                let node = node_id.clone();
+                app.update(move |s, tx| {
+                    if s.host.node_id != node { return; }
+                    if let Some(IrohMessage::DeliverySaved { rules }) = reply {
+                        s.rules = *rules;
+                        s.show_toast(format!("Saved on {}", s.host.hostname));
+                    } else { s.show_toast("Couldn’t confirm settings. Reconnect and try again."); }
+                    tx.instant();
+                });
             }
             Cmd::Ping => {
                 let msg = IrohMessage::Ping { ts: bridge::now_secs() };
@@ -221,18 +514,20 @@ async fn run(
                 }
             }
             Cmd::StreamStart { mode, max_fps, max_width } => {
+                if stream_conn.as_ref().is_some_and(|c| c.close_reason().is_some()) { stream_conn = None; }
                 let conn = match &stream_conn {
                     Some(c) => c.clone(),
                     None => {
-                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_STREAM).await {
+                        match endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_STREAM).await {
                             Ok(c) => {
-                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone()));
+                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone(), false));
                                 stream_conn = Some(c.clone());
                                 c
                             }
                             Err(e) => {
                                 app.update(move |s, tx| {
-                                    s.stream.blocked_reason = Some(format!("Stream lane failed: {e}"));
+                                    s.end_stream(false);
+                                    s.stream.blocked_reason = Some(format!("Couldn’t connect to the computer: {e}"));
                                     tx.instant();
                                 });
                                 continue;
@@ -240,12 +535,27 @@ async fn run(
                         }
                     }
                 };
-                let _ = request(&conn, &IrohMessage::StreamStart { mode, max_fps, max_width }).await;
+                let start = IrohMessage::StreamStart { mode, max_fps, max_width };
+                let result = tokio::select! {
+                    result = request(&conn, &start) => result,
+                    _ = bridge::sleep(5000.0) => Err("Host timed out".into()),
+                };
+                if let Ok(Some(reply)) = result {
+                    apply_event(&app, &conn, reply);
+                } else if result.is_err() {
+                    app.update(|s, tx| {
+                        s.end_stream(true);
+                        s.stream.blocked_reason = Some("Couldn’t start the stream. Check the host connection.".into());
+                        tx.instant();
+                    });
+                }
             }
             Cmd::StreamStop => {
-                if let Some(conn) = stream_conn.take() {
-                    let _ = request(&conn, &IrohMessage::StreamStop).await;
-                    conn.close(0u32.into(), b"stream stopped");
+                if let Some(conn) = &stream_conn {
+                    tokio::select! {
+                        _ = request(conn, &IrohMessage::StreamStop) => {},
+                        _ = bridge::sleep(3000.0) => conn.close(0u32.into(), b"stop timed out"),
+                    }
                 }
             }
             Cmd::StreamInput { event } => {
@@ -260,15 +570,15 @@ async fn run(
                 let conn = match &stream_conn {
                     Some(c) => c.clone(),
                     None => {
-                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_STREAM).await {
+                        match endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_STREAM).await {
                             Ok(c) => {
-                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone()));
+                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone(), false));
                                 stream_conn = Some(c.clone());
                                 c
                             }
                             Err(e) => {
                                 app.update(move |s, tx| {
-                                    s.push_shell_output(format!("stream lane failed: {e}"), Some(1));
+                                    s.route_output(&session_id, format!("Connection failed: {e}"), Some(1));
                                     tx.instant();
                                 });
                                 continue;
@@ -299,7 +609,7 @@ async fn run(
                 let conn = match &vault_conn {
                     Some(c) => c.clone(),
                     None => {
-                        match endpoint.connect(EndpointAddr::new(endpoint_id), IROH_ALPN_VAULT).await {
+                        match endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_VAULT).await {
                             Ok(c) => {
                                 vault_conn = Some(c.clone());
                                 c
@@ -316,7 +626,7 @@ async fn run(
                 };
                 match request(&conn, &IrohMessage::VaultChallengeRequest).await {
                     Ok(Some(IrohMessage::VaultChallenge { challenge_b64, .. })) => {
-                        match bridge::webauthn_assert(&challenge_b64, "sudo-touch").await {
+                        match bridge::webauthn_assert(&challenge_b64, &node_id).await {
                             Ok(json) => {
                                 let Ok(fields) = serde_json::from_str::<serde_json::Value>(&json) else {
                                     continue;
@@ -367,13 +677,24 @@ async fn run(
                     });
                     continue;
                 };
+                let reference = serde_json::from_str::<serde_json::Value>(&payload)
+                    .ok().and_then(|v| v["reference"].as_str().map(str::to_owned));
+                let call_id = new_call_id();
                 let msg = IrohMessage::VaultRpc {
-                    call_id: new_call_id(),
-                    action,
-                    payload_json: payload,
+                    call_id: call_id.clone(), action, payload_json: payload,
                 };
-                if let Ok(Some(reply)) = request(conn, &msg).await {
-                    apply_event(&app, conn, reply);
+                match request(conn, &msg).await {
+                    Ok(Some(IrohMessage::VaultRpcResult { call_id: reply_id, ok: true, payload_json }))
+                        if reply_id == call_id && reference.is_some() => {
+                            app.update(move |s, tx| {
+                                s.receive_field(reference.unwrap_or_default(), &payload_json);
+                                tx.instant();
+                            });
+                        }
+                    _ => app.update(|s, tx| {
+                        s.show_toast("Field unavailable. Check the host vault and plugin.");
+                        tx.instant();
+                    }),
                 }
             }
         }
@@ -384,6 +705,12 @@ async fn run(
 
 /// One request/response round trip over a fresh bidirectional stream.
 async fn request(conn: &Connection, msg: &IrohMessage) -> Result<Option<IrohMessage>, String> {
+    let reply = exchange(conn, msg, 1 << 20).await?;
+    if reply.is_empty() { return Ok(None); }
+    serde_json::from_slice(&reply).map(Some).map_err(|e| format!("decode reply: {e}"))
+}
+
+async fn exchange(conn: &Connection, msg: &IrohMessage, limit: usize) -> Result<Vec<u8>, String> {
     let (mut send, mut recv) = conn
         .open_bi()
         .await
@@ -391,30 +718,15 @@ async fn request(conn: &Connection, msg: &IrohMessage) -> Result<Option<IrohMess
     let frame = serde_json::to_vec(msg).map_err(|e| format!("encode: {e}"))?;
     send.write_all(&frame).await.map_err(|e| format!("write: {e}"))?;
     send.finish().map_err(|e| format!("finish: {e}"))?;
-    let reply = recv
-        .read_to_end(1 << 20)
-        .await
-        .map_err(|e| format!("read reply: {e}"))?;
-    if reply.is_empty() {
-        return Ok(None);
-    }
-    let msg: IrohMessage = serde_json::from_slice(&reply).map_err(|e| format!("decode reply: {e}"))?;
-    Ok(Some(msg))
+    recv.read_to_end(limit).await.map_err(|e| format!("read reply: {e}"))
 }
 
 /// Accepts host-initiated streams on the established connection.
-async fn accept_loop(conn: Connection, app: rune::AppHandle<App>) {
+async fn accept_loop(conn: Connection, app: rune::AppHandle<App>, auth: bool) {
     loop {
         let incoming = match conn.accept_bi().await {
             Ok(incoming) => incoming,
-            Err(_) => {
-                app.update(|s, tx| {
-                    s.link = Link::Offline { fail_fast: s.rules.fail_fast_offline };
-                    s.show_toast("iroh stream closed");
-                    tx.instant();
-                });
-                return;
-            }
+            Err(_) => return,
         };
         // accept_bi yields (SendStream, RecvStream); we only read host pushes.
         let (mut send_half, mut recv) = incoming;
@@ -422,8 +734,10 @@ async fn accept_loop(conn: Connection, app: rune::AppHandle<App>) {
         let conn = conn.clone();
         let app = app.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let Ok(bytes) = recv.read_to_end(1 << 20).await else { return };
+            let Ok(bytes) = recv.read_to_end(if auth { 1 << 20 } else { 5 << 20 }).await else { return };
             let Ok(msg) = serde_json::from_slice::<IrohMessage>(&bytes) else { return };
+            if !auth && !matches!(msg, IrohMessage::StreamFrame { .. }
+                | IrohMessage::StreamStop | IrohMessage::StreamUnavailable | IrohMessage::ShellOutput { .. }) { return; }
             apply_event(&app, &conn, msg);
         });
     }
@@ -439,7 +753,35 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::Hello { peer_name, .. } => {
             app.update(move |s, tx| {
                 s.link = Link::Direct { rtt_ms };
-                s.show_toast(format!("host handshake: {peer_name}"));
+                s.show_toast(format!("Connected to {peer_name}"));
+                tx.instant();
+            });
+        }
+        IrohMessage::HostStatus { armed, rules, phone_token, view_only } => {
+            bridge::set_phone_token(phone_token.as_deref().unwrap_or_default());
+            app.update(move |s, tx| {
+                s.view_only = view_only;
+                s.remote_armed = armed;
+                s.rules = *rules;
+                s.policy_edit.text = s.rules.policy_script.clone().unwrap_or_default();
+                s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
+                tx.instant();
+            });
+        }
+        IrohMessage::HostNotification { mut notification } => {
+            app.update(move |s, tx| {
+                notification.host_id = s.host.node_id.clone();
+                s.merge_feed(crate::state::FeedRow {
+                    notification, request_id: None, kind: crate::state::FeedKind::Notification,
+                });
+                s.sync_app_badge();
+                tx.instant();
+            });
+        }
+        IrohMessage::HostAudit { record } => {
+            app.update(move |s, tx| {
+                s.accept_audit(*record);
+                s.sync_app_badge();
                 tx.instant();
             });
         }
@@ -448,6 +790,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
             app.update(move |s, tx| {
                 s.pending = requests
                     .into_iter()
+                    .filter(|r| r.expires_at > now && !s.audit.iter().any(|a| a.record.request.id == r.id))
                     .map(|request| PendingSudo {
                         seconds_left: (request.expires_at.saturating_sub(now))
                             .min(60) as u32,
@@ -459,16 +802,20 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     .collect();
                 s.tab = crate::state::Tab::Feed;
                 s.sync_app_badge();
-                s.show_toast("sudo approval requested");
+                if !s.pending.is_empty() { s.show_toast("sudo approval requested"); }
                 tx.instant();
             });
         }
         IrohMessage::DecisionResult { request_id, accepted, message } => {
             app.update(move |s, tx| {
-                s.pending.retain(|p| p.request.id != request_id);
+                if accepted {
+                    s.deny_note.text.clear();
+                } else if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
+                    p.approving = false;
+                }
                 s.sync_app_badge();
                 s.show_toast(if accepted {
-                    format!("Approved — {message}")
+                    message
                 } else {
                     format!("Rejected — {message}")
                 });
@@ -477,19 +824,17 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         }
         IrohMessage::VaultSessionState { unlocked, expires_in_secs, message } => {
             app.update(move |s, tx| {
+                if !unlocked { s.vault.clear(); }
+                bridge::set_vault_open(unlocked);
                 s.vault_unlocked = unlocked;
                 s.vault_ttl_secs = expires_in_secs;
-                s.show_toast(message);
+                if unlocked { s.announce_unlock(); } else { s.show_toast(message); }
                 tx.instant();
             });
         }
-        IrohMessage::VaultRpcResult { ok, payload_json, .. } => {
+        IrohMessage::VaultRpcResult { ok, .. } => {
             app.update(move |s, tx| {
-                s.show_toast(if ok {
-                    format!("vault: {payload_json}")
-                } else {
-                    format!("vault error: {payload_json}")
-                });
+                s.show_toast(if ok { "Vault request completed" } else { "Vault request failed" });
                 tx.instant();
             });
         }
@@ -499,6 +844,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::ContextBlob { request_id, mime, chunk_idx, total_chunks, data_b64 } => {
             app.update(move |s, tx| {
                 if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
+                    if !p.screenshot_revealed { return; }
                     p.context.ingest(&mime, chunk_idx, total_chunks, &data_b64);
                     if p.context.complete() {
                         s.show_toast("Screenshot received over direct iroh — R2 skipped");
@@ -511,13 +857,20 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         // (`VideoDecoder` for H.264, bitmap fallback for JPEG); state only
         // tracks the sequence, codec, and measured fps.
         IrohMessage::StreamFrame { seq, ts_us, width, height, keyframe, codec, data_b64 } => {
-            bridge::stream_frame(seq, ts_us, width, height, keyframe, &codec, &data_b64);
-            let codec = normalize_codec(&codec);
+
             app.update(move |s, tx| {
                 if s.stream.active {
-                    s.stream.frame_seq = s.stream.frame_seq.max(seq);
-                    s.stream.codec = codec;
-                    s.stream.blocked_reason = None;
+                    bridge::stream_frame(seq, ts_us, width, height, keyframe, &codec, &data_b64);
+                    s.stream.codec = normalize_codec(&codec);
+                    tx.instant();
+                }
+            });
+        }
+        IrohMessage::StreamUnavailable => {
+            app.update(|s, tx| {
+                if s.stream.active {
+                    s.end_stream(true);
+                    s.stream.blocked_reason = Some("The host declined this view. Check sharing permissions or switch to a non-private window.".into());
                     tx.instant();
                 }
             });
@@ -550,13 +903,13 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 tx.instant();
             });
         }
-        IrohMessage::ShellOutput { session_id: _, data_b64, exited } => {
+        IrohMessage::ShellOutput { session_id, data_b64, exited } => {
             let text = B64
                 .decode(data_b64)
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default();
             app.update(move |s, tx| {
-                s.push_shell_output(text, exited);
+                s.route_output(&session_id, text, exited);
                 tx.instant();
             });
         }
@@ -582,13 +935,15 @@ fn publish_link(conn: &Connection, app: &rune::AppHandle<App>) {
         .map(|d| d.as_millis().min(u32::MAX as u128) as u32)
         .unwrap_or(999);
     app.update(move |s, tx| {
+        s.record_beat(&s.host.node_id.clone(), bridge::now_fractional());
         s.link = Link::Direct { rtt_ms };
+        if let Some(host) = s.hosts.get_mut(s.active_host_idx) { host.link = s.link; }
         tx.instant();
     });
 }
 
 fn new_call_id() -> String {
-    format!("call-{}", bridge::now_secs())
+    bridge::new_id()
 }
 
 /// The codec badge label for a `StreamFrame`'s host-reported codec.
@@ -659,6 +1014,7 @@ pub fn vault_unlock(net: NetHandle) {
 
 /// Immediately lock the `/sudo-touch/vault/1` session.
 pub fn vault_lock(net: NetHandle) {
+    bridge::set_vault_open(false);
     let _ = net.tx.send(Cmd::VaultLock);
 }
 
@@ -706,24 +1062,8 @@ pub fn shell_close(net: NetHandle, session_id: String) {
     let _ = net.tx.send(Cmd::ShellClose { session_id });
 }
 
-/// Complete QR pairing over `/sudo-touch/auth/1`.
-pub fn pair_complete(
-    net: NetHandle,
-    pairing_token: String,
-    device_name: String,
-    webauthn_cred_id: Option<String>,
-    webauthn_pubkey_b64: Option<String>,
-) {
-    let _ = net.tx.send(Cmd::PairComplete {
-        pairing_token,
-        device_name,
-        webauthn_cred_id,
-        webauthn_pubkey_b64,
-    });
-}
-
 /// Run an ephemeral edge check via Worker `POST /api/sandbox/check`.
-pub fn run_sandbox_check(app: rune::AppHandle<App>, command: String, box_id: String) {
+pub fn run_sandbox_check(app: rune::AppHandle<App>, command: String, box_id: String, sid: String) {
     wasm_bindgen_futures::spawn_local(async move {
         let out = match bridge::sandbox_check(&command, &box_id).await {
             Ok(json) => {
@@ -735,16 +1075,16 @@ pub fn run_sandbox_check(app: rune::AppHandle<App>, command: String, box_id: Str
             Err(err) => (err, Some(1)),
         };
         app.update(move |s, tx| {
-            s.push_shell_output(out.0, out.1);
+            s.route_output(&sid, out.0, out.1.or(Some(1)));
             tx.instant();
         });
     });
 }
 
 /// Trigger browser QR scanner and auto-pair from result.
-pub fn scan_qr_into_app(app: rune::AppHandle<App>) {
+pub fn scan_qr_into_app(app: rune::AppHandle<App>, origin: [f32; 2]) {
     wasm_bindgen_futures::spawn_local(async move {
-        match bridge::scan_qr_code().await {
+        match bridge::scan_qr_code(origin).await {
             Ok(raw) => {
                 app.update(move |s, tx| {
                     s.pair_input.text = raw;
@@ -762,23 +1102,58 @@ pub fn scan_qr_into_app(app: rune::AppHandle<App>) {
     });
 }
 
-/// Enroll platform Face ID / Touch ID passkey from Setup sheet.
-pub fn enroll_passkey_in_app(app: rune::AppHandle<App>, rp_id: String) {
+fn parse_audit_key(value: &str) -> Result<ed25519_dalek::VerifyingKey, String> {
+    let raw: [u8; 32] = B64.decode(value).ok().and_then(|v| v.try_into().ok())
+        .ok_or("Invalid host signing key")?;
+    ed25519_dalek::VerifyingKey::from_bytes(&raw).map_err(|_| "Invalid host signing key".into())
+}
+
+fn device_key(seed: &str) -> Result<iroh::SecretKey, String> {
+    let bytes: [u8; 32] = B64.decode(seed).ok().and_then(|b| b.try_into().ok())
+        .ok_or("Invalid device identity")?;
+    Ok(iroh::SecretKey::from_bytes(&bytes))
+}
+
+// Pair separately so a bad code or cancelled prompt cannot replace a working connection.
+async fn enroll(info: crate::state::ParsedPairing) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Registration { credential_id: String, public_key_b64: String, seed: String }
+    let node = info.node_id.parse::<iroh::EndpointId>().map_err(|_| "Invalid host")?;
+    parse_audit_key(&info.host_pubkey_b64)?;
+    let json = bridge::enroll_passkey(&info.rp_id).await?;
+    let reg: Registration = serde_json::from_str(&json).map_err(|_| "Invalid passkey response")?;
+    let endpoint = browser_endpoint()?
+        .secret_key(device_key(&reg.seed)?)
+        .bind().await.map_err(|_| "Cannot start pairing")?;
+    let conn = endpoint.connect(host_addr(node)?, IROH_ALPN_AUTH)
+        .await.map_err(|_| "Cannot reach host")?;
+    let msg = IrohMessage::PairComplete {
+        pairing_token: info.pairing_token,
+        device_name: "sudoloco phone".into(),
+        peer_node_id: endpoint.id().to_string(),
+        webauthn_cred_id: Some(reg.credential_id.clone()),
+        webauthn_pubkey_b64: Some(reg.public_key_b64),
+    };
+    let Some(IrohMessage::PairAck { hostname, .. }) = request(&conn, &msg).await? else {
+        return Err("Host rejected pairing. Scan a fresh QR code.".into());
+    };
+    bridge::remember_host(&info.node_id, &hostname, &reg.seed, &reg.credential_id, &info.rp_id, &info.host_pubkey_b64).await
+        .map_err(|_| "Unable to save pairing. Check browser storage.")?;
+    bridge::finish_setup();
+    endpoint.close().await;
+    bridge::activate_host(&info.node_id).map_err(|_| "Reopen the app to connect".into())
+}
+
+pub fn enroll_passkey_in_app(app: rune::AppHandle<App>, info: crate::state::ParsedPairing) {
     wasm_bindgen_futures::spawn_local(async move {
-        match bridge::enroll_passkey(&rp_id).await {
-            Ok(_) => {
-                app.update(|s, tx| {
-                    s.passkey_enrolled = true;
-                    s.show_toast("Face ID passkey enrolled on this device");
-                    tx.instant();
-                });
-            }
-            Err(e) => {
-                app.update(move |s, tx| {
-                    s.show_toast(format!("Passkey enrollment failed: {e}"));
-                    tx.instant();
-                });
-            }
+        if let Err(e) = enroll(info).await {
+            app.update(move |s, tx| {
+                s.pairing_busy = false;
+                s.pairing = None;
+                s.show_toast(format!("Pairing failed: {e}"));
+                tx.instant();
+            });
         }
     });
 }
@@ -795,11 +1170,11 @@ pub fn subscribe_push_in_app(app: rune::AppHandle<App>) {
             return;
         }
         match bridge::push_subscribe().await {
-            Ok(endpoint) => {
+            Ok(_endpoint) => {
                 app.update(move |s, tx| {
                     s.push_subscribed = true;
                     s.sync_app_badge();
-                    s.show_toast(format!("Push & icon badges enabled ({endpoint})"));
+                    s.show_toast("Push notifications and badges enabled");
                     tx.instant();
                 });
             }

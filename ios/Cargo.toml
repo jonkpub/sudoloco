@@ -1,0 +1,13 @@
+[package]
+name = "sudoloco-ios-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+sudo-touch-app = { path = "../crates/app" }
+rune = { workspace = true, default-features = true }

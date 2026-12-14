@@ -273,6 +273,7 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
             // frames simply stop flowing until the window changes.
             AgentIpcMessage::StreamBlocked { reason } => {
                 warn!("live peek blocked by policy: {reason}");
+                crate::stream::notify_unavailable(&ctx);
             }
             // Quick Shell output from the unprivileged user session -> stream lane.
             AgentIpcMessage::ShellOutput { session_id, data_b64, exited } => {
@@ -307,6 +308,10 @@ async fn forward_notification(ctx: &std::sync::Arc<Ctx>, mut notification: Deskt
         return;
     };
     notification.priority = priority;
+    notification.host_id = ctx.host_id();
+    crate::iroh_node::publish_activity(ctx, sudo_touch_protocol::IrohMessage::HostNotification {
+        notification: notification.clone(),
+    });
 
     let Some(worker) = ctx.worker.clone() else {
         return;

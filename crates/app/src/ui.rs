@@ -8,19 +8,19 @@
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, hairline, icon, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, ProgressCircle,
-    SegmentedControl, Sheet, Switch, TextArea, TextInput,
+    Sheet, Switch, TextArea, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 use sudo_touch_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
 
 use crate::state::{
-    self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, ShellLineKind, ShellTarget, Tab,
-    VmGate,
+    self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, PrefsPane, ShellLineKind,
+    ShellTarget, Tab, VmGate,
 };
 use crate::theme;
 
 /// Minimal terminal prompt mark (`>_`) for the Ghostty-style Quick Shell button.
-static TERMINAL_ICON: Icon = Icon {
+static APP_TERMINAL: Icon = Icon {
     name: "terminal",
     view: 16.0,
     body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2.2" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M4.5 6.2L7 8.5L4.5 10.8M8.2 10.8H11.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
@@ -50,12 +50,13 @@ fn brand_icon() -> &'static rune::Image {
     img
 }
 
-/// A minimal Face ID mark (scan brackets, eyes, smile) for the approve button.
-static FACE_ID: Icon = Icon {
-    name: "face-id",
-    view: 16.0,
-    body: r#"<path d="M2 5V3.5C2 2.67 2.67 2 3.5 2H5M11 2H12.5C13.33 2 14 2.67 14 3.5V5M14 11V12.5C14 13.33 13.33 14 12.5 14H11M5 14H3.5C2.67 14 2 13.33 2 12.5V11M5.5 6.4V7.6M10.5 6.4V7.6M5.6 10.2C6.3 11 7.1 11.4 8 11.4C8.9 11.4 9.7 11 10.4 10.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+mod marks;
+mod peek;
+mod arrival;
+mod notice;
+mod safe;
+mod pour;
+use marks::{FACE_ID, TERMINAL_ICON};
 
 /// The design viewport (iPhone 12/13/14 point size); the window scales around it.
 #[cfg(test)]
@@ -65,113 +66,159 @@ const VIEW_H: f32 = 844.0;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k = theme::kit();
-    let [top, _right, bottom, left] = cx.safe_area();
-    let _ = cx.system_dark(); // sudo-touch is obsidian-dark by design.
+    let [top, right, bottom, left] = cx.safe_area();
 
+
+    let (vw,vh) = cx.window_size();
+    let space = [vw-left-right,vh-top-bottom];
+    if s.peek_close > 0. && !cx.is_reduced_motion() && !s.live_peek_sheet.is_open() {
+        let stage = col().w_full().h_full().center().gap(12.);
+        return rune_kit::root(peek::stage(stage,s,theme::terminal_kit(),false,space),vec![]);
+    }
+    if s.live_peek_sheet.is_open() {
+        let tk = theme::terminal_kit();
+        if s.stream.active && s.stream.frame_seq > 0 {
+            return rune_kit::root(peek_viewer(s,tk,[vw,vh],[top,right,bottom,left]),vec![]);
+        }
+        let screen = col().w_full().h_full().fill(theme::c("#050608"))
+            .pt(top+10.0).pb(bottom+12.0).pl(left+12.0).pr(right+12.0).gap(14.0)
+            .child(el().h(44.).a11y_hidden())
+            .child(live_peek_body(s, tk, cx.is_reduced_motion(), space))
+            .child(live_peek_footer(s, tk))
+            .child(el().absolute(0.,0.).size(vw,top+88.).inert().a11y_hidden()
+                .gradient(theme::c("#050608"),theme::tint("#050608",0.68)))
+            .child(row().key("header").pin(Some(left+12.),Some(top+10.),Some(right+12.),None).h(44.).center_y().gap(12.0)
+                .child(back_button("peek-close","Close Live Peek",tk,App::stop_live_peek))
+                .child(col().grow(1.0).shrink().gap(3.0)
+                    .child(text("Live Peek").font(tk.ty.body_medium).color(tk.c.text_base))
+                    .child(text(format!("{} · {}",s.host.hostname,stream_mode_label(s.stream.mode)))
+                        .font(tk.ty.small).color(tk.c.text_muted).truncate())));
+        let screen = if !cx.is_reduced_motion() && !s.stream.active && s.peek_time < 1.78 {
+            screen.child(arrival::lids(s.peek_time,vw,vh))
+        } else {screen};
+        return rune_kit::root(screen, vec![]);
+    }
+    if s.shell_sheet.is_open() {
+        return rune_kit::root(console_view(s, [top,right,bottom,left]), vec![]);
+    }
     let body = match s.tab {
-        Tab::Feed => feed_view(s, k),
+        Tab::Feed if s.devices_open => devices::view(s, k),
+        Tab::Feed => feed_view(s, k, vh - top, cx.is_reduced_motion()),
         Tab::Audit => audit_view(s, k),
-        Tab::Deadbolt => deadbolt_view(s, k),
+        Tab::Deadbolt => deadbolt_view(s, k, cx.is_reduced_motion()),
         Tab::Settings => settings_view(s, k),
     };
 
-    let header = header(s, k);
-    let toast = s
-        .toast
-        .as_ref()
-        .map(|t| toast_row(t.text.clone(), k))
-        .unwrap_or_else(el);
+    let header = header(s, k, space[0]);
     let tab_bar = tab_bar(s, k, bottom);
 
-    let frame = col()
+    // The tab pill is pinned out of flow over the panel, so the panel fills
+    // the remaining height edge to edge and its content scrolls under glass.
+    let mut frame = col()
         .key("app")
         .w_full()
         .h_full()
         .pt(10.0 + top)
         .pl(16.0 + left)
-        .pr(16.0)
-        .fill(k.c.page)
+        .pr(16.0 + right)
+        .linear_gradient(149.0, [
+            (0.0,theme::c(theme::palette().sky[0])), (0.31,theme::c(theme::palette().sky[1])),
+            (0.57,theme::c(theme::palette().sky[2])), (0.82,theme::c(theme::palette().sky[3])), (1.0,theme::c(theme::palette().sky[4]))])
         .child(header)
-        .child(toast)
         .child(body)
         .child(tab_bar);
+    if let Some(t) = &s.toast && !s.pair_sheet.is_open() {
+        frame = frame.child(notice::floating(s, t, k, bottom, cx.is_reduced_motion()));
+    }
 
-    // Phase 3: the voxl Live Peek sheet, mounted while open above everything.
-    // Dismissing it (drag, scrim, host stop) tears the stream down.
     let mut overlays = Vec::<El>::new();
-    Sheet::new("live-peek", &s.live_peek_sheet)
-        .title("Live Peek")
-        .description("voxl stream over the direct iroh plane — never Cloudflare")
-        .grabber(true)
-        .child(live_peek_body(s, k))
-        .footer(live_peek_footer(s, k))
-        .bind(|s: &mut App| &mut s.live_peek_sheet)
-        .on_close_tx(|s: &mut App, tx: &mut Tx| {
-            s.end_stream(true);
-            tx.instant();
-        })
-        .build(k, cx, &mut overlays);
 
-    // Rex-style Host Switcher bottom sheet listing paired hosts & unkernel sandboxes.
-    Sheet::new("host-switcher", &s.host_switcher_sheet)
-        .title("Hosts & Sandboxes")
-        .description("Switch active target — lanes remain isolated per NodeID")
-        .grabber(true)
-        .child(host_switcher_body(s, k))
+    // A single stop, measured in content points. Rune caps it above the keyboard.
+    let inset = (bottom - cx.keyboard_inset()).max(0.);
+    let panel = |source: &rune_kit::SheetState, index: usize, estimate: f32| {
+        let mut state = source.clone();
+        if source.is_dragging() { return state; }
+        let h = match s.panel_heights[index] { 0. => estimate, h => h };
+        let fraction = ((h + 28. + inset) / vh.max(1.)).clamp(0.15, 0.75);
+        state.set_config((*source.config()).detents(&[rune_kit::SheetDetent::Medium])
+            .medium_fraction(fraction).large_fraction(fraction));
+        state
+    };
+    let measure = |content: El, index: usize| content.on_layout_tx(move |s: &mut App, [_,_,_,h], tx| {
+        if h > 0. && (s.panel_heights[index] - h).abs() > 2. {
+            s.panel_heights[index] = h;
+            tx.instant();
+        } else { tx.live_only(); }
+    });
+    let mut glass = k.clone();
+    glass.c.layer_01 = theme::tint(theme::palette().card,0.92);
+    glass.c.border_strong = k.c.text_accent;
+    let motion = rune::Spring::new(0.32,0.);
+    let hosts = panel(&s.host_switcher_sheet,0,95. + 136.*s.hosts.len() as f32);
+    let host_body = col().key("host-content").w_full().px(16.).pb(14.).gap(12.)
+        .child(text("Hosts & Sandboxes").font(k.ty.body_medium).color(k.c.text_base).self_center())
+        .child(host_switcher_body(s,k));
+    Sheet::new("host-switcher",&hosts).label("Hosts & Sandboxes").padding(0.)
+        .grabber(true).motion(motion).child(measure(host_body,0))
         .bind(|s: &mut App| &mut s.host_switcher_sheet)
-        .build(k, cx, &mut overlays);
+        .build(&glass,cx,&mut overlays);
 
-    // Ghostty-style Quick Shell / Command Runner sheet (Host PTY or Edge Sandbox).
-    Sheet::new("quick-shell", &s.shell_sheet)
-        .title("Quick Shell")
-        .description("Ghostty-style runner · host PTY (/stream/1) or unkernel edge")
-        .grabber(true)
-        .child(quick_shell_body(s, k))
-        .footer(quick_shell_footer(s, k))
-        .bind(|s: &mut App| &mut s.shell_sheet)
-        .on_close_tx(|s: &mut App, tx: &mut Tx| {
-            s.close_quick_shell();
-            tx.instant();
-        })
-        .build(k, cx, &mut overlays);
-
-    // Guided 3-step QR Pairing, Passkey & Push Badges sheet.
-    Sheet::new("pair-sheet", &s.pair_sheet)
-        .title("Pair Host & Setup")
-        .description("Link host via QR, enroll Face ID, and enable push icon badges")
-        .grabber(true)
-        .child(pair_sheet_body(s, k))
+    let pairing = s.dealing_pair();
+    let pair = panel(&s.pair_sheet,1,if pairing {345.} else {240.});
+    if pairing {
+        glass.c.layer_01 = theme::tint(marks::FELT,0.87);
+        glass.c.border_base = theme::c(marks::FELT);
+        glass.c.border_strong = theme::c("#E7AC39");
+    }
+    let deal = if cx.is_reduced_motion() { App::DEAL_END } else { s.deal_time };
+    let mut content = pair_sheet_body(s,k,deal,bottom);
+    if !pairing { content = content.px(16.).pb(14.); }
+    Sheet::new("pair-sheet",&pair).label(if pairing {"Connect a device"} else {"Setup"})
+        .grabber(true).padding(0.).motion(motion).child(measure(content,1))
         .bind(|s: &mut App| &mut s.pair_sheet)
-        .build(k, cx, &mut overlays);
+        .on_close_tx(|s: &mut App, tx: &mut Tx| {
+            if !s.pairing_busy { s.adding_host = false; s.pairing = None; s.pair_input.text.clear(); }
+            tx.animated();
+        })
+        .build(&glass,cx,&mut overlays);
 
     rune_kit::root(frame, overlays)
 }
 
 /// The status header: wordmark, link pill, vault state.
-fn header(s: &App, k: &rune_kit::Kit) -> El {
+fn header(s: &App, k: &rune_kit::Kit, width: f32) -> El {
+    let detail = s.tab == Tab::Settings && s.prefs_pane != PrefsPane::List;
     let mark = el()
         .key("brand-icon")
         .size(28.0, 28.0)
         .radius(7.0)
         .clip_rounded(7.0)
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill);
-    let wordmark = col().gap(1.0).child(
-        text("sudoloco")
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base),
-    ).child(
-        text("zero-trust")
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-    );
+    let mut title = k.ty.body_medium;
+    title.size = if detail && width < 370. {14.} else if detail {16.} else {19.};
+    title.line_height = 25.0;
+    title.weight = 650.0;
+    let wordmark = text(match s.tab {
+        Tab::Feed if s.devices_open => "Devices", Tab::Feed => "Activity", Tab::Audit => "Audit",
+        Tab::Settings => match s.prefs_pane {
+            PrefsPane::List => "Settings", PrefsPane::General => "General",
+            PrefsPane::Notifications => "Notifications", PrefsPane::Hosts => "Hosts",
+            PrefsPane::Privacy => "Privacy", PrefsPane::FaceId => "Face ID",
+            PrefsPane::About => "About",
+        }, Tab::Deadbolt => "Vault",
+    }).font(title).color(k.c.text_base);
 
-    let link = host_switcher_pill(s, k);
+    let wordmark = if detail {wordmark.key("prefs-header")} else {wordmark};
+    let mark = if detail {
+        back_button("prefs-back","Back to Settings",k,|s| s.prefs_pane=PrefsPane::List)
+    } else if s.devices_open && s.tab == Tab::Feed {
+        back_button("back-activity", "Back to Activity", k, |s| s.devices_open=false)
+    } else {mark};
+    let link = host_switcher_pill(s, k, detail && width < 370.);
 
-    let shell_btn = rune_kit::IconButton::new(&TERMINAL_ICON)
-        .label("Quick Shell")
-        .variant(rune_kit::IconButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
+    let shell_btn = el().role("button").label("Quick Shell").center().size(44.,44.).press_scale(0.88)
+        .child(icon(&TERMINAL_ICON,19.0).color(k.c.text_base))
         .on_press(|s: &mut App, tx: &mut Tx| {
             let target = match s.hosts.get(s.active_host_idx).map(|h| h.kind) {
                 Some(HostKind::Sandbox) => ShellTarget::EdgeSandbox,
@@ -180,38 +227,17 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
             s.open_quick_shell(target);
             tx.instant();
         })
-        .build(k)
         .key("shell-header");
 
     // Phase 3: peek at the host's screen from anywhere — the stream rides the
     // same direct iroh connection as approvals.
-    let live_peek = rune_kit::IconButton::new(&ic::OUTLINE_VIDEO)
-        .label("Live Peek")
-        .variant(rune_kit::IconButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
+    let live_peek = el().role("button").label("Live Peek").center().size(44.,44.).press_scale(0.88)
+        .child(icon(&marks::EYES,19.0).color(k.c.text_base))
         .on_press(|s: &mut App, tx: &mut Tx| {
-            s.start_live_peek();
+            s.open_live_peek();
             tx.instant();
         })
-        .build(k)
         .key("live-peek-header");
-
-    let vault = el()
-        .key("vault-state")
-        .role("button")
-        .label("Vault state")
-        .size(28.0, 28.0)
-        .radius(8.0)
-        .fill(if s.vault_unlocked { k.c.success.bg } else { k.c.layer_02 })
-        .center()
-        .child(
-            icon(&ic::LOCK, 13.0)
-                .color(if s.vault_unlocked { k.c.success.fg } else { k.c.icon_muted }),
-        )
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.tab = Tab::Deadbolt;
-            tx.instant();
-        });
 
     row()
         .key("header")
@@ -223,40 +249,37 @@ fn header(s: &App, k: &rune_kit::Kit) -> El {
         .child(wordmark)
         .child(el().grow(1.0))
         .child(link)
-        .child(shell_btn)
-        .child(live_peek)
-        .child(vault)
+        .child(theme::glass(s,row().center_y().child(shell_btn)
+            .child(el().size(1.0,16.0).fill(theme::tint("#645235",0.14))).child(live_peek), 21.0))
 }
 
 /// Clickable Rex-inspired Host Switcher + Direct P2P latency pill.
-fn host_switcher_pill(s: &App, k: &rune_kit::Kit) -> El {
+fn host_switcher_pill(s: &App, k: &rune_kit::Kit, compact: bool) -> El {
     let dot = match s.link {
         Link::Direct { .. } => k.c.success.fg,
         Link::Relay => k.c.warning.fg,
         Link::Offline { .. } => k.c.danger.fg,
     };
-    let rtt = match s.link {
-        Link::Direct { rtt_ms } => format!("{} · {}ms", s.host.hostname, rtt_ms),
-        Link::Relay => format!("{} · Relay", s.host.hostname),
-        Link::Offline { .. } => format!("{} · Offline", s.host.hostname),
-    };
-    el()
+    let name = s.host.hostname.clone();
+    let rtt = format!("{} · {}",name,s.link.label());
+    let button = row().shrink()
         .key("link-pill")
         .role("button")
         .label(format!("Switch host ({rtt})"))
-        .h(28.0)
+        .h(44.)
         .px(8.0)
-        .radius(14.0)
-        .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
+
         .center()
         .gap(5.0)
         .on_press(|s: &mut App, tx: &mut Tx| {
             drop(s.host_switcher_sheet.open_at(rune_kit::SheetDetent::Medium));
-            tx.instant();
+            tx.animated();
         })
-        .child(el().size(6.0, 6.0).radius(3.0).fill(dot))
-        .child(text(rtt).font(k.ty.small).color(k.c.text_muted).truncate_middle())
+        .child(el().size(6.0, 6.0).radius(3.0).fill(dot));
+    let button = if compact { button.w(44.) } else {
+        button.child(text(name).font(k.ty.small_medium).color(k.c.text_base).shrink().truncate_middle())
+    };
+    theme::glass(s,button,22.).border_gradient(1.,rune::Color{a:0.48,..dot},rune::Color{a:0.14,..dot})
 }
 
 fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
@@ -267,7 +290,8 @@ fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
             HostKind::Physical => "Physical",
             HostKind::Sandbox => "Unkernel Sandbox",
         };
-        let dot = match h.link {
+        let link = if active { s.link } else { h.link };
+        let dot = match link {
             Link::Direct { .. } => k.c.success.fg,
             Link::Relay => k.c.warning.fg,
             Link::Offline { .. } => k.c.danger.fg,
@@ -278,59 +302,48 @@ fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
             .role("button")
             .label(format!("Select {}", h.hostname))
             .w_full()
-            .gap(6.0)
-            .px(12.0)
-            .py(10.0)
-            .radius(k.radius.md)
+            .gap(4.0)
+            .px(7.0)
+            .py(7.0)
+            .radius(15.0)
             .fill(if active { k.c.layer_02 } else { k.c.layer_01 })
-            .border(1.0, if active { k.c.border_active } else { theme::c(theme::HAIRLINE) })
+            .border(1.0, if active { k.c.border_active } else { theme::c(theme::palette().hairline) })
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 s.select_host(idx);
                 tx.instant();
             })
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(el().size(7.0, 7.0).radius(4.0).fill(dot))
-                    .child(text(h.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base))
-                    .child(
-                        Badge::new(kind_label)
-                            .variant(if h.kind == HostKind::Sandbox {
-                                BadgeVariant::Warning
-                            } else {
-                                BadgeVariant::Neutral
-                            })
-                            .build(k),
-                    )
-                    .child(el().grow(1.0))
-                    .child(text(h.link.label()).font(k.ty.small).color(k.c.text_faint)),
-            )
-            .child(
-                text(format!("NodeID {node_short}… · lanes: auth / stream / vault"))
-                    .font(k.ty.mono)
-                    .color(k.c.text_faint),
-            );
+            .clip_rounded(15.0)
+            .child(status::scene(s, &h.node_id, link, k))
+            .child(row().w_full().px(4.).center_y().gap(6.)
+                .child(text(h.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base).w(1.).grow(1.).shrink().truncate_middle())
+                .child(Badge::new(kind_label).variant(if h.kind == HostKind::Sandbox {
+                    BadgeVariant::Warning
+                } else { BadgeVariant::Neutral }).build(k)))
+            .child(row().w_full().px(4.).center_y().gap(6.)
+                .child(text(format!("{node_short}…")).font(k.ty.small).color(k.c.text_muted).w(1.).grow(1.).shrink().truncate_middle())
+                .child(el().size(7.,7.).radius(4.).fill(dot))
+                .child(text(link.label()).font(k.ty.small).color(k.c.text_muted)));
+
         body = body.child(entry);
     }
-    body = body.child(
+    body.child(
         row()
             .w_full()
             .gap(8.0)
             .child(
-                Button::new("Pair via QR Code")
+                Button::new("Pair via QR")
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Regular)
-                    .icon(&QR_ICON)
+                    .icon(&marks::KINGS)
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         drop(s.host_switcher_sheet.close());
-                        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
-                        tx.instant();
+                        s.adding_host = true;
+                        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Medium));
+                        tx.animated();
                     })
                     .build(k)
                     .grow(1.0)
-                    .key("pair-qr-cta"),
+                    .h(48.).radius(15.).key("pair-qr-cta"),
             )
             .child(
                 Button::new("Quick Shell")
@@ -346,293 +359,217 @@ fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
                         tx.instant();
                     })
                     .build(k)
-                    .key("switcher-shell-cta"),
+                    .h(48.).radius(15.).key("switcher-shell-cta"),
             ),
-    );
-
-    body.child(
-        Callout::info()
-            .title("Zero cross-lane leakage")
-            .description("Auth, Live Peek/Shell streaming, and Deadbolt Vault run on isolated iroh ALPNs.")
-            .build(k),
     )
 }
 
-/// Ghostty-style Quick Shell viewport (`#050608` surface, semantic diff & prompt ink).
-fn quick_shell_body(s: &App, k: &rune_kit::Kit) -> El {
-    let mut body = col().w_full().gap(10.0);
-
-    let target_switch = row()
-        .w_full()
-        .gap(8.0)
-        .child(
-            el()
-                .key("shell-target-host")
-                .role("radio")
-                .label("Workstation PTY")
-                .checked(s.shell.target == ShellTarget::HostIroh)
-                .px(10.0)
-                .py(6.0)
-                .radius(8.0)
-                .fill(if s.shell.target == ShellTarget::HostIroh {
-                    k.c.layer_03
-                } else {
-                    k.c.layer_01
-                })
-                .border(
-                    1.0,
-                    if s.shell.target == ShellTarget::HostIroh {
-                        k.c.border_active
-                    } else {
-                        theme::c(theme::HAIRLINE)
-                    },
-                )
-                .grow(1.0)
-                .center()
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.set_shell_target(ShellTarget::HostIroh);
-                    tx.instant();
-                })
-                .child(
-                    text(format!("{} · /stream/1", s.host.hostname))
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base)
-                        .truncate_middle(),
-                ),
-        )
-        .child(
-            el()
-                .key("shell-target-sandbox")
-                .role("radio")
-                .label("Unkernel Edge Check")
-                .checked(s.shell.target == ShellTarget::EdgeSandbox)
-                .px(10.0)
-                .py(6.0)
-                .radius(8.0)
-                .fill(if s.shell.target == ShellTarget::EdgeSandbox {
-                    k.c.layer_03
-                } else {
-                    k.c.layer_01
-                })
-                .border(
-                    1.0,
-                    if s.shell.target == ShellTarget::EdgeSandbox {
-                        k.c.border_active
-                    } else {
-                        theme::c(theme::HAIRLINE)
-                    },
-                )
-                .grow(1.0)
-                .center()
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.set_shell_target(ShellTarget::EdgeSandbox);
-                    tx.instant();
-                })
-                .child(
-                    text("edge-check · unkernel")
-                        .font(k.ty.small_medium)
-                        .color(k.c.warning.fg)
-                        .truncate_middle(),
-                ),
-        );
-    body = body.child(target_switch);
-
-    let mut term_lines = col()
-        .key("shell-terminal")
-        .w_full()
-        .gap(5.0)
-        .px(12.0)
-        .py(12.0)
-        .radius(k.radius.lg)
-        .fill(theme::c("#050608"))
-        .border(1.0, theme::c(theme::HAIRLINE));
-
-    let status_chip = if s.shell.running {
-        Badge::new("RUNNING").variant(BadgeVariant::Warning).build(k)
-    } else if let Some(code) = s.shell.last_exit {
-        Badge::new(format!("EXIT {code}"))
-            .variant(if code == 0 { BadgeVariant::Success } else { BadgeVariant::Warning })
-            .build(k)
-    } else {
-        Badge::new("IDLE").variant(BadgeVariant::Neutral).build(k)
-    };
-    term_lines = term_lines.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .pb(4.0)
-            .child(el().size(7.0, 7.0).radius(4.0).fill(k.c.success.fg))
-            .child(
-                text(format!("ghostty · {}", s.host.hostname))
-                    .font(k.ty.mono)
-                    .color(k.c.text_muted),
-            )
-            .child(el().grow(1.0))
-            .child(status_chip),
-    );
-
-    for line in &s.shell.lines {
-        let color = match line.kind {
-            ShellLineKind::Prompt => theme::c("#93c5fd"),
-            ShellLineKind::DiffAdd => k.c.success.fg,
-            ShellLineKind::DiffDel => k.c.danger.fg,
-            ShellLineKind::Stderr => k.c.warning.fg,
-            ShellLineKind::Meta => k.c.text_faint,
-            ShellLineKind::Stdout => k.c.text_base,
-        };
-        term_lines = term_lines.child(text(line.text.clone()).font(k.ty.mono).color(color).wrap());
-    }
-    body = body.child(term_lines);
-
-    let mut chips = row().w_full().gap(6.0).wrap();
-    for preset in ["git status -sb", "df -h", "uptime"] {
-        let cmd = preset.to_string();
-        chips = chips.child(
-            el()
-                .key(format!("shell-chip-{}", app_name_key(preset)))
-                .role("button")
-                .label(cmd.clone())
-                .px(8.0)
-                .py(5.0)
-                .radius(6.0)
-                .fill(k.c.layer_01)
-                .border(1.0, theme::c(theme::HAIRLINE))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    s.shell.input.text = cmd.clone();
-                    tx.instant();
-                })
-                .child(text(preset).font(k.ty.mono).color(k.c.text_muted)),
-        );
-    }
-    chips = chips.child(
-        el()
-            .key("shell-chip-clear")
-            .role("button")
-            .label("Clear terminal")
-            .px(8.0)
-            .py(5.0)
-            .radius(6.0)
-            .fill(k.c.layer_01)
-            .border(1.0, theme::c(theme::HAIRLINE))
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.shell.lines.clear();
-                tx.instant();
-            })
-            .child(text("Clear").font(k.ty.small).color(k.c.text_faint)),
-    );
-    body.child(chips)
+fn round_control(id: &str, label: &str, glyph: &'static Icon, action: impl Fn(&mut App) + 'static) -> El {
+    el().key(id).role("button").label(label).size(44.,44.).radius(22.)
+        .gradient(theme::c("#2D323C"),theme::c("#20242C"))
+        .border_gradient(1.0,theme::c("#464C58"),theme::c("#30343D")).center()
+        .child(icon(glyph,19.0).color(theme::c("#F4F6FB")))
+        .on_press(move |s: &mut App, tx: &mut Tx| { action(s); tx.instant(); })
 }
 
-fn quick_shell_footer(s: &App, k: &rune_kit::Kit) -> El {
-    let input = TextInput::new(&s.shell.input)
-        .placeholder("$ command (runs in user session or unkernel)…")
-        .on_edit(|s: &mut App| &mut s.shell.input)
-        .width(None)
-        .build(k)
-        .key("shell-cmd-input")
-        .grow(1.0);
+fn ink(kind: ShellLineKind) -> rune::Color {
+    theme::c(match kind {
+        ShellLineKind::Prompt => "#83C7FF", ShellLineKind::DiffAdd => "#86E4A3",
+        ShellLineKind::DiffDel => "#FF9B9B", ShellLineKind::Stderr => "#FFBF82",
+        ShellLineKind::Meta => "#939FAF", ShellLineKind::Stdout => "#E0E5ED",
+    })
+}
 
-    let run_btn = Button::new("Run")
-        .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            s.run_shell_command();
-            tx.instant();
+fn console_name(sh: &state::ShellState) -> &str {
+    sh.lines.iter().rev().find(|l| l.kind == ShellLineKind::Prompt)
+        .map(|l| l.text.trim_start_matches("$ ")).unwrap_or(match sh.target {
+            ShellTarget::HostIroh => "Terminal", ShellTarget::EdgeSandbox => "Sandbox check",
         })
-        .build(k)
-        .key("shell-run-btn");
+}
 
-    row().w_full().gap(8.0).center_y().child(input).child(run_btn)
+fn console_view(s: &App, safe: [f32;4]) -> El {
+    let [top,right,bottom,left] = safe;
+    let k = theme::terminal_kit();
+    let sh = &s.shell;
+    let local = sh.target == ShellTarget::HostIroh;
+    let locked = local && (s.view_only || !s.link.is_direct());
+    let white = theme::c("#F5F6F9");
+    let muted = theme::c("#A2ACBB");
+    let mut page = col().w_full().h_full().pt(top+10.0).pb(bottom+10.0).pl(left+14.0).pr(right+14.0)
+        .fill(theme::c(if s.overview { "#050608" } else { "#0D1016" })).gap(16.0);
+    let header = row().w_full().center_y().gap(10.0).key("header")
+        .child(round_control("console-close", "Back to activity", &ic::CLOSE, App::close_quick_shell))
+        .child(el().size(31.0,31.0).radius(9.0).fill(theme::c("#28241E"))
+            .center().child(marks::pop(&TERMINAL_ICON,23.,theme::c("#F5EDDA"))))
+        .child(col().grow(1.0).shrink().gap(2.0)
+            .child(text(if s.overview { "Terminals" } else { console_name(sh) }.to_owned())
+                .font(k.ty.body_medium).color(white).truncate())
+            .child(text(if local || s.overview { s.host.hostname.clone() } else { "Sandbox · dry run".into() })
+                .font(k.ty.small).color(muted).truncate()))
+        .child(round_control("console-grid", "Toggle terminal overview", if s.overview { &ic::CHEVRON_LEFT } else { &ic::DOT_GRID },
+            |s| s.overview = !s.overview));
+    page = page.child(header);
+    if s.overview {
+        let mut grid = col().w_full().gap(18.0);
+        let mut tiles = Vec::new();
+        for (i, session) in std::iter::once(sh).chain(s.other_shells.iter()).enumerate() {
+            let mut font = k.ty.mono;
+            font.size = 10.0;
+            font.line_height = 14.0;
+            let mut preview = col().w_full().h(176.0).clip_rounded(21.0).radius(21.0)
+                .fill(theme::c("#11151D")).border(if i == 0 { 2.0 } else { 1.0 },
+                    if i == 0 { white } else { theme::c("#272D38") }).px(11.0).py(14.0).gap(3.0);
+            for line in session.lines.iter().rev().take(8).collect::<Vec<_>>().into_iter().rev() {
+                preview = preview.child(text(line.text.clone()).font(font).color(ink(line.kind)).truncate());
+            }
+            if session.lines.is_empty() { preview = preview.child(text("$ ▏").font(font).color(muted)); }
+            let subtitle = match session.target {
+                ShellTarget::HostIroh => "Computer",
+                ShellTarget::EdgeSandbox => "Sandbox",
+            };
+            tiles.push(col().key(format!("console-{i}")).role("button").label(format!("Open terminal {}",i+1))
+                .grow(1.0).w(1.0).gap(7.0).child(preview)
+                .child(row().w_full().gap(6.0).center_y()
+                    .child(icon(&TERMINAL_ICON,16.0).color(if session.running { theme::c("#75EBAD") } else { muted }))
+                    .child(text(console_name(session).to_owned()).font(k.ty.ui_medium).color(white).shrink().truncate()))
+                .child(text(subtitle).font(k.ty.small).color(muted))
+                .on_press(move |s: &mut App, tx: &mut Tx| { if i == 0 { s.overview = false; } else { s.switch_console(i-1); } tx.instant(); }));
+        }
+        let mut iter = tiles.into_iter();
+        while let Some(tile) = iter.next() {
+            grid = grid.child(row().w_full().gap(12.0).child(tile).child(iter.next().unwrap_or_else(|| el().w(1.0).grow(1.0))));
+        }
+        page = page.child(col().w_full().grow(1.0).shrink().scroll(ScrollSpec { stick_bottom:false }).child(grid));
+        let mut bar = row().w_full().center().gap(12.0);
+        if s.other_shells.len() < 5 {
+            for (name,target) in [("New terminal",ShellTarget::HostIroh),("New check",ShellTarget::EdgeSandbox)] {
+                if target == ShellTarget::HostIroh && s.view_only { continue; }
+                bar = bar.child(el().role("button").label(name).px(14.0).h(44.0).radius(22.0)
+                    .fill(theme::c("#252B36")).center().child(text(name).font(k.ty.ui_medium).color(white))
+                    .on_press(move |s: &mut App, tx: &mut Tx| { s.new_console(target); tx.instant(); }));
+            }
+        }
+        return page.child(bar);
+    }
+    let mut lines = col().key("shell-terminal").w_full().gap(7.0).py(6.0);
+    if locked {
+        lines = lines.child(text(if s.view_only { "This computer is in view-only mode." } else { "Computer offline" })
+            .font(k.ty.body_medium).color(white).wrap())
+            .child(text("Use Sandbox to check a command without running it on your computer.")
+                .font(k.ty.ui).color(muted).wrap());
+    } else if !local {
+        lines = lines.child(text("Dry run only. Commands here don’t run on your computer.").font(k.ty.ui).color(muted).wrap());
+    } else if sh.lines.is_empty() {
+        lines = lines.child(el().w_full().center().py(8.).child(marks::pop(&TERMINAL_ICON,60.,theme::c("#E8B649"))))
+            .child(text("Run a command on this computer").font(k.ty.ui).color(muted));
+    }
+    for line in &sh.lines {
+        let mut item = text(line.text.clone()).font(k.ty.mono).color(ink(line.kind)).wrap();
+        if line.kind == ShellLineKind::Prompt { item = item.pt(10.0); }
+        lines = lines.child(item);
+    }
+    page = page.child(col().grow(1.0).shrink().w_full().scroll(ScrollSpec { stick_bottom:true }).child(lines));
+    if !locked {
+        let mut actions = row().w_full().center_y().gap(9.0);
+        if sh.running {
+            actions = actions.child(text("Running…").font(k.ty.mono).color(muted).grow(1.0));
+            if local {
+                actions = actions.child(round_control("console-stop","Stop command",&ic::STOP,|s| {
+                    #[cfg(target_arch="wasm32")]
+                    if let (Some(net),Some(id)) = (s.net.clone(),s.shell.session_id.clone()) {
+                        crate::net_wasm::shell_close(net,id);
+                    }
+                    s.push_shell_output("Stopped".into(),Some(130));
+                }));
+            }
+        } else {
+            actions = actions.child(TextInput::new(&sh.input).placeholder(if local { "$  Command" } else { "$  Check command" })
+                .on_edit(|s: &mut App| &mut s.shell.input)
+                .on_submit(|s: &mut App, tx: &mut Tx| { s.run_shell_command(); tx.instant(); })
+                .width(None).build(k).key("shell-cmd-input").grow(1.0).shrink())
+                .child(round_control("shell-run-btn",if local { "Run" } else { "Check" },&ic::ARROW_UP,App::run_shell_command));
+        }
+        page = page.child(actions);
+    }
+    let mut controls = row().w_full().center().gap(8.0);
+    for (target,label) in [(ShellTarget::HostIroh,"Computer"),(ShellTarget::EdgeSandbox,"Sandbox")] {
+        controls = controls.child(el().role("button").label(label).h(40.0).radius(20.0).px(11.0).center()
+            .fill(theme::c(if sh.target == target { "#343C49" } else { "#181D26" }))
+            .child(text(label).font(k.ty.small_medium).color(if sh.target == target { white } else { muted }))
+            .on_press(move |s: &mut App, tx: &mut Tx| { s.set_shell_target(target); tx.instant(); }));
+    }
+    if !sh.running {
+        controls = controls.child(round_control("console-remove","Close this terminal",&ic::TRASH,|s| {
+            if let Some(next) = s.other_shells.pop() { s.shell = next; }
+            else { s.shell.lines.clear(); s.shell.last_exit = None; s.shell.input.text.clear(); }
+        }));
+    }
+    page.child(controls)
 }
 
 /// Guided two-step phone onboarding sheet:
-/// - Step 1 (`!s.in_pwa_pair_stage()`): Browser Tab → Install PWA.
-/// - Step 2 (`s.in_pwa_pair_stage()`): Installed PWA → Scan QR Again for Direct iroh Auth + Face ID + Push.
-fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
-    let mut body = col().key("pair-sheet-body").w_full().gap(12.0);
+/// Rex-inspired, native iOS **one-step-at-a-time** onboarding sheet.
+/// Only the single next incomplete step is presented — once a step is done,
+/// it disappears completely so it never clogs the interface.
+fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
+    let mut body = col().key("pair-sheet-body").w_full().gap(10.).py(6.0).items_center();
 
-    body = body.child(
-        row()
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .px(10.0)
-            .py(8.0)
-            .radius(k.radius.md)
-            .fill(k.c.layer_01)
-            .border(1.0, theme::c(theme::HAIRLINE))
-            .child(
-                el()
-                    .size(40.0, 40.0)
-                    .radius(9.0)
-                    .clip_rounded(9.0)
-                    .border(1.0, theme::c(theme::HAIRLINE))
-                    .pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill),
-            )
-            .child(
-                col()
-                    .gap(2.0)
-                    .grow(1.0)
-                    .child(
-                        text("sudoloco · zero-trust host link")
-                            .font(k.ty.ui_medium)
-                            .color(k.c.text_base),
-                    )
-                    .child(
-                        text("Pair direct iroh P2P hosts, Face ID passkeys, and home-screen badges.")
-                            .font(k.ty.small)
-                            .color(k.c.text_muted)
-                            .wrap(),
-                    ),
-            ),
-    );
+    if s.dealing_pair() {
+        body = body.px(16.).pb(16.)
+            .child(text("Connect a device").font(k.ty.body_medium).color(k.c.text_base));
+    }
+    if let Some(t) = &s.toast && !t.text.starts_with("Reconnecting") {
+        body = body.child(text(t.text.clone()).font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap());
+    }
+    // Compact centered hero mark + step pill.
+    let step_badge = if !s.in_pwa_pair_stage() {
+        "Step 1 of 4"
+    } else if (s.hosts.is_empty() || s.adding_host) && s.pairing.is_none() {
+        "Step 2 of 4"
+    } else if !s.passkey_enrolled || s.pairing.is_some() {
+        "Step 3 of 4"
+    } else if !s.push_subscribed && !s.skip_alerts {
+        "Step 4 of 4"
+    } else {
+        "Ready"
+    };
 
+    if step_badge != "Step 2 of 4" {
+        body = body.child(Badge::new(step_badge).variant(BadgeVariant::Neutral).build(k));
+    }
+
+    // Step 1: Browser Tab -> Add to Home Screen (only shown until installed).
     if !s.in_pwa_pair_stage() {
-        let guide = col()
+        let step = col()
             .key("install-pwa-guide")
             .w_full()
-            .gap(10.0)
+            .gap(9.).items_center()
             .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text("Step 1 of 2 · Install PWA")
-                            .font(k.ty.ui_medium)
-                            .color(k.c.text_base)
-                            .wrap()
-                            .grow(1.0),
-                    )
-                    .child(Badge::new("BROWSER TAB").variant(BadgeVariant::Warning).build(k)),
+                text("Add sudoloco to Home Screen")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .align(rune::Align::Center).wrap(),
             )
             .child(
-                text("Open in iOS Safari: tap Share (↑) → Add to Home Screen (required by iOS for push wakes, persistent auth keys, and app icon badges), or Android/Desktop Chrome: Install App.")
+                text("Tap Share (↑) → Add to Home Screen in Safari to enable Face ID and push badges.")
                     .font(k.ty.small)
                     .color(k.c.text_muted)
-                    .wrap(),
+                    .align(rune::Align::Center).wrap(),
             )
             .child(
-                text("Next: Launch sudoloco from your Home Screen and scan the terminal QR one more time to bind direct iroh + Face ID auth.")
-                    .font(k.ty.small)
-                    .color(k.c.text_base)
-                    .wrap(),
-            )
-            .child(
-                Button::new("Check Install Status / Refresh")
-                    .variant(ButtonVariant::Submit)
+                Button::new("I've Added It · Continue")
+                    .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .expanded(true)
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         s.refresh_pwa_status();
                         tx.instant();
                     })
-                    .build(k)
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
                     .key("pwa-recheck-btn"),
             )
             .child(
-                Button::new("Continue in browser (no push badges)")
+                Button::new("Continue in Browser")
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .expanded(true)
@@ -640,217 +577,325 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit) -> El {
                         s.continue_in_browser();
                         tx.instant();
                     })
-                    .build(k)
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
                     .key("browser-continue-btn"),
             );
-        return body.child(card(guide, k));
+        return body.child(card(step, k));
     }
 
-    // Step 1 (of Stage 2): Scan QR Again for Direct iroh Auth
-    let s1_badge = Badge::new(format!("{} HOST(S)", s.hosts.len()))
-        .variant(BadgeVariant::Success)
-        .build(k);
+    // Step 2: Connect to Remote Host (only shown until a host is paired).
+    if (s.hosts.is_empty() || s.adding_host) && s.pairing.is_none() {
+        let paste = TextInput::new(&s.pair_input)
+            .placeholder("Or paste the pairing link")
+            .on_edit(|s: &mut App| &mut s.pair_input)
+            .width(None)
+            .build(k)
+            .h(44.).radius(14.).max_w(294.).self_center().key("pair-url-input")
+            .w_full();
+        let step = col()
+            .key("pair-host-step")
+            .w_full()
+            .gap(9.).items_center()
+            .child(
+                text("Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr.")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .align(rune::Align::Center).wrap(),
+            )
+            .child(
+                Button::new("Pair via QR Code")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .icon(&QR_ICON)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.scan_qr(s.pair_origin);
+                        tx.instant();
+                    })
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                    .key("pair-scan-btn"),
+            )
+            .child(paste)
+            .child(
+                Button::new("Connect with link")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Regular)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.pair_from_input();
+                        tx.instant();
+                    })
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                    .key("pair-submit-btn"),
+            );
+        return col().w_full().gap(4.)
+            .child(el().pin(Some(0.), Some(0.), Some(0.), Some(-bottom))
+                .fill(theme::tint(theme::palette().card,0.86)).inert().a11y_hidden())
+            .child(marks::pocket(deal))
+            .child(body.child(step));
+    }
+
+    // Step 3: Enroll Face ID Passkey (only shown until enrolled).
+    if !s.passkey_enrolled || s.pairing.is_some() {
+        let step = col()
+            .key("enroll-faceid-step")
+            .w_full()
+            .gap(9.).items_center()
+            .child(
+                text("Protect with a passkey")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .align(rune::Align::Center).wrap(),
+            )
+            .child(
+                text(if let Some(info) = &s.pairing {
+                    format!("Confirm host {}… with your passkey. Only continue if you requested this pairing.", info.node_id.chars().take(12).collect::<String>())
+                } else { "Use your passkey to approve requests and unlock Deadbolt.".into() })
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .align(rune::Align::Center).wrap(),
+            )
+            .child(
+                Button::new(if s.pairing_busy { "Pairing…" } else { "Create passkey" })
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .icon(&FACE_ID)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.enroll_passkey();
+                        tx.instant();
+                    })
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                    .key("enroll-passkey-btn"),
+            );
+        return body.child(card(step, k));
+    }
+
+    // Step 4: Enable Instant Approval Alerts (only shown until subscribed).
+    if !s.push_subscribed && !s.skip_alerts {
+        let step = col()
+            .key("enable-alerts-step")
+            .w_full()
+            .gap(9.).items_center()
+            .child(
+                text("Turn On Approval Alerts")
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .align(rune::Align::Center).wrap(),
+            )
+            .child(
+                text("Get instant blind push wakes and Home Screen badges whenever a host needs your approval.")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .align(rune::Align::Center).wrap(),
+            )
+            .child(
+                Button::new("Enable Notifications")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Regular)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.enable_push_notifications();
+                        tx.instant();
+                    })
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                    .key("enable-push-btn"),
+            )
+            .child(
+                Button::new("Continue without alerts")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.skip_alerts = true;
+                        tx.instant();
+                    })
+                    .build(k),
+            );
+        return body.child(card(step, k));
+    }
+
+    // All steps complete — clean, calm summary + single Pair Another Host action.
     let paste = TextInput::new(&s.pair_input)
-        .placeholder("Paste #/pair?node=… URL or JSON from terminal…")
+        .placeholder("Paste #/pair?node=… link to add another host")
         .on_edit(|s: &mut App| &mut s.pair_input)
         .width(None)
         .build(k)
-        .key("pair-url-input")
+        .h(44.).radius(14.).max_w(294.).self_center().key("pair-url-input")
         .w_full();
-    let step1 = col()
+    let ready = col()
+        .key("pair-ready-step")
         .w_full()
-        .gap(8.0)
+        .gap(9.).items_center()
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text("1 · Scan QR Again for Direct iroh Auth")
-                        .font(k.ty.ui_medium)
-                        .color(k.c.text_base)
-                        .wrap(),
-                )
-                .child(el().grow(1.0))
-                .child(s1_badge),
+            text("Connected & Protected")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .align(rune::Align::Center).wrap(),
         )
         .child(
-            text("Run `sudo sudo-touchd pair` on your machine, then scan with iPhone Camera or tap Scan QR below.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
+            text(format!(
+                "{} paired · Passkey enrolled · Alerts {}",
+                s.hosts.len(), if s.push_subscribed { "active" } else { "off" }
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .align(rune::Align::Center).wrap(),
+        )
+        .child(
+            Button::new("Pair Another Host via QR")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .icon(&QR_ICON)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.scan_qr([0.; 2]);
+                    tx.instant();
+                })
+                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                .key("pair-scan-btn"),
         )
         .child(paste)
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    Button::new("Scan QR Code")
-                        .variant(ButtonVariant::Contrast)
-                        .control_size(ControlSize::Regular)
-                        .icon(&QR_ICON)
-                        .on_press(|s: &mut App, tx: &mut Tx| {
-                            s.scan_qr();
-                            tx.instant();
-                        })
-                        .build(k)
-                        .grow(1.0)
-                        .key("pair-scan-btn"),
-                )
-                .child(
-                    Button::new("Link Host")
-                        .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut App, tx: &mut Tx| {
-                            s.pair_from_input();
-                            tx.instant();
-                        })
-                        .build(k)
-                        .key("pair-submit-btn"),
-                ),
-        );
-    body = body.child(card(step1, k));
-
-    // Step 2: Enroll Face ID Passkey
-    let step2 = col()
-        .w_full()
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text("2 · Enroll Face ID Passkey").font(k.ty.ui_medium).color(k.c.text_base))
-                .child(el().grow(1.0))
-                .child(
-                    Badge::new(if s.passkey_enrolled { "ENROLLED" } else { "NEEDED" })
-                        .variant(if s.passkey_enrolled {
-                            BadgeVariant::Success
-                        } else {
-                            BadgeVariant::Warning
-                        })
-                        .build(k),
-                ),
-        )
-        .child(
-            text("Approvals & Deadbolt Vault unlock use WebAuthn ES256 keys locked in your phone's Secure Enclave.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-        )
-        .child(
-            Button::new(if s.passkey_enrolled { "Re-enroll Face ID Passkey" } else { "Enroll Face ID Passkey" })
-                .variant(ButtonVariant::Contrast)
-                .control_size(ControlSize::Regular)
-                .icon(&FACE_ID)
+            Button::new("Connect with link")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
                 .expanded(true)
                 .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.enroll_passkey();
+                    s.pair_from_input();
                     tx.instant();
                 })
-                .build(k)
-                .key("enroll-passkey-btn"),
+                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                .key("pair-submit-btn"),
         );
-    body = body.child(card(step2, k));
-
-    // Step 3: Enable Push & App Icon Badges
-    let step3 = col()
-        .w_full()
-        .gap(8.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text("3 · Enable Push & App Icon Badges").font(k.ty.ui_medium).color(k.c.text_base))
-                .child(el().grow(1.0))
-                .child(
-                    Badge::new(if s.push_subscribed {
-                        format!("ON · BADGE {}", s.badge_count())
-                    } else {
-                        "OFF".into()
-                    })
-                    .variant(if s.push_subscribed {
-                        BadgeVariant::Success
-                    } else {
-                        BadgeVariant::Warning
-                    })
-                    .build(k),
-                ),
-        )
-        .child(
-            text("iPhone: Safari Share → Add to Home Screen first, then open the installed icon and tap Enable.")
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap(),
-        )
-        .child(
-            Button::new(if s.push_subscribed { "Refresh Push & Badge Sync" } else { "Enable Push & Badges" })
-                .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Regular)
-                .expanded(true)
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.enable_push_notifications();
-                    tx.instant();
-                })
-                .build(k)
-                .key("enable-push-btn"),
-        );
-    body.child(card(step3, k))
+    body.child(card(ready, k))
 }
 
-fn toast_row(message: String, k: &rune_kit::Kit) -> El {
-    row()
-        .key("toast")
-        .role("status")
-        .w_full()
-        .py(6.0)
-        .px(10.0)
-        .radius(8.0)
-        .fill(k.c.success.bg)
-        .gap(6.0)
-        .center_y()
-        .child(icon(&ic::CHECK, 12.0).color(k.c.success.fg))
-        .child(text(message).font(k.ty.small).color(k.c.success.fg).wrap())
+fn segment_weight(position:f32,index:usize)->f32 {
+    let x=(1.-(position-index as f32).abs()).clamp(0.,1.);
+    x*x*(3.-2.*x)
 }
 
-/// The bottom tab strip: a `SegmentedControl` in `tablist` mode. Four short
-/// labels ("Feed", "Audit", "Vault", "Prefs") keep nothing truncated at 390 points.
+/// One moving thumb per bar. Keep the current page mounted during a scrub.
+fn sliding_bar(
+    s: &App, k: &rune_kit::Kit, id: &str, label: &str, selected: usize,
+    items: &[(&str, &str, Option<&'static Icon>)],
+    choose: impl Fn(&mut App, usize, &mut Tx) + Clone + 'static,
+) -> El {
+    let nav = id == "tab-bar";
+    let n = items.len();
+    let h = if nav { 50. } else { 44. };
+    let track = id.to_owned();
+    let drag = s.scrub.as_ref().filter(|(key,_,_,_)| key == id);
+    let (preview,offset,step) = drag.map(|(_,i,x,width)| (*i,*x,*width))
+        .unwrap_or((selected,0.,1.));
+    let position = preview as f32 + offset/step;
+    let held = drag.is_some();
+    let ink = theme::palette().accent;
+    let pill = theme::tint(ink, if theme::dark() {0.16} else {0.12});
+    let motion = rune::Spring::new(s.knobs.get(&theme::SLIDE_MS)/1000.,0.04);
+    // Paint outside the cell while dragging, leaving layout and hit bounds unchanged.
+    let dx = if held {4.} else {0.};
+    let dy = if held {if nav {5.} else {3.}} else {0.};
+    let mut lens = el().pin(Some(-dx),Some(-dy),Some(-dx),Some(-dy))
+        .radius(h/2.+dy).fill(pill).token_motion(motion);
+    if held {
+        // Composite against the track first so the small glyphs cannot ghost through the lens.
+        let palette = theme::palette();
+        let gold = theme::c("#F1C876");
+        let (top,bottom) = if theme::dark() {(0.10,0.045)} else {(0.25,0.14)};
+        lens = lens.clip_rounded(h/2.+dy)
+            .gradient(theme::c(palette.glass[0]).mix(gold,top),theme::c(palette.glass[1]).mix(gold,bottom))
+            .border_gradient(1.2,theme::tint("#FFFFFF",0.68),theme::tint(ink,0.42))
+            .box_shadow(rune::Shadow {x:0.,y:3.,blur:9.,spread:0.,inset:false,color:theme::tint("#000000",0.2)});
+        for (i,&(key,title,glyph)) in items.iter().enumerate() {
+            let distance = (i as f32-position)*step;
+            if distance.abs() > step+dx {continue;}
+            let zoom = 1.14;
+            let mut font = k.ty.small_medium;
+            font.size *= zoom;
+            font.line_height *= zoom;
+            let mut face = col().absolute(dx+distance*zoom-step*(zoom-1.)/2.,dy)
+                .size(step*zoom,h).center().gap(2.);
+            if let Some(glyph) = glyph {
+                let color = if key=="nav-0" {theme::c(if theme::dark() {"#FF7766"} else {"#BA3028"})} else {theme::c(ink)};
+                face=face.child(icon(glyph,21.*zoom).color(color));
+            }
+            lens=lens.child(face.child(text(title).font(font).color(theme::c(ink)).truncate()));
+        }
+    }
+    let thumb = el().key(format!("{id}-thumb")).grid_cell(preview).h(h)
+        .offset(offset,0.).token_motion(motion).a11y_hidden().inert().child(lens);
+    let mut bar = row().key(id).role(if nav {"tablist"} else {"radiogroup"}).label(label)
+        .w_full().equal_columns(n);
+    for (i, &(key,title,glyph)) in items.iter().enumerate() {
+        let commit = choose.clone();
+        let weight = segment_weight(position,i);
+        let base = if nav {k.c.text_muted} else {k.c.text_base};
+        let color = base.mix(theme::c(ink),weight);
+        let mut segment = col().key(key).grid_cell(i).h(h).center().gap(2.)
+            .role(if nav {"tab"} else {"radio"}).label(title).checked(i == selected);
+        if let Some(glyph) = glyph {
+            let glyph_color = if key=="nav-0" {
+                base.mix(theme::c(if theme::dark() {"#FF7766"} else {"#BA3028"}),weight)
+            } else {color};
+            segment = segment.child(icon(glyph,21.).color(glyph_color).token_motion(motion));
+        }
+        if !held {
+            let down = if i==selected {if nav {theme::tint(ink,0.3)} else {pill.mix(rune::Color::WHITE,0.14)}}
+                else {theme::tint(ink,0.15)};
+            segment = segment.radius(h/2.).press_fill(down).press_scale(1.09)
+                .press_motion(rune::Spring::new(0.16,0.),rune::Spring::new(0.24,0.08));
+        }
+        segment = segment.child(text(title).font(k.ty.small_medium).color(color).token_motion(motion).truncate());
+        bar = bar.child(segment
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.scrub = None;
+                commit(s,i,tx);
+                tx.animated();
+            }));
+    }
+    bar.child(thumb).claims_drag_axis(true).touch_drag_axis(true)
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+            let step = (d.w / n as f32).max(1.);
+            let pos = (d.x / step - 0.5).clamp(0., (n-1) as f32);
+            let i = pos.round() as usize;
+            if d.phase == rune::Phase::Up {
+                s.scrub = None;
+                if !d.cancelled() && d.dy.abs() < d.h + 30. { choose(s,i,tx); }
+                tx.animated();
+            } else {
+                let previous = s.scrub.as_ref().filter(|v| v.0 == track).map_or(selected, |v| v.1);
+                if !d.cancelled() && previous != i {
+                    tx.haptic(rune::Haptic::Selection);
+                    #[cfg(target_arch="wasm32")]
+                    crate::bridge::selection_tick();
+                }
+                s.scrub = Some((track.clone(),i,(pos-i as f32)*step,step));
+                tx.instant();
+            }
+        })
+}
+
+fn nav_lift(s: &App, safe_bottom: f32) -> f32 {
+    (safe_bottom * 0.6).clamp(8., 22.) + s.knobs.get(&theme::NAV_LIFT)
+}
+
 fn tab_bar(s: &App, k: &rune_kit::Kit, safe_bottom: f32) -> El {
-    let tabs = SegmentedControl::new(
-        &["Feed", "Audit", "Vault", "Prefs"],
-        Some(s.tab.index()),
-    )
-    .label("Primary")
-    .icons(&[
-        Some(&ic::SHIELD),
-        Some(&ic::CHECKLIST),
-        Some(&ic::LOCK),
-        Some(&ic::SETTINGS_GEAR),
-    ])
-    .controls(0, "tabpanel")
-    .controls(1, "tabpanel")
-    .controls(2, "tabpanel")
-    .controls(3, "tabpanel")
-    .as_tabs()
-    .width(None)
-    .on_pick(|s: &mut App, i: usize, tx: &mut Tx| {
-        s.tab = Tab::from_index(i);
-        tx.instant();
-    })
-    .build(k)
-    .key("tab-bar");
-
-    col().w_full().py(8.0).pb(safe_bottom).child(tabs)
+    let tabs = sliding_bar(s,k,"tab-bar","Primary",s.tab.index(),&[
+        ("nav-0","Activity",Some(&marks::SAUCE)), ("nav-1","Audit",Some(&marks::RECEIPT)),
+        ("nav-2","Vault",Some(if s.vault_unlocked && s.link.is_direct() { &marks::SAFE_OPEN } else { &marks::SAFE })), ("nav-3","Settings",Some(&marks::MIXER))
+    ], |s,i,_| {s.devices_open=false;s.tab=Tab::from_index(i);});
+    // The glass can overlap the upper safe inset. Leave the home gesture clear.
+    let lift = nav_lift(s, safe_bottom);
+    col().pin(Some(12.),None,Some(12.),Some(lift))
+        .child(theme::glass(s,col().w_full().px(5.).py(5.),32.).child(tabs))
 }
 
 // # Feed
 
-fn feed_view(s: &App, k: &rune_kit::Kit) -> El {
-    let mut body = col().w_full().gap(14.0).py(14.0);
+fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
+    let mut body = col().w_full().gap(12.0).py(14.0);
 
-    if !s.remote_armed {
+    if !s.remote_armed && !s.hosts.is_empty() && s.link.is_direct() {
         body = body.child(
             Callout::warning()
                 .title("Remote sudo disarmed")
@@ -860,52 +905,218 @@ fn feed_view(s: &App, k: &rune_kit::Kit) -> El {
         );
     }
 
+    // The prominent hero: the pending sudo challenge, above everything else.
     for p in &s.pending {
         body = body.child(approval_card(s, p, k));
     }
 
-    // Phase 4: paused psychoscript VM gates teleported from the host.
-    for g in &s.vm_gates {
-        body = body.child(vm_gate_card(g, k));
+    // A secondary summary never authorizes a decision on the selected connection.
+    for (index, host) in s.hosts.iter().enumerate() {
+        let Some(items) = s.other_requests.get(&host.node_id) else { continue; };
+        for (id, command, _) in items {
+            body = body.child(row().key(format!("review-{}-{id}", host.node_id))
+                .w_full().center_y().gap(12.0).px(15.0).py(14.0)
+                .radius(18.0).fill(k.c.layer_01)
+                .child(icon(&ic::SHIELD, 20.0).color(k.c.warning.fg))
+                .child(col().grow(1.0).shrink().gap(3.0)
+                    .child(text(format!("Approval · {}", host.hostname)).font(k.ty.body_medium).color(k.c.text_base))
+                    .child(text(command.clone()).font(k.ty.mono).color(k.c.text_muted).truncate()))
+                .child(Button::new("Review").variant(ButtonVariant::Submit)
+                    .on_press(move |s: &mut App, tx: &mut Tx| { s.select_host(index); tx.instant(); }).build(k).h(44.).radius(14.)));
+        }
     }
 
-    if s.pending.is_empty() && s.vm_gates.is_empty() {
+    if s.feed_filter == FeedFilter::All && s.pending.is_empty() && s.feed.is_empty() && s.other_requests.values().all(Vec::is_empty) {
         body = body.child(
             col()
                 .key("all-quiet")
                 .w_full()
-                .py(26.0)
+                .py(30.0)
                 .gap(8.0)
                 .center()
                 .child(icon(&ic::SHIELD, 22.0).color(k.c.icon_faint))
-                .child(text("All quiet").font(k.ty.ui_medium).color(k.c.text_muted))
+                .child(text("No recent activity").font(k.ty.ui_medium).color(k.c.text_muted))
                 .child(
-                    text("No sudo challenges pending. Forwarded desktop notifications arrive below.")
+                    text("Requests and desktop notifications will appear here.")
                         .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .wrap(),
+                        .color(k.c.text_faint),
                 ),
         );
     }
 
-    body = body.child(filter_pills(s, k));
-    body = body.child(section_title("Forwarded notifications", k));
+    // Phase 4: paused psychoscript VM gates, collapsed behind one disclosure row.
+    if !s.vm_gates.is_empty() {
+        let expanded = s.vm_gates_expanded;
+        body = body.child(disclosure_row(
+            "vm-gates-disclosure",
+            &ic::BRAIN,
+            "Paused VM Gates",
+            format!("{} waiting", s.vm_gates.len()),
+            expanded,
+            |s: &mut App, tx: &mut Tx| {
+                s.toggle_vm_gates();
+                if s.vm_gates_expanded && let Some(g) = s.vm_gates.first() {
+                    tx.scroll_center_unless_visible_in_instant("tabpanel",format!("vm-gate-{}",g.vm_id));
+                }
+            },
+            k,
+        ));
+        if expanded {
+            for g in &s.vm_gates {
+                body = body.child(vm_gate_card(g, k));
+            }
+        }
+    }
 
-    let rows = s.filtered_feed();
-    if rows.is_empty() {
-        body = body.child(
+    // Forwarded notifications, one section per origin host (Rex-style: the
+    // host's icon + name head the section, its rows sit beneath), each
+    // collapsed behind its own tappable disclosure row.
+
+    if (!s.feed.is_empty() || s.feed_filter != FeedFilter::All) && s.filtered_feed().is_empty() {
+        body = body.child(text("Nothing matches this filter.").font(k.ty.small).color(k.c.text_muted));
+    }
+    for (host_id, rows) in s.feed_by_host() {
+        if rows.is_empty() && s.feed_filter != FeedFilter::All {
+            continue;
+        }
+        let expanded = s.notif_host_expanded(host_id);
+        let mut group = col().w_full().gap(6.0)
+            .child(host_section_row(s, host_id, &rows, expanded, k));
+        if expanded {
+            let mut list = theme::group(col().w_full().clip_rounded(22.0));
+            for (index, r) in rows.into_iter().enumerate() {
+                if index > 0 { list = list.child(col().w_full().pl(55.0).child(el().w_full().h(1.0).fill(theme::c(theme::palette().hairline)))); }
+                list = list.child(feed_row(s, r, k));
+            }
+            group = group.child(list);
+        }
+        body = body.child(group);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    if s.inbox.earlier.values().any(|sender| !sender.is_closed()) {
+        body = body.child(Button::new("Load earlier activity").on_press(|s: &mut App, tx: &mut Tx| {
+            for sender in s.inbox.earlier.values() { let _ = sender.try_send(()); }
+            tx.instant();
+        }).build(k).h(46.).radius(14.).self_center());
+    }
+    use state::Pull;
+    let pull = s.inbox.pull.clone();
+    let distance = s.inbox.pull_distance.clone();
+    let mut controls = col().w_full().pt(14.).child(filter_pills(s, k));
+    // Only one indicator exists, even while the thread springs back after release.
+    match pull.get() {
+        Pull::Loading => controls = controls.child(pour::indicator(true, s.inbox.pour_time, reduced, 60.)),
+        Pull::Pouring | Pull::Armed => {
+            let gap = distance.get().max(72.);
+            body = body.child(pour::indicator(false, s.inbox.pour_time, reduced, gap).absolute(0., -gap));
+        }
+        Pull::Idle | Pull::Released => {}
+    }
+    // Keep elastic scrolling available on short and empty threads.
+    let thread = scroll_panel(body.min_h((height - 220.).max(1.))).on_scroll_offset(move |pos| {
+        match pos.source {
+            rune::ScrollSource::Direct if !matches!(pull.get(), Pull::Released | Pull::Loading) => {
+                distance.set((-pos.offset[1]).max(0.));
+                pull.set(if pos.offset[1] <= -42. { Pull::Armed }
+                    else if pos.offset[1] < -2. { Pull::Pouring } else { Pull::Idle });
+            }
+            rune::ScrollSource::EdgeReturn => match pull.get() {
+                Pull::Armed => pull.set(Pull::Released),
+                Pull::Pouring => pull.set(Pull::Idle),
+                _ => {}
+            },
+            _ => {}
+        }
+    });
+    col().w_full().grow(1.).shrink().child(controls).child(thread)
+}
+
+/// An iOS-style disclosure row: a small leading icon tile, the title, a short
+/// value line, and a chevron that tips down while the section is open.
+fn disclosure_row(
+    key: &str,
+    glyph: &'static Icon,
+    title: &str,
+    value: String,
+    expanded: bool,
+    toggle: impl Fn(&mut App, &mut Tx) + Clone + 'static,
+    k: &rune_kit::Kit,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(if expanded {
+            format!("Hide {title}")
+        } else {
+            format!("Show {title}")
+        })
+        .w_full()
+        .gap(10.0)
+        .px(14.0)
+        .py(11.0)
+        .radius(k.radius.md)
+        .fill(k.c.layer_01)
+        .border(1.0, theme::c(theme::palette().hairline))
+        .center_y()
+        .on_press(move |s: &mut App, tx: &mut Tx| toggle(s, tx))
+        .child(
             el()
-                .w_full()
-                .py(18.0)
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .fill(k.c.layer_02)
                 .center()
-                .child(text("Nothing matches this filter.").font(k.ty.small).color(k.c.text_faint)),
-        );
-    }
-    for r in rows {
-        body = body.child(feed_row(r, k));
-    }
+                .child(icon(glyph, 14.0).color(k.c.icon_base)),
+        )
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .child(
+                    text(title.to_string())
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(value)
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .truncate(),
+                ),
+        )
+        .child(
+            icon(&ic::CHEVRON_RIGHT, 12.0)
+                .color(k.c.icon_muted)
+                .rotate(if expanded { 90.0 } else { 0.0 }),
+        )
+}
 
-    scroll_panel(body)
+/// One host's forwarded-notification section header: the host's icon + name
+/// as the section head, its forwarded/new counts as the value line.
+fn host_section_row(s: &App, host_id: &str, rows: &[&state::FeedRow], expanded: bool, k: &rune_kit::Kit) -> El {
+    let hostname = s
+        .hosts
+        .iter()
+        .find(|h| h.host_id == host_id || h.node_id == host_id)
+        .map(|h| h.hostname.as_str())
+        .unwrap_or(host_id);
+    let unread = rows.iter().filter(|r| !r.notification.read).count();
+    let value = if unread > 0 {
+        format!("{unread} new")
+    } else if rows.len() == 1 {
+        "1 item".into()
+    } else {
+        format!("{} items", rows.len())
+    };
+    let host_key = host_id.to_string();
+    row().key(format!("host-section-{host_id}")).role("button")
+        .label(format!("Toggle {hostname}")).w_full().px(5.0).py(7.0).gap(8.0).center_y()
+        .on_press(move |s: &mut App, tx: &mut Tx| { s.toggle_notif_host(&host_key); tx.instant(); })
+        .child(icon(&marks::COMPUTERS, 16.0).color(k.c.icon_muted))
+        .child(text(hostname.to_owned()).font(k.ty.body_medium).color(k.c.text_base).truncate())
+        .child(el().grow(1.0))
+        .child(text(value).font(k.ty.small_medium).color(k.c.text_muted))
+        .child(icon(&ic::CHEVRON_RIGHT, 13.0).color(k.c.icon_muted).rotate(if expanded {90.0} else {0.0}))
 }
 
 /// The pinned pending-`sudo` approval card.
@@ -926,7 +1137,11 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let head = row()
         .w_full()
         .center_y()
-        .child(Badge::new("SUDO APPROVAL").variant(BadgeVariant::Warning).build(k))
+        .child(
+            text(format!("Approval · {}", r.hostname))
+                .font(k.ty.small_medium)
+                .color(k.c.warning.fg),
+        )
         .child(el().grow(1.0))
         .child(countdown);
 
@@ -947,7 +1162,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .py(10.0)
         .radius(k.radius.md)
         .fill(k.c.bg_deep)
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .child(
             text(r.command.clone())
                 .font(k.ty.mono)
@@ -964,7 +1179,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         );
 
     // Process ancestry chips
-    let mut chain = row().key("process-chain").w_full().gap(5.0).center_y();
+    let mut chain = row().key("process-chain").w_full().wrap().gap(5.0).center_y();
     let last = r.process_chain.len().saturating_sub(1);
     for (i, proc) in r.process_chain.iter().enumerate() {
         chain = chain.child(
@@ -973,7 +1188,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
                 .py(3.0)
                 .radius(9.0)
                 .fill(k.c.layer_02)
-                .border(1.0, theme::c(theme::HAIRLINE))
+                .border(1.0, theme::c(theme::palette().hairline))
                 .child(text(proc.clone()).font(k.ty.small).color(k.c.text_muted)),
         );
         if i != last {
@@ -1014,12 +1229,12 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let live_peek = Button::new("Live Peek")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Mini)
-        .icon(&ic::OUTLINE_VIDEO)
+        .icon(&marks::EYES)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            s.start_live_peek();
+            s.open_live_peek();
             tx.instant();
         })
-        .build(k)
+        .build(k).h(44.).radius(14.)
         .key("live-peek-button");
 
     // Tap-to-reveal screenshot. Revealing fetches the capture straight over the
@@ -1027,7 +1242,6 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let id = r.id.clone();
     let screenshot = if p.screenshot_revealed {
         screenshot_frame(
-            r.screenshot_id.as_deref(),
             true,
             &p.context,
             s.rules.archive_screenshots_offline,
@@ -1040,7 +1254,6 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         })
     } else {
         screenshot_frame(
-            r.screenshot_id.as_deref(),
             false,
             &p.context,
             s.rules.archive_screenshots_offline,
@@ -1056,9 +1269,9 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     // Decision buttons
     let id = r.id.clone();
     let approve_label = if p.approving {
-        "Waiting for Face ID…".to_string()
+        "Waiting for passkey…".to_string()
     } else {
-        "Approve · Face ID".to_string()
+        "Approve · Passkey".to_string()
     };
     let approve = Button::new(approve_label)
         .variant(ButtonVariant::Submit)
@@ -1069,7 +1282,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
             s.approve_pending(&id);
             tx.instant();
         })
-        .build(k)
+        .build(k).h(44.).radius(14.)
         .grow(1.0)
         .key("approve-button");
 
@@ -1081,7 +1294,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
             s.deny_pending(&id);
             tx.instant();
         })
-        .build(k)
+        .build(k).h(44.).radius(14.)
         .grow(1.0)
         .key("deny-button");
 
@@ -1090,7 +1303,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .on_edit(|s: &mut App| &mut s.deny_note)
         .width(None)
         .build(k)
-        .key("deny-note-input")
+        .h(44.).key("deny-note-input")
         .w_full();
 
     let mut quick_chips = row().w_full().gap(6.0).wrap();
@@ -1102,10 +1315,10 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
                 .role("button")
                 .label(chip_label.clone())
                 .px(8.0)
-                .py(4.0)
-                .radius(6.0)
+                .h(44.).center()
+                .radius(14.)
                 .fill(k.c.bg_deep)
-                .border(1.0, theme::c(theme::HAIRLINE))
+                .border(1.0, theme::c(theme::palette().hairline))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.set_deny_quick_note(&chip_label);
                     tx.instant();
@@ -1119,12 +1332,11 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .role("alertdialog")
         .label("sudo approval request")
         .w_full()
-        .gap(10.0)
+        .gap(8.0)
         .px(14.0)
         .py(14.0)
-        .radius(k.radius.lg)
+        .radius(20.0)
         .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
         .child(head)
         .child(as_row)
         .child(command)
@@ -1138,18 +1350,21 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
 
 /// The tap-to-reveal screenshot thumbnail (blurred placeholder / fake capture).
 ///
-/// Phase 2: the caption names the data path — the live capture rides the direct
-/// iroh stream and skips R2 entirely, unless offline archiving is on. The
-/// right-hand status tracks the `ContextBlob` chunk reassembly.
+/// Phase 2: a single short caption names the data path — the live capture
+/// rides the direct iroh stream and skips R2 entirely, unless offline
+/// archiving is on. The right-hand status tracks the `ContextBlob` chunks.
 fn screenshot_frame(
-    shot_id: Option<&str>,
     revealed: bool,
     context: &ContextFetch,
     archive: bool,
     ttl_hours: u32,
     k: &rune_kit::Kit,
 ) -> El {
-    let inner = if revealed {
+    let inner = if let (true, Some(image)) = (revealed, context.capture.as_ref()) {
+        el().w_full().h(188.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+    } else if revealed && cfg!(target_arch = "wasm32") {
+        text("Waiting for host capture…").font(k.ty.small).color(k.c.text_muted)
+    } else if revealed {
         // A stand-in for the decrypted active-window capture: a tiny terminal.
         col()
             .w_full()
@@ -1168,7 +1383,7 @@ fn screenshot_frame(
     } else {
         row()
             .w_full()
-            .h(64.0)
+            .h(40.0)
             .center()
             .gap(8.0)
             .child(icon(&ic::EYE, 13.0).color(k.c.icon_faint))
@@ -1179,16 +1394,16 @@ fn screenshot_frame(
             )
     };
 
-    // Phase 2: the data path in the caption. Live fetches ride the direct
-    // iroh stream and never touch R2; only offline archiving uploads blobs.
+    // Phase 2: the data path in one short caption. Live fetches ride the
+    // direct iroh stream and never touch R2; only offline archiving uploads blobs.
     let path = if archive {
         format!("R2 archive · purged after {ttl_hours}h")
     } else {
-        "Direct P2P over iroh · skips R2".to_string()
+        "Private preview".to_string()
     };
     let status = if context.complete() {
         format!(
-            "{} · {} reassembled",
+            "{} · {}",
             context.mime.as_deref().unwrap_or("capture"),
             kb(context.approx_bytes)
         )
@@ -1210,7 +1425,7 @@ fn screenshot_frame(
         .w_full()
         .radius(k.radius.md)
         .fill(if revealed { k.c.bg_deep } else { k.c.layer_01 })
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .clip_corners([k.radius.md; 4])
         .child(inner)
         .child(
@@ -1221,7 +1436,7 @@ fn screenshot_frame(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text(format!("{} · {}", shot_id.unwrap_or("no capture"), path))
+                    text(path)
                         .font(k.ty.small)
                         .color(k.c.text_faint)
                         .wrap()
@@ -1269,12 +1484,11 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
                         .wrap(),
                 )
                 .child(
-                    text("Paused VM Gate · psychoscript")
+                    text("Paused · psychoscript")
                         .font(k.ty.small)
                         .color(k.c.warning.fg),
                 ),
-        )
-        .child(Badge::new("SUSPENDED").variant(BadgeVariant::Warning).build(k));
+        );
 
     let reason = col()
         .w_full()
@@ -1283,7 +1497,7 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
         .py(10.0)
         .radius(k.radius.md)
         .fill(k.c.bg_deep)
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .child(
             text(g.reason.clone())
                 .font(k.ty.ui)
@@ -1301,7 +1515,7 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
             s.resume_vm_gate(&vm_id, true);
             tx.instant();
         })
-        .build(k)
+        .build(k).h(44.).radius(14.)
         .grow(1.0)
         .key(format!("vm-resume-{}", g.vm_id));
 
@@ -1313,7 +1527,7 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
             s.resume_vm_gate(&vm_id, false);
             tx.instant();
         })
-        .build(k)
+        .build(k).h(44.).radius(14.)
         .grow(1.0)
         .key(format!("vm-abort-{}", g.vm_id));
 
@@ -1327,7 +1541,7 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
         .py(14.0)
         .radius(k.radius.lg)
         .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .child(head)
         .child(reason)
         .child(row().w_full().gap(10.0).child(resume).child(abort))
@@ -1366,87 +1580,84 @@ fn vm_metadata_rows(g: &VmGate, k: &rune_kit::Kit) -> El {
 
 // # Phase 3: the Live Peek sheet
 
-/// The sheet's body: the stream frame area (covered by the real
-/// `<canvas id="voxl-canvas">` on the browser build) plus the live badge.
-fn live_peek_body(s: &App, k: &rune_kit::Kit) -> El {
-    let mut body = col().w_full().gap(10.0);
+/// The decoded picture occupies the viewport. The only persistent control is
+/// the grabber, positioned above the home indicator even in landscape.
+fn peek_viewer(s: &App, k: &rune_kit::Kit, [w,h]: [f32;2], [_,right,bottom,left]: [f32;4]) -> El {
+    let expanded = s.peek_controls;
+    let upright = s.peek_upright;
+    let panel_h = if expanded { 118. } else { 0. };
+    let y = h - bottom - 44. - panel_h;
+    let frame = el().key("voxl-frame").role("img").label("Live Peek")
+        .size(w,h).fill(theme::c("#000000"));
+    #[cfg(not(target_arch="wasm32"))]
+    let frame = frame.center().child(live_frame_art(k));
 
-    if let Some(reason) = &s.stream.blocked_reason {
-        body = body.child(
-            Callout::warning()
-                .title("Stream blocked")
-                .description(reason.clone())
-                .build(k)
-                .key("live-peek-blocked"),
-        );
+    let handle = el().key("peek-handle").role("button")
+        .label(if expanded {"Hide viewing controls"} else {"Show viewing controls"})
+        .absolute(w/2.-40.,y).size(80.,44.).center()
+        .child(el().size(64.,22.).radius(11.).center()
+            .fill(theme::tint("#151418",0.94))
+            .border(1.,theme::tint("#F1C876",0.36))
+            .child(el().size(36.,4.).radius(2.).fill(theme::c("#F1C876"))))
+        .on_press(|s:&mut App,tx:&mut Tx| {s.peek_controls = !s.peek_controls; tx.instant();})
+        .claims_drag_axis(false).touch_drag_axis(false)
+        .on_drag(|s:&mut App,d:&mut rune::Drag,tx:&mut Tx| {
+            if d.phase == rune::Phase::Up && !d.cancelled() && d.dy.abs()>10. {
+                s.peek_controls = d.dy < 0.;
+                tx.instant();
+            }
+        });
+    let mut screen = el().size(w,h).child(frame).child(handle);
+    #[cfg(target_arch="wasm32")]
+    {
+        // A new layout callback only on panel/orientation or viewport changes.
+        screen = screen.child(el().key(format!("peek-layout-{expanded}-{upright}-{bottom}"))
+            .absolute(0.,0.).size(w,h).inert().a11y_hidden()
+            .on_layout_tx(move |_:&mut App,_,tx| {
+                crate::bridge::stream_viewer(w,h,y,expanded,upright);
+                tx.live_only();
+            }));
     }
+    if expanded {
+        let mode = Button::new(if upright {"Auto rotate"} else {"Keep upright"})
+            .on_press(|s:&mut App,tx:&mut Tx| {s.peek_upright = !s.peek_upright; tx.instant();})
+            .build(k).h(44.).radius(15.).key("peek-orientation");
+        let info = format!("{} · {} fps",s.host.hostname,s.stream.fps);
+        let panel = col().key("peek-controls").absolute(0.,y+44.)
+            .size(w,panel_h+bottom).pl(left+12.).pr(right+12.).gap(10.)
+            .fill(theme::c("#151418"))
+            .child(row().w_full().center_y().gap(8.)
+                .child(text(info).font(k.ty.small_medium).color(k.c.text_muted).grow(1.).shrink().truncate())
+                .child(mode))
+            .child(live_peek_footer(s,k));
+        screen = screen.child(panel);
+    }
+    screen
+}
 
-    let frame_area = col()
-        .key("voxl-frame")
-        .role("img")
-        .label("Live stream frame")
-        .w_full()
-        .h(300.0)
-        .radius(k.radius.md)
-        .fill(k.c.bg_deep)
-        .border(1.0, theme::c(theme::HAIRLINE))
-        .clip_corners([k.radius.md; 4])
-        .child(live_frame_art(k));
-
-    // The browser build reports this rect to the JS canvas (`streamLayout`),
-    // so the HTML canvas sits exactly over the frame area. View points are CSS
-    // pixels on the web host, and the handler only fires when the rect moves.
-    #[cfg(target_arch = "wasm32")]
-    let frame_area = frame_area.on_layout_tx(|_s: &mut App, rect, tx| {
+fn live_peek_body(s: &App, k: &rune_kit::Kit, reduced: bool, space: [f32;2]) -> El {
+    let frame = col().key("voxl-frame").role("group").label("Live Peek")
+        .w_full().grow(1.0).shrink().radius(18.0).center().gap(12.0);
+    let frame = peek::stage(frame,s,k,reduced,space);
+    #[cfg(target_arch="wasm32")]
+    let frame = frame.on_layout_tx(|_s: &mut App, rect, tx| {
         crate::bridge::stream_layout(rect);
         tx.live_only();
     });
-    body = body.child(frame_area);
-
-    // The live badge: codec, decoder, measured fps — plus the frame counter.
-    let codec_badge = if s.stream.codec.eq_ignore_ascii_case("JPEG") {
-        "JPEG".to_string()
-    } else {
-        format!("{} · WebCodecs · {}fps", s.stream.codec, s.stream.fps)
-    };
-    body = body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                Badge::new(codec_badge)
-                    .variant(if s.stream.active {
-                        BadgeVariant::Success
-                    } else {
-                        BadgeVariant::Neutral
-                    })
-                    .build(k)
-                    .key("live-peek-badge"),
-            )
-            .child(el().grow(1.0))
-            .child(
-                text(format!("frame {}", s.stream.frame_seq))
-                    .font(k.ty.mono)
-                    .color(k.c.text_faint)
-                    .truncate_middle(),
-            ),
-    );
-    body = body.child(
-        text(format!(
-            "{} · {} · direct iroh, never Cloudflare",
-            s.host.hostname,
-            stream_mode_label(s.stream.mode)
-        ))
-        .font(k.ty.small)
-        .color(k.c.text_faint)
-        .wrap(),
-    );
+    let mut body = col().w_full().grow(1.0).shrink().gap(14.0).child(frame);
+    if let Some(reason) = &s.stream.blocked_reason {
+        body = body.child(text(reason.clone()).key("live-peek-blocked").font(k.ty.ui).color(k.c.text_base).wrap());
+    }
+    if s.view_only {
+        body = body.child(text("View only. The picture follows the focused window until you stop or close Live Peek.")
+            .font(k.ty.ui).color(k.c.text_muted).wrap());
+    }
     body
 }
 
 /// The stand-in frame art. On the browser build the real video canvas covers
 /// this exact area once frames flow; native previews photograph this instead.
+#[cfg(not(target_arch="wasm32"))]
 fn live_frame_art(k: &rune_kit::Kit) -> El {
     col()
         .w_full()
@@ -1498,6 +1709,12 @@ fn live_frame_art(k: &rune_kit::Kit) -> El {
 
 /// The sheet's footer: Stop, and the Remote Input opt-in (off by default).
 fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
+    if !s.stream.active {
+        let label = if s.stream.blocked_reason.is_some() { "Retry" } else { "Start Live Peek" };
+        return Button::new(label).variant(ButtonVariant::Submit).expanded(true)
+            .on_press(|s: &mut App, tx: &mut Tx| { s.start_live_peek(); tx.instant(); })
+            .build(k).h(48.).radius(15.).w_full().max_w(288.).self_center().key("peek-retry");
+    }
     let stop = Button::new("Stop")
         .variant(ButtonVariant::Danger)
         .control_size(ControlSize::Large)
@@ -1507,17 +1724,23 @@ fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
             tx.instant();
         })
         .build(k)
-        .grow(1.0)
+        .grow(1.0).h(46.).radius(15.)
         .key("live-peek-stop");
 
+    if s.view_only { return row().w_full().child(stop); }
     let checked = s.stream.allow_remote_input;
     let remote = Switch::new(checked)
         .label("Remote Input (opt-in)")
         .hide_label()
         .on_toggle_tx(move |s: &mut App, _tx: &mut Tx| {
+            if cfg!(target_arch = "wasm32") && !s.rules.allow_remote_input {
+                s.show_toast("Enable remote input on the host first");
+                return;
+            }
             let next = !s.stream.allow_remote_input;
             s.stream.allow_remote_input = next;
-            s.rules.allow_remote_input = next;
+            #[cfg(not(target_arch = "wasm32"))]
+            { s.rules.allow_remote_input = next; }
             #[cfg(target_arch = "wasm32")]
             crate::bridge::stream_set_input(next);
         })
@@ -1529,22 +1752,7 @@ fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
         .gap(12.0)
         .center_y()
         .child(stop)
-        .child(
-            col()
-                .gap(2.0)
-                .grow(1.0)
-                .child(
-                    text("Remote Input (opt-in)")
-                        .font(k.ty.ui)
-                        .color(k.c.text_base),
-                )
-                .child(
-                    text("Forwards touches & keys over iroh — off by default.")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint)
-                        .wrap(),
-                ),
-        )
+        .child(text("Remote input").font(k.ty.small_medium).color(k.c.text_base))
         .child(remote)
 }
 
@@ -1557,148 +1765,156 @@ fn stream_mode_label(mode: StreamMode) -> &'static str {
 
 /// All / Priority / Approvals pills + numeric app-badge & Mark Read button.
 fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
-    let mut bar = row()
-        .key("filter-bar")
-        .role("group")
-        .label("Feed filters")
-        .w_full()
-        .gap(6.0)
-        .center_y();
-    for (filter, key, label) in [
-        (FeedFilter::All, "filter-all", "All"),
-        (FeedFilter::Priority, "filter-priority", "Priority"),
-        (FeedFilter::Approvals, "filter-approvals", "Approvals"),
-    ] {
-        let selected = s.feed_filter == filter;
-        bar = bar.child(
-            el()
-                .key(key)
-                .role("radio")
-                .label(label)
-                .checked(selected)
-                .px(12.0)
-                .py(6.0)
-                .radius(14.0)
-                .fill(if selected { k.c.layer_03 } else { k.c.layer_01 })
-                .border(1.0, if selected { k.c.border_strong } else { theme::c(theme::HAIRLINE) })
-                .center()
-                .child(
-                    text(label)
-                        .font(if selected { k.ty.small_medium } else { k.ty.small })
-                        .color(if selected { k.c.text_base } else { k.c.text_muted }),
-                )
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    s.feed_filter = filter;
-                    tx.instant();
-                }),
-        );
+    let filters = [FeedFilter::All,FeedFilter::Approvals,FeedFilter::Priority,FeedFilter::Archive];
+    let current = filters.iter().position(|f| *f == s.feed_filter).unwrap_or(0);
+    let control = sliding_bar(s,k,"filter-bar","Feed filters",current,&[
+        ("filter-all","All",None),("filter-approvals","Requests",None),
+        ("filter-priority","Priority",None),("filter-archive","Archive",None)
+    ], move |s,i,_| {
+        s.inbox.open = None;
+        s.inbox.swipe = rune_kit::SwipeState::new();
+        s.feed_filter = filters[i];
+    });
+    let bar = theme::glass(s,col().w_full().px(3.).py(3.).child(control),22.);
+    let mut actions=row().center_y().w_full().px(6.).gap(8.)
+        .child(row().role("button").key("open-devices").label("Devices").center_y().gap(5.).h(44.)
+            .child(icon(&marks::COMPUTERS,16.).color(k.c.text_accent))
+            .child(text("Devices").font(k.ty.small_medium).color(k.c.text_accent))
+            .on_press(|s:&mut App,tx:&mut Tx| {s.devices_open=true;tx.animated();}))
+        .child(el().grow(1.));
+    if s.unread_count()>0 {
+        actions=actions.child(text(format!("{} unread",s.unread_count())).font(k.ty.small).color(k.c.text_muted).shrink().truncate())
+            .child(el().role("button").key("feed-badge-clear").label("Mark all read").h(44.).center()
+                .child(text("Mark all read").font(k.ty.small_medium).color(k.c.text_accent))
+                .on_press(|s:&mut App,tx:&mut Tx|{s.mark_all_read();tx.instant();}));
     }
-    let badge = s.badge_count();
-    bar = bar.child(el().grow(1.0));
-    if badge > 0 {
-        bar = bar.child(
-            el()
-                .key("feed-badge-clear")
-                .role("button")
-                .label(format!("Mark read ({badge})"))
-                .px(10.0)
-                .py(5.0)
-                .radius(12.0)
-                .fill(k.c.danger.bg)
-                .center()
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.mark_all_read();
-                    tx.instant();
-                })
-                .child(
-                    text(format!("{badge} · Clear"))
-                        .font(k.ty.small_medium)
-                        .color(k.c.danger.fg),
-                ),
-        );
-    }
-    bar
+    col().w_full().child(bar).child(actions)
+
 }
 
-fn feed_row(r: &state::FeedRow, k: &rune_kit::Kit) -> El {
-    let n = &r.notification;
-    let is_wake = r.kind == FeedKind::ApprovalWake;
+static MAIL: Icon = Icon { name:"inbox-mail", view:24.0, body:r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/></g>"# };
+static CAL: Icon = Icon { name:"inbox-calendar", view:24.0, body:r#"<g stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4M8 15h1m4 0h2"/></g>"# };
+static CHANNEL: Icon = Icon { name:"inbox-channel", view:24.0, body:r#"<path stroke="currentColor" fill="none" stroke-width="2.6" stroke-linecap="round" d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17"/>"# };
+static SEND: Icon = Icon { name:"inbox-send", view:24.0, body:r#"<path fill="currentColor" d="M2 11 22 3l-4 18-7-6 7-8-10 7Z"/>"# };
+static CHAT: Icon = Icon { name:"inbox-chat", view:24.0, body:r#"<path fill="currentColor" d="M12 3C6 3 2 6.8 2 11.6c0 2.8 1.5 5.2 4 6.7L4 22l6-2c7 1 12-3.3 12-8.4C22 6.8 18 3 12 3Z"/>"# };
 
-    let leading = if is_wake {
-        icon(&ic::LOCK, 12.0).color(k.c.icon_accent)
-    } else {
-        el()
-            .size(7.0, 7.0)
-            .radius(4.0)
-            .fill(theme::app_dot_color(&n.app_name))
+fn app_icon(s: &App, app: &str, host: &str, request: bool) -> El {
+    let tile = el().size(32.0,32.0).radius(8.5).clip_rounded(8.5).center();
+    if request {
+        return tile.pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill);
+    }
+    if let Some(img) = s.inbox.icons.get(&(host.to_owned(), app.to_owned())) {
+        return tile.pixels_fit(img.pixels(), rune::SurfaceFit::Fit);
+    }
+    let name = app.to_ascii_lowercase();
+    let id = match name.as_str() {
+        "code" | "visual studio code" => "vscode",
+        "files" | "nautilus" => "file-explorer",
+        other => other,
     };
+    if let Some(mark) = rune_theme_opencode::app_icons::named(id, false) {
+        return tile.fill(theme::c("#FFFFFF")).child(icon(mark, 32.0));
+    }
+    let (glyph, top, bottom) = match id {
+        "mail" | "gmail" | "thunderbird" | "outlook" => (&MAIL,"#51C5FF","#0873E9"),
+        "calendar" | "gnome calendar" => (&CAL,"#FF8676","#E6334C"),
+        "git" | "gitlab" => (&ic::BRANCH,"#FF9960","#E34726"),
+        "github" => (&ic::GITHUB,"#586176","#141623"),
+        "deploy" | "docker" => (&ic::CLOUD_UPLOAD,"#48D5AD","#008572"),
+        "terminal" | "kitty" | "alacritty" => (&APP_TERMINAL,"#424D62","#101727"),
+        "slack" => (&CHANNEL,"#AF55AE","#581856"),
+        "telegram" | "telegram desktop" => (&SEND,"#4CC4FF","#0087CB"),
+        "discord" | "signal" => (&CHAT,"#7789FF","#5044D2"),
+        "messages" | "whatsapp" => (&CHAT,"#63E678","#15AA4B"),
+        "chrome" | "chromium" | "firefox" | "brave" => (&ic::GLOBE,"#56C5F6","#135CCB"),
+        _ => (&ic::NOTIFICATIONS,"#9AACC1","#55677D"),
+    };
+    tile.gradient(theme::c(top),theme::c(bottom)).child(icon(glyph,21.0).color(theme::c("#FFFFFF")))
+}
 
-    let stamp = row()
-        .gap(6.0)
-        .center_y()
-        .child(leading)
-        .child(text(n.app_name.clone()).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(el().grow(1.0))
-        .child(text(state::hhmm(n.timestamp)).font(k.ty.small).color(k.c.text_faint));
+fn rule_picker(s: &App, app: &str, k: &rune_kit::Kit) -> El {
+    let index = match s.rules.classify_app(app) {
+        AppRule::Priority => 0, AppRule::Normal => 1, AppRule::Muted => 2,
+    };
+    let name = app.to_owned();
+    let id = format!("rule-{}",app_name_key(app));
+    sliding_bar(s,k,&id,&format!("{app} notification level"),index,&[
+        (&format!("{id}-priority"),"Priority",None),(&format!("{id}-normal"),"Normal",None),
+        (&format!("{id}-muted"),"Muted",None)
+    ],move |s,i,_| s.set_app_rule(&name,[AppRule::Priority,AppRule::Normal,AppRule::Muted][i]))
 
-    let body = col().gap(4.0).child(
-        text(n.summary.clone())
-            .font(k.ty.ui)
-            .color(k.c.text_base)
-            .wrap(),
-    ).child(
-        text(n.body.clone())
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap(),
-    );
+}
 
-    // Inline per-app actions
-    let app = n.app_name.clone();
-    let mute = Button::new("Mute")
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Mini)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.set_app_rule(&app, AppRule::Muted);
-            s.show_toast(format!("{} muted on the host", app));
+fn feed_row(s: &App, r: &state::FeedRow, k: &rune_kit::Kit) -> El {
+    use rune_kit::{SwipeAction, SwipeActionTone, SwipeRow};
+    use state::RowAction;
+    let n = &r.notification;
+    let key = r.key();
+    let open = s.inbox.open.as_ref() == Some(&key);
+    let request = r.kind == FeedKind::ApprovalWake;
+    let outcome = s.inbox.outcomes.get(&key).copied();
+    let archived = s.inbox.archived(&key);
+    let status = match outcome {
+        Some(true) => "Approved",
+        Some(false) => "Not approved",
+        None if !n.read => "Unread",
+        None if request => "Reviewed",
+        None => "Read",
+    };
+    let color = theme::c(theme::palette().success);
+    let marker = match outcome {
+        Some(false) => icon(&ic::SHIELD, 14.0).color(k.c.text_muted),
+        Some(true) => row().child(icon(&ic::CHECK, 13.0).color(color))
+            .child(icon(&ic::CHECK, 13.0).color(color)),
+        None if n.read => icon(&ic::CHECK, 15.0).color(color),
+        None => el(),
+    };
+    let leading = app_icon(s, &n.app_name, &n.host_id, request);
+    let title = if request { n.summary.clone() } else { n.app_name.clone() };
+    let preview = if request || n.summary.is_empty() { n.body.clone() }
+        else if n.body.is_empty() { n.summary.clone() }
+        else { format!("{} · {}", n.summary, n.body) };
+    #[cfg(target_arch="wasm32")]
+    let now = crate::bridge::now_secs();
+    #[cfg(not(target_arch="wasm32"))]
+    let now = state::SAMPLE_NOW;
+    let mut content = col().grow(1.0).shrink().gap(2.0)
+        .child(row().center_y().gap(5.0)
+            .child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0).shrink().truncate())
+            .child(if n.read { el() } else { el().size(7.0,7.0).radius(4.0).fill(theme::c(theme::palette().accent)) })
+            .child(marker)
+            .child(text(state::ago(n.timestamp,now)).font(k.ty.small).color(k.c.text_muted)));
+    if open {
+        if !request { content = content.child(text(n.summary.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap()); }
+        if !n.body.is_empty() { content = content.child(text(n.body.clone()).font(k.ty.ui).color(k.c.text_base).wrap()); }
+        content = content.child(text(format!("{status} · {} UTC", state::hhmm(n.timestamp)))
+            .font(k.ty.small).color(k.c.text_muted));
+    } else {
+        content = content.child(text(preview.replace(['\r','\n'], " ")).font(k.ty.ui).color(k.c.text_muted).truncate());
+    }
+    if open && !request && s.selected_source(&n.host_id) {
+        content = content.child(col().pt(8.0).child(rule_picker(s, &n.app_name, k)));
+    }
+    let action = |id: &str, label: &str, op| {
+        let target = key.clone();
+        SwipeAction::new(id, label).on_trigger_tx(move |s: &mut App, tx: &mut Tx| {
+            s.act_on_row(&target, op);
             tx.instant();
         })
-        .build(k);
-    let app = n.app_name.clone();
-    let prioritize = Button::new("Prioritize")
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Mini)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.set_app_rule(&app, AppRule::Priority);
-            s.show_toast(format!("{} prioritized on the host", app));
-            tx.instant();
-        })
-        .build(k);
-
-    col()
-        .key(format!("notif-{}", n.id))
-        .w_full()
-        .gap(8.0)
-        .px(12.0)
-        .py(10.0)
-        .radius(k.radius.md)
-        .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
-        .child(stamp)
-        .child(body)
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(mute)
-                .child(prioritize)
-                .child(el().grow(1.0))
-                .child(if is_wake {
-                    Badge::new("E2EE").variant(BadgeVariant::Success).build(k)
-                } else {
-                    el()
-                }),
-        )
+    };
+    let tap = key.clone();
+    let inner = row().key(format!("notif-{}", n.id)).role("button")
+        .label(format!("{title}, {status}, {}", if open { "collapse" } else { "expand" }))
+        .w_full().gap(10.0).px(12.0).py(9.0).center_y()
+        .child(leading).child(content)
+        .on_press(move |s: &mut App, tx: &mut Tx| { s.toggle_row(&tap); tx.instant(); });
+    SwipeRow::new(format!("activity-{key}"), key.clone(), &s.inbox.swipe, inner)
+        .surface_fill(theme::c(theme::palette().card))
+        .leading(action("read", if n.read { "Unread" } else { "Read" }, RowAction::Read(!n.read)).tone(SwipeActionTone::Accent))
+        .trailing(action("archive", if archived { "Restore" } else { "Archive" }, RowAction::Archive(!archived)).tone(SwipeActionTone::Warning))
+        .trailing(action("delete", "Delete", RowAction::Delete).danger())
+        .leading_full_swipe(true).trailing_full_swipe(false)
+        .bind(|s: &mut App| &mut s.inbox.swipe).build(k)
 }
 
 // # Audit
@@ -1717,7 +1933,9 @@ fn audit_view(s: &App, k: &rune_kit::Kit) -> El {
     body = body.child(search);
 
     // Chain verification badge
-    let chain = if s.chain.verified {
+    let chain = if s.audit.is_empty() {
+        text("No signed history loaded").font(k.ty.small).color(k.c.text_muted)
+    } else if s.chain.verified {
         Callout::success()
             .title("Chain Verified")
             .description(s.chain.detail.clone())
@@ -1755,7 +1973,8 @@ fn audit_view(s: &App, k: &rune_kit::Kit) -> El {
 
 fn audit_row(rec: sudo_touch_protocol::AuditRecord, expanded: bool, k: &rune_kit::Kit) -> El {
     let (badge, variant) = match rec.decision.method {
-        DecisionMethod::FaceIdIroh => ("Approved · Face ID", BadgeVariant::Success),
+        DecisionMethod::LocalFingerprint => ("Approved · Local fingerprint", BadgeVariant::Success),
+        DecisionMethod::FaceIdIroh => ("Approved · Phone passkey", BadgeVariant::Success),
         DecisionMethod::DeniedByUser => ("Denied", BadgeVariant::Danger),
         DecisionMethod::Timeout => ("Timeout", BadgeVariant::Warning),
         DecisionMethod::OfflineFailFast => ("Offline fail-fast", BadgeVariant::Neutral),
@@ -1823,7 +2042,7 @@ fn audit_row(rec: sudo_touch_protocol::AuditRecord, expanded: bool, k: &rune_kit
         .py(10.0)
         .radius(k.radius.md)
         .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
+        .border(1.0, theme::c(theme::palette().hairline))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if let Some(row) = s.audit.iter_mut().find(|r| r.record.seq == seq) {
                 row.expanded = !row.expanded;
@@ -1842,7 +2061,7 @@ fn audit_row(rec: sudo_touch_protocol::AuditRecord, expanded: bool, k: &rune_kit
 
     if expanded {
         card = card
-            .child(hairline(theme::c(theme::HAIRLINE)))
+            .child(hairline(theme::c(theme::palette().hairline)))
             .child(detail_kv("method", &format!("{:?}", rec.decision.method), k))
             .child(detail_kv(
                 "decided in",
@@ -1912,7 +2131,8 @@ fn detail_kv(label: &str, value: &str, k: &rune_kit::Kit) -> El {
 
 // # Deadbolt
 
-fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
+fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
+    let safe = safe::safe(if reduced { if s.vault_unlocked {1.} else {0.} } else { s.safe_progress });
     let mut body = col().w_full().gap(14.0).py(14.0);
 
     if !s.link.is_direct() {
@@ -1934,10 +2154,10 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                 .py(30.0)
                 .gap(10.0)
                 .center()
-                .child(icon(&ic::LOCK, 26.0).color(k.c.icon_faint))
+                .child(icon(&marks::SAFE, 52.).color(k.c.text_accent))
                 .child(text("Vault sealed").font(k.ty.ui_medium).color(k.c.text_muted))
                 .child(
-                    text("Never reachable through Cloudflare, relays aside.")
+                    text("Direct iroh only — relays can't open it.")
                         .font(k.ty.small)
                         .color(k.c.text_faint),
                 ),
@@ -1947,11 +2167,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
 
     if !s.vault_unlocked {
         body = body.child(
-            Callout::info()
-                .title("Vault sealed over direct P2P")
-                .description("Unlock mirrors the vault over the pinned iroh stream; the host bridges to the deadbolt CLI with secrets passed over stdin.")
-                .build(k)
-                .key("vault-locked-callout"),
+            status::sealed(k,safe).key("vault-locked-callout"),
         );
         body = body.child(
             Button::new("Unlock · Face ID")
@@ -1964,59 +2180,54 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                     tx.instant();
                 })
                 .build(k)
-                .key("vault-unlock"),
+                .h(50.).radius(16.).w_full().max_w(256.).self_center().key("vault-unlock"),
         );
         return scroll_panel(body);
     }
 
     // Unlocked
-    let lock = Button::new("Lock vault")
+    let lock = Button::new("Lock")
         .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.lock_vault();
             tx.instant();
         })
-        .build(k);
+        .build(k).h(44.).radius(14.);
 
-    let ttl_min = (s.vault_ttl_secs / 60).max(1);
+    let remaining = s.vault_ttl_secs;
     let head = row()
         .w_full()
         .gap(10.0)
         .center_y()
         .child(
-            el()
-                .size(34.0, 34.0)
-                .radius(10.0)
-                .fill(k.c.success.bg)
-                .center()
-                .child(icon(&ic::LOCK, 16.0).color(k.c.success.fg)),
+            safe,
         )
         .child(
-            col()
+            col().grow(1.).shrink()
                 .gap(2.0)
-                .child(text("Deadbolt — personal vault").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text("Personal vault").font(k.ty.ui_medium).color(k.c.text_base))
                 .child(
                     row()
                         .gap(6.0)
-                        .center_y()
+                        .center_y().w_full()
                         .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
                         .child(
                             text(format!(
-                                "{} · /vault/1 · {}m TTL",
-                                s.host.hostname, ttl_min
+                                "{} · {}:{:02} left",
+                                s.host.hostname, remaining / 60, remaining % 60
                             ))
                             .font(k.ty.small)
-                            .color(k.c.text_muted),
+                            .color(k.c.text_muted).shrink().truncate(),
                         ),
                 ),
         )
-        .child(el().grow(1.0))
+
         .child(lock);
     body = body.child(card(head, k));
 
     let search = TextInput::new(&s.vault_query)
-        .placeholder("Search vault…")
+        .placeholder("deadbolt://item/field")
         .leading_icon(&ic::MAGNIFYING_GLASS)
         .on_edit(|s: &mut App| &mut s.vault_query)
         .width(None)
@@ -2046,7 +2257,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                 }
                 tx.instant();
             })
-            .build(k);
+            .build(k).size(44.,44.).radius(14.).key(format!("reveal-{}",item.id));
 
         let secret_copy = secret.clone();
         let copy = rune_kit::IconButton::new(&ic::COPY)
@@ -2056,7 +2267,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
             .on_press(move |_: &mut App, tx: &mut Tx| {
                 tx.copy(secret_copy.clone());
             })
-            .build(k);
+            .build(k).size(44.,44.).radius(14.);
 
         let mask = if revealed {
             secret
@@ -2074,7 +2285,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
                 .py(10.0)
                 .radius(k.radius.md)
                 .fill(k.c.layer_01)
-                .border(1.0, theme::c(theme::HAIRLINE))
+                .border(1.0, theme::c(theme::palette().hairline))
                 .child(
                     col()
                         .gap(2.0)
@@ -2104,110 +2315,223 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit) -> El {
             .w_full()
             .gap(8.0)
             .child(
-                Button::new("New login")
+                Button::new("Read reference")
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         #[cfg(target_arch = "wasm32")]
                         if let Some(net) = s.net.clone() {
-                            crate::net_wasm::vault_rpc(net, "new", r#"{"kind":"login"}"#);
+                            let reference = s.vault_query.text.trim();
+                            if reference.starts_with("deadbolt://") && s.vault_unlocked {
+                                let payload = serde_json::json!({"reference":reference}).to_string();
+                                crate::net_wasm::vault_rpc(net, "read", &payload);
+                                s.show_toast("Requesting a masked field from the host");
+                            } else {
+                                s.show_toast("Enter a deadbolt://item/field reference");
+                            }
                         }
-                        s.show_toast("New login drafted on the host vault");
+                        #[cfg(not(target_arch = "wasm32"))]
+                        s.show_toast("Connect to a paired host to read a field");
                         tx.instant();
                     })
-                    .build(k),
+                    .build(k).h(44.).radius(14.).px(20.),
             )
-            .child(el().grow(1.0))
-            .child(
-                text("secrets never touch Cloudflare")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
+            .child(el().grow(1.0)),
     );
 
     scroll_panel(body)
 }
 
-// # Settings
+// # Settings (Prefs)
 
+/// The Prefs tab: a short grouped list of rows — General, Hosts, Notifications,
+/// Face ID, Privacy, About — each row opening its own sub-screen with a back
+/// button that returns here. Nothing else lives on the list.
 fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
-    let mut body = col().w_full().gap(14.0).py(14.0);
+    match s.prefs_pane {
+        PrefsPane::List => prefs_list(s, k),
+        PrefsPane::General => prefs_general(s, k),
+        PrefsPane::Hosts => prefs_hosts(s, k),
+        PrefsPane::Notifications => prefs_notifications(s, k),
+        PrefsPane::FaceId => prefs_face_id(s, k),
+        PrefsPane::Privacy => prefs_privacy(s, k),
+        PrefsPane::About => prefs_about(s, k),
+    }
+}
 
-    // Quick Setup & Pairing card (QR hosts, Face ID Passkey, Push Badges)
-    let setup = col()
-        .key("setup-card")
+/// One Preferences list row: a small leading icon tile, the title, a short
+/// value line, and a chevron — the iOS inset-grouped row shape.
+fn prefs_row(
+    key: &str,
+    glyph: &'static Icon,
+    title: &str,
+    value: &str,
+    pane: PrefsPane,
+    k: &rune_kit::Kit,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("Open {title}"))
         .w_full()
         .gap(10.0)
+        .px(14.0)
+        .py(11.0)
+        .center_y()
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            s.prefs_pane = pane;
+            tx.instant();
+        })
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text("Setup & Pairing").font(k.ty.ui_medium).color(k.c.text_base))
-                .child(el().grow(1.0))
-                .child(
-                    Badge::new(if s.passkey_enrolled && s.push_subscribed {
-                        "READY"
-                    } else {
-                        "INCOMPLETE"
-                    })
-                    .variant(if s.passkey_enrolled && s.push_subscribed {
-                        BadgeVariant::Success
-                    } else {
-                        BadgeVariant::Warning
-                    })
-                    .build(k),
-                ),
+            el()
+                .size(28.0, 28.0)
+                .radius(8.0)
+                .fill(theme::c("#201E1B"))
+                .border(1.,theme::tint("#F1C876",0.36))
+                .center()
+                .child(icon(glyph, 16.0).color(theme::c("#F1C876"))),
         )
         .child(
-            text(format!(
-                "{} paired host(s) · Passkey {} · Push Badges {} ({})",
-                s.hosts.len(),
-                if s.passkey_enrolled { "on" } else { "off" },
-                if s.push_subscribed { "on" } else { "off" },
-                s.badge_count()
-            ))
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap(),
+            text(title.to_string())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
         )
+        .child(el().grow(1.0))
         .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    Button::new("Pair / Setup (QR)")
-                        .variant(ButtonVariant::Submit)
-                        .control_size(ControlSize::Regular)
-                        .icon(&QR_ICON)
-                        .on_press(|s: &mut App, tx: &mut Tx| {
-                            drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
-                            tx.instant();
-                        })
-                        .build(k)
-                        .grow(1.0)
-                        .key("settings-pair-btn"),
-                )
-                .child(
-                    Button::new("Clear Badges")
-                        .variant(ButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut App, tx: &mut Tx| {
-                            s.mark_all_read();
-                            tx.instant();
-                        })
-                        .build(k)
-                        .key("settings-clear-badges"),
-                ),
-        );
-    body = body.child(card(setup, k));
+            text(value.to_string())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .truncate(),
+        )
+        .child(icon(&ic::CHEVRON_RIGHT, 12.0).color(k.c.icon_muted))
+}
 
-    // Master switches
+fn back_button(key:&str, label:&str, _k:&rune_kit::Kit, action:impl Fn(&mut App)+'static)->El {
+    let p = theme::palette();
+    el().key(key).role("button").label(label).size(44.,44.).radius(22.).center()
+        .gradient(theme::c("#28262a"),theme::c("#0c0b10"))
+        .border_gradient(1.,theme::c(p.rim),theme::tint(p.rim,0.6))
+        .press_scale(0.92).press_fill(theme::tint(p.accent,0.24))
+        .child(icon(&arrival::BACK,36.).color(rune::Color::WHITE))
+        .on_press(move |s:&mut App,tx:&mut Tx| {action(s);tx.animated();})
+}
+
+/// The six-row Preferences list.
+fn prefs_list(s: &App, k: &rune_kit::Kit) -> El {
+    let armed = if s.remote_armed { "Armed" } else { "Disarmed" };
+    let fail_fast = if s.rules.fail_fast_offline { "on" } else { "off" };
+    let general_value = format!("{armed} · fail-fast {fail_fast}");
+    let hosts_value = format!("{} paired", s.hosts.len());
+    let notif_value = if s.rules.forward_enabled {
+        format!("Forwarding · {} apps", s.discovered_apps.len())
+    } else {
+        "Forwarding off".to_string()
+    };
+    let faceid_value: &str = if s.passkey_enrolled { "Enrolled" } else { "Set up" };
+    let privacy_value = match s.rules.screenshot_mode {
+        ScreenshotMode::Off => "No capture",
+        ScreenshotMode::ActiveWindow => "Window capture",
+        ScreenshotMode::FullDisplay => "Full display",
+    };
+
+    let mut body = col().key("prefs-list").w_full().gap(22.0).py(18.0);
+    let mode = theme::appearance();
+    let values = ["system","light","dark"];
+    let selected = values.iter().position(|v| *v == mode).unwrap_or(0);
+    let modes = col().w_full().px(5.).py(5.).child(sliding_bar(s,k,"appearance","Appearance",selected,&[
+        ("theme-system","System",None),("theme-light","Light",None),("theme-dark","Dark",None)
+    ],move |_,_i,_| {
+        #[cfg(target_arch="wasm32")]
+        crate::bridge::set_appearance(values[_i]);
+    }));
+    #[cfg(target_arch="wasm32")]
+    let locked = crate::bridge::lock_enabled();
+    #[cfg(not(target_arch="wasm32"))]
+    let locked = false;
+    let lock = row().key("app-lock").role("button").label("App Lock").center_y().w_full().h(52.0).px(16.0).gap(10.0)
+        .child(icon(&FACE_ID,22.0).color(k.c.text_accent))
+        .child(text("App Lock").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(el().grow(1.0))
+        .child(text(if locked { "On" } else { "Off" }).font(k.ty.ui).color(k.c.text_muted))
+        .child(icon(&ic::CHEVRON_RIGHT,15.0).color(k.c.text_faint))
+        .on_press(|_: &mut App, _: &mut Tx| {
+            #[cfg(target_arch="wasm32")]
+            crate::bridge::lock_settings();
+        });
+    body = body.child(theme::group(col().w_full().child(modes).child(hairline(k.c.border_muted)).child(lock)));
+    let mut rows = col().w_full();
+    let mut first = true;
+    for (key, glyph, title, value, pane) in [
+        (
+            "prefs-general",
+            &ic::SLIDERS,
+            "General",
+            general_value.as_str(),
+            PrefsPane::General,
+        ),
+        (
+            "prefs-hosts",
+            &marks::COMPUTERS,
+            "Hosts",
+            hosts_value.as_str(),
+            PrefsPane::Hosts,
+        ),
+        (
+            "prefs-notifications",
+            &ic::NOTIFICATIONS,
+            "Notifications",
+            notif_value.as_str(),
+            PrefsPane::Notifications,
+        ),
+        (
+            "prefs-faceid",
+            &FACE_ID,
+            "Face ID",
+            faceid_value,
+            PrefsPane::FaceId,
+        ),
+        (
+            "prefs-privacy",
+            &ic::EYE,
+            "Privacy",
+            privacy_value,
+            PrefsPane::Privacy,
+        ),
+        (
+            "prefs-about",
+            &ic::INFO,
+            "About",
+            "v0.2",
+            PrefsPane::About,
+        ),
+    ] {
+        if matches!(pane, PrefsPane::Notifications | PrefsPane::About) {
+            body = body.child(theme::group(rows));
+            rows = col().w_full();
+            first = true;
+        }
+        if !first {
+            rows = rows.child(hairline(theme::c(theme::palette().hairline)));
+        }
+        first = false;
+        rows = rows.child(prefs_row(key, glyph, title, value, pane, k));
+    }
+
+    body = body.child(theme::group(rows));
+    #[cfg(feature="design-lab")]
+    {body=body.child(devices::lab(s,k));}
+    scroll_panel(body)
+}
+
+/// General: the two master switches that decide how the host answers.
+fn prefs_general(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+
     let mut master = col().w_full().gap(12.0);
     master = master.child(switch_row(
         "remote-armed",
         "Remote sudo armed",
-        "sudo challenges require this device over direct iroh; disarmed answers locally.",
+        "Challenges require this device; disarmed answers locally.",
         s.remote_armed,
         |s: &mut App, on: bool| s.remote_armed = on,
         k,
@@ -2215,100 +2539,286 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
     master = master.child(switch_row(
         "fail-fast",
         "Fail-fast offline",
-        "With no peer and a dead push wake the host answers offline_fail_fast immediately.",
+        "With no peer and a dead push wake the host answers at once.",
         s.rules.fail_fast_offline,
         |s: &mut App, on: bool| s.rules.fail_fast_offline = on,
         k,
     ));
-    master = master.child(switch_row(
-        "forward-notifications",
-        "Forward desktop notifications",
-        "The host agent applies mute rules locally, then encrypts and uploads.",
-        s.rules.forward_enabled,
-        |s: &mut App, on: bool| s.rules.forward_enabled = on,
-        k,
-    ));
+    body = body.child(card(master, k));
+    scroll_panel(body)
+}
+
+/// Hosts: the paired host card, pairing, and the host switcher.
+fn prefs_hosts(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+    body = body.child(paired_host_card(s, k));
+    body = body.child(
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(
+                Button::new("Add device")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Large).expanded(true)
+                    .icon(&QR_ICON)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.adding_host = true;
+                        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Medium));
+                        tx.animated();
+                    })
+                    .build(k)
+                    .h(48.).radius(15.).w_full().max_w(294.).self_center().key("settings-pair-btn"),
+            )
+            .child(
+                Button::new("Switch Host")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Large).expanded(true)
+                    .icon(&marks::COMPUTERS)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        drop(s.host_switcher_sheet.open_at(rune_kit::SheetDetent::Medium));
+                        tx.animated();
+                    })
+                    .build(k)
+                    .h(48.).radius(15.).w_full().max_w(294.).self_center().key("settings-switch-host-btn"),
+            ),
+    );
+    scroll_panel(body)
+}
+
+/// Notifications: delivery switches, push wakes, per-app rules, clear badges.
+fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+
+    // Delivery switches.
     let quiet = s.rules.quiet_hours.clone().unwrap_or(sudo_touch_protocol::QuietHours {
         enabled: false,
         start_hour: 23,
         end_hour: 7,
     });
-    master = master.child(switch_row(
+    let mut delivery = col().w_full().gap(12.0);
+    delivery = delivery.child(switch_row(
+        "forward-notifications",
+        "Forward desktop notifications",
+        "Send app alerts from this computer. Approval requests stay on.",
+        s.rules.forward_enabled,
+        |s: &mut App, on: bool| s.delivery(sudo_touch_protocol::DeliveryChange::Forward(on)),
+        k,
+    ));
+    delivery = delivery.child(switch_row(
         "quiet-hours",
-        &format!("Quiet hours ({}:{:02} – {}:{:02})", quiet.start_hour, 0, quiet.end_hour, 0),
+        &format!("Quiet hours ({}:00 – {}:00)", quiet.start_hour, quiet.end_hour),
         "Only Priority apps and sudo approvals break through.",
         quiet.enabled,
         |s: &mut App, on: bool| {
-            if let Some(q) = s.rules.quiet_hours.as_mut() {
-                q.enabled = on;
-            }
+            let mut q = s.rules.quiet_hours.clone().unwrap_or(sudo_touch_protocol::QuietHours {
+                enabled: false, start_hour: 23, end_hour: 7,
+            });
+            q.enabled = on;
+            s.delivery(sudo_touch_protocol::DeliveryChange::Quiet(q));
         },
         k,
     ));
-    body = body.child(section_title("Master switches", k));
-    body = body.child(card(master, k));
+    if quiet.enabled {
+        for (start, label, hour) in [(true,"From",quiet.start_hour),(false,"Until",quiet.end_hour)] {
+            let mut line = row().w_full().center_y().gap(10.0)
+                .child(text(label).font(k.ty.ui_medium).color(k.c.text_base)).child(el().grow(1.0));
+            for (delta, symbol) in [(23,"−"), (1,"+")] {
+                if delta == 1 { line = line.child(text(format!("{hour:02}:00")).font(k.ty.mono).color(k.c.text_base)); }
+                line = line.child(el().role("button").label(format!("{label} {symbol} one hour"))
+                    .size(44.,44.).radius(22.).fill(k.c.layer_02).center()
+                    .child(text(symbol).font(k.ty.body_medium).color(k.c.text_accent))
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        if let Some(mut q) = s.rules.quiet_hours.clone() {
+                            let h = if start { &mut q.start_hour } else { &mut q.end_hour };
+                            *h = (*h + delta) % 24;
+                            if q.start_hour == q.end_hour { s.show_toast("Choose different start and end times"); }
+                            else { s.delivery(sudo_touch_protocol::DeliveryChange::Quiet(q)); }
+                            tx.instant();
+                        }
+                    }));
+            }
+            delivery = delivery.child(line);
+        }
+        delivery = delivery.child(text("Uses the computer’s local time").font(k.ty.small).color(k.c.text_muted));
+    }
+    body = body.child(section_title("Delivery", k));
+    body = body.child(card(delivery, k));
 
-    // Per-app notification controls
-    body = body.child(section_title("Per-app notification controls", k));
+    // Push wakes: subscription + test, device-level.
+    body = body.child(section_title("Push", k));
+    let subscribe_label = if s.push_subscribed { "Subscribed ✓" } else { "Subscribe" };
+    let subscribe = Button::new(subscribe_label)
+        .variant(if s.push_subscribed {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::Contrast
+        })
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.enable_push_notifications();
+            tx.instant();
+        })
+        .build(k).h(44.).radius(14.)
+        .grow(1.0)
+        .key("settings-push-subscribe");
+    let test = Button::new("Test push")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(handle) = s.app_handle.clone() {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = crate::bridge::send_test_wake().await;
+                    handle.update(move |s, tx| {
+                        s.show_toast(result.unwrap_or_else(|e| format!("Test push failed: {e}")));
+                        tx.instant();
+                    });
+                });
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            s.show_toast("Test push preview");
+            tx.instant();
+        })
+        .build(k).h(44.).radius(14.)
+        .grow(1.0)
+        .key("settings-push-test");
+    let push = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(subscribe)
+                .child(test),
+        )
+        .child(
+            text("Push alerts wake sudoLoco without including command details.")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap(),
+        );
+    body = body.child(card(push, k));
+
+    // Per-app rules: the synced rules blob's app_rules, one selector per app.
+    body = body.child(section_title("Per-app rules", k))
+        .child(text(format!("On {} · Priority bypasses quiet hours. Muted apps stay on the computer.", s.host.hostname))
+            .font(k.ty.small).color(k.c.text_muted).wrap());
     let mut apps = col().w_full().gap(10.0);
     for app in &s.discovered_apps {
-        let rule = s.rules.classify_app(app);
-        let idx = match rule {
-            AppRule::Priority => 0,
-            AppRule::Normal => 1,
-            AppRule::Muted => 2,
-        };
-        let app_name = app.clone();
-        let selector = SegmentedControl::new(&["Priority", "Normal", "Muted"], Some(idx))
-            .fit()
-            .label(format!("{app} notification level"))
-            .on_pick(move |s: &mut App, i: usize, tx: &mut Tx| {
-                let rule = [AppRule::Priority, AppRule::Normal, AppRule::Muted][i.min(2)];
-                s.set_app_rule(&app_name, rule);
-                tx.instant();
-            })
-            .build(k)
-            .key(format!("rule-{}", app_name_key(app)));
-        apps = apps.child(
-            row()
-                .key(format!("app-{}", app_name_key(app)))
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(
-                    el()
-                        .size(7.0, 7.0)
-                        .radius(4.0)
-                        .fill(theme::app_dot_color(app)),
-                )
-                .child(text(app.clone()).font(k.ty.ui).color(k.c.text_base))
-                .child(el().grow(1.0))
-                .child(selector),
-        );
+        let host = &s.host.node_id;
+        apps = apps.child(col().w_full().gap(6.0).key(format!("app-{}", app_name_key(app)))
+            .child(row().w_full().center_y().gap(10.0)
+                .child(app_icon(s,app,host,false))
+                .child(text(app.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate()))
+            .child(rule_picker(s,app,k)));
+    }
+    if s.discovered_apps.is_empty() {
+        apps = apps.child(text("Apps appear here after their first notification.").font(k.ty.ui).color(k.c.text_muted).wrap());
     }
     body = body.child(card(apps, k));
 
-    // Screenshot privacy
-    body = body.child(section_title("Screenshot privacy", k));
+    body = body.child(
+        Button::new("Clear Badges").icon(&ic::CHECKLIST)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .expanded(true)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.mark_all_read();
+                tx.instant();
+            })
+            .build(k).h(48.).radius(15.).w_full().max_w(276.).self_center()
+            .key("settings-clear-badges"),
+    );
+    scroll_panel(body)
+}
+
+/// Face ID: passkey enrollment for approvals and vault unlock.
+fn prefs_face_id(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+
+    let enrolled = s.passkey_enrolled;
+    let status = col().w_full().gap(10.0).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(
+                el()
+                    .size(34.0, 34.0)
+                    .radius(10.0)
+                    .fill(if enrolled { k.c.success.bg } else { k.c.layer_02 })
+                    .center()
+                    .child(
+                        icon(&FACE_ID, 16.0)
+                            .color(if enrolled { k.c.success.fg } else { k.c.icon_base }),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(
+                        text("Face ID passkey")
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base),
+                    )
+                    .child(
+                        text(if enrolled { "Enrolled" } else { "Not enrolled" })
+                            .font(k.ty.small)
+                            .color(if enrolled { k.c.success.fg } else { k.c.text_faint }),
+                    ),
+            ),
+    );
+
+    let enroll_label = if enrolled { "Re-enroll Face ID" } else { "Create passkey" };
+    let enroll = Button::new(enroll_label)
+        .variant(if enrolled {
+            ButtonVariant::GhostMuted
+        } else {
+            ButtonVariant::Submit
+        })
+        .control_size(ControlSize::Regular)
+        .icon(&FACE_ID)
+        .expanded(true)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.enroll_passkey();
+            tx.instant();
+        })
+        .build(k).h(48.).radius(15.).w_full().max_w(276.).self_center()
+        .key("prefs-enroll-passkey-btn");
+
+    let card_body = status
+        .child(enroll)
+        .child(
+            text("Approvals and vault unlock use a WebAuthn key in the Secure Enclave.")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap(),
+        );
+    body = body.child(card(card_body, k));
+    scroll_panel(body)
+}
+
+/// Privacy: screenshot capture, remote input, and the policy script.
+fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+
+    // Screenshot capture mode + blocklist + offline archive.
+    body = body.child(section_title("Screenshot capture", k));
     let mode_idx = match s.rules.screenshot_mode {
         ScreenshotMode::Off => 0,
         ScreenshotMode::ActiveWindow => 1,
         ScreenshotMode::FullDisplay => 2,
     };
-    let mode = SegmentedControl::new(&["Off", "Window", "Display"], Some(mode_idx))
-        .label("Screenshot capture mode")
-        .width(None)
-        .on_pick(|s: &mut App, i: usize, tx: &mut Tx| {
-            s.rules.screenshot_mode = [
-                ScreenshotMode::Off,
-                ScreenshotMode::ActiveWindow,
-                ScreenshotMode::FullDisplay,
-            ][i.min(2)];
-            tx.instant();
-        })
-        .build(k)
-        .key("screenshot-mode")
-        .w_full();
+    let mode = sliding_bar(s,k,"screenshot-mode","Screenshot capture mode",mode_idx,&[
+        ("capture-off","Off",None),("capture-window","Window",None),("capture-display","Display",None)
+    ],|s,i,_| {
+            if cfg!(target_arch = "wasm32") {
+                s.show_toast("Change capture mode on the host");
+                return;
+            }
+            s.rules.screenshot_mode = [ScreenshotMode::Off,ScreenshotMode::ActiveWindow,ScreenshotMode::FullDisplay][i];
+        });
 
     let mut blocklist = row().w_full().gap(5.0).flex_wrap();
     for pattern in &s.rules.screenshot_blocklist {
@@ -2318,49 +2828,20 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
                 .py(3.0)
                 .radius(9.0)
                 .fill(k.c.layer_02)
-                .border(1.0, theme::c(theme::HAIRLINE))
-                .child(
-                    text(pattern.clone())
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                ),
+                .border(1.0, theme::c(theme::palette().hairline))
+                .child(text(pattern.clone()).font(k.ty.small).color(k.c.text_muted)),
         );
     }
 
-    // Phase 2: the data path. Live captures ride the direct iroh stream and
-    // skip R2 entirely; only the offline archive uploads encrypted blobs (with
-    // the DO alarm() purging them).
-    let path_row = if s.rules.archive_screenshots_offline {
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(icon(&ic::INFO, 12.0).color(k.c.icon_faint))
-            .child(
-                text(format!(
-                    "R2 archive: encrypted blobs auto-delete after {} h",
-                    s.rules.screenshot_ttl_hours
-                ))
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .wrap()
-                .grow(1.0),
-            )
-            .child(Badge::new("DO alarm()").variant(BadgeVariant::Subtle).build(k))
+    // Phase 2: the data path in one short line. Live captures ride the direct
+    // iroh stream and skip R2; only the offline archive uploads encrypted blobs.
+    let path_line = if s.rules.archive_screenshots_offline {
+        format!(
+            "Archived captures auto-delete after {} h.",
+            s.rules.screenshot_ttl_hours
+        )
     } else {
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(icon(&ic::INFO, 12.0).color(k.c.icon_faint))
-            .child(
-                text("Live captures ride the direct iroh stream — R2 is skipped entirely.")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .grow(1.0),
-            )
-            .child(Badge::new("skips R2").variant(BadgeVariant::Success).build(k))
+        "Live captures ride the direct iroh stream — R2 is skipped.".to_string()
     };
 
     let privacy = col()
@@ -2368,28 +2849,48 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
         .gap(10.0)
         .child(mode)
         .child(
-            text("Never captured — matching windows are skipped on the host:")
+            text("Never captured on the host:")
                 .font(k.ty.small)
                 .color(k.c.text_faint)
                 .wrap(),
         )
         .child(blocklist)
-        .child(hairline(theme::c(theme::HAIRLINE)))
-        .child(path_row)
-        .child(hairline(theme::c(theme::HAIRLINE)))
+        .child(hairline(theme::c(theme::palette().hairline)))
+        .child(
+            text(path_line)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .child(hairline(theme::c(theme::palette().hairline)))
         .child(switch_row(
             "archive-screenshots",
             "Archive screenshots offline (R2)",
-            "When both peers are unreachable, encrypted captures upload to R2 instead of the direct stream.",
+            "When both peers are unreachable, encrypted captures upload to R2.",
             s.rules.archive_screenshots_offline,
             |s: &mut App, on: bool| s.rules.archive_screenshots_offline = on,
             k,
         ));
     body = body.child(card(privacy, k));
 
+    // Live Peek remote input (mirrors the sheet's opt-in switch).
+    body = body.child(section_title("Live Peek", k));
+    let remote = col().w_full().gap(12.0).child(switch_row(
+        "allow-remote-input",
+        "Remote input",
+        "Forwards touches & keys over iroh — off by default.",
+        s.rules.allow_remote_input,
+        |s: &mut App, on: bool| {
+            s.rules.allow_remote_input = on;
+            s.stream.allow_remote_input = on;
+        },
+        k,
+    ));
+    body = body.child(card(remote, k));
+
     // Phase 4: the psychoscript policy editor — dry-run against sample contexts
     // right here on the device, with "allow" structurally impossible.
-    body = body.child(section_title("Policy Script (psychoscript)", k));
+    body = body.child(section_title("Policy Script", k));
     let editor = TextArea::new(&s.policy_edit)
         .label("Policy script")
         .placeholder("function routeNotification(ctx) { … }")
@@ -2415,7 +2916,7 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
             s.dry_run_policy();
             tx.instant();
         })
-        .build(k)
+        .build(k).h(48.).radius(15.).w_full().max_w(276.).self_center()
         .key("policy-dry-run");
 
     let policy = col()
@@ -2426,47 +2927,35 @@ fn settings_view(s: &App, k: &rune_kit::Kit) -> El {
         .child(
             row()
                 .w_full()
-                .gap(8.0)
-                .center_y()
                 .child(dry_run)
-                .child(el().grow(1.0))
-                .child(
-                    text("150 ms CPU · 4 MB heap sandbox")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
-        )
-        .child(
-            text(
-                "routeNotification(ctx) → priority | normal | mute · evaluateSudo(ctx) → \
-                 require_faceid | require_faceid_and_screenshot | deny. A policy can never \
-                 return \"allow\" — the attempt fails with ForbiddenAutoAllow."
-            )
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .wrap(),
+                .child(el().grow(1.0)),
         );
     body = body.child(card(policy, k));
 
-    // Paired host
-    body = body.child(section_title("Paired host", k));
-    let host = paired_host_card(s, k);
-    body = body.child(host);
-
-    body = body.child(
-        el()
-            .w_full()
-            .py(10.0)
-            .center()
-            .child(
-                text("sudoloco · sudo-touch v0.2 · iroh + Cloudflare DO")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint),
-            ),
-    );
-
     scroll_panel(body)
 }
+
+/// About: version, plane, and the setup status at a glance.
+fn prefs_about(s: &App, k: &rune_kit::Kit) -> El {
+    let mut body = col().w_full().gap(14.0).py(14.0);
+
+    let face_id = if s.passkey_enrolled { "enrolled" } else { "not enrolled" };
+    let push = if s.push_subscribed { "active" } else { "off" };
+    let about = col()
+        .w_full()
+        .gap(10.0)
+        .child(detail_kv("app", "sudoloco — zero-trust remote sudo", k))
+        .child(detail_kv("version", "0.2 (sudo-touch)", k))
+        .child(detail_kv("plane", "iroh P2P · Cloudflare wakes", k))
+        .child(detail_kv("hosts", &format!("{} paired", s.hosts.len()), k))
+        .child(detail_kv("face id", face_id, k))
+        .child(detail_kv("push", push, k));
+    body = body.child(card(about, k));
+    scroll_panel(body)
+}
+
+mod status;
+mod devices;
 
 fn paired_host_card(s: &App, k: &rune_kit::Kit) -> El {
     let status_dot = match s.link {
@@ -2485,12 +2974,12 @@ fn paired_host_card(s: &App, k: &rune_kit::Kit) -> El {
                 .radius(10.0)
                 .fill(k.c.layer_02)
                 .center()
-                .child(icon(&ic::SERVER, 16.0).color(k.c.icon_base)),
+                .child(icon(&marks::COMPUTERS, 16.0).color(k.c.icon_base)),
         )
         .child(
-            col()
+            col().w(1.0).grow(1.0).shrink()
                 .gap(2.0)
-                .child(text(s.host.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text(s.host.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate_middle())
                 .child(
                     row()
                         .gap(6.0)
@@ -2498,81 +2987,27 @@ fn paired_host_card(s: &App, k: &rune_kit::Kit) -> El {
                         .child(el().size(6.0, 6.0).radius(3.0).fill(status_dot))
                         .child(text(s.link.label()).font(k.ty.small).color(k.c.text_muted)),
                 ),
-        )
-        .child(el().grow(1.0))
-        .child(
-            Badge::new(if s.link.is_direct() { "DIRECT" } else { "RELAYED" })
-                .variant(if s.link.is_direct() { BadgeVariant::Success } else { BadgeVariant::Neutral })
-                .build(k),
         );
 
-    let node = col()
-        .w_full()
-        .gap(4.0)
-        .px(10.0)
-        .py(8.0)
-        .radius(k.radius.md)
-        .fill(k.c.bg_deep)
-        .border(1.0, theme::c(theme::HAIRLINE))
-        .child(text("pinned iroh NodeID").font(k.ty.small).color(k.c.text_faint))
-        .child(
-            text(s.host.node_id.clone())
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
-                .wrap()
-                .key("node-id"),
-        );
-
-    let node_copy = s.host.node_id.clone();
-    let copy = rune_kit::IconButton::new(&ic::COPY)
-        .label("Copy NodeID")
-        .variant(rune_kit::IconButtonVariant::Neutral)
-        .control_size(ControlSize::Small)
-        .on_press(move |_: &mut App, tx: &mut Tx| {
-            tx.copy(node_copy.clone());
-        })
-        .build(k);
-
-    let subscribe_label = if s.push_subscribed { "Push subscribed ✓" } else { "Subscribe to push" };
-    let subscribe = Button::new(subscribe_label)
-        .variant(if s.push_subscribed { ButtonVariant::GhostMuted } else { ButtonVariant::Contrast })
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            #[cfg(target_arch = "wasm32")]
-            crate::bridge::subscribe_push();
-            s.push_subscribed = true;
-            s.show_toast("Push subscription stored — blind wakes only");
-            tx.instant();
-        })
-        .build(k);
-
-    let test = Button::new("Send test push")
-        .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            #[cfg(target_arch = "wasm32")]
-            crate::bridge::push_wake();
-            s.show_toast("Test wake queued — payload: { type: \"wake\", kind: \"notification\" }");
-            tx.instant();
-        })
-        .build(k);
-
-    card(
-        col()
-            .key("host-card")
-            .w_full()
-            .gap(10.0)
-            .child(head)
-            .child(row().w_full().gap(8.0).center_y().child(node.grow(1.0)).child(copy))
-            .child(row().w_full().gap(8.0).child(subscribe.grow(1.0)).child(test.grow(1.0)))
-            .child(
-                text("Blind wakes only — no commands or secrets ever transit the push plane.")
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .wrap(),
-            ),
-        k,
-    )
+    let id = &s.host.node_id;
+    let short = if id.chars().count() > 17 {
+        let first: String = id.chars().take(8).collect();
+        let last: String = id.chars().skip(id.chars().count() - 8).collect();
+        format!("{first}…{last}")
+    } else { id.clone() };
+    let node_copy = id.clone();
+    let copy = el().key("node-copy").role("button").label("Copy full node ID")
+        .size(44.0,44.0).radius(22.0).center().fill(theme::tint(theme::palette().rim,0.85))
+        .child(icon(&ic::COPY,18.0).color(k.c.text_accent))
+        .on_press(move |_: &mut App, tx: &mut Tx| { tx.copy(node_copy.clone()); });
+    let details = col().w(1.0).grow(1.0).shrink().gap(4.0)
+        .child(text("Pinned node ID").font(k.ty.small).color(k.c.text_muted))
+        .child(text(short).font(k.ty.mono).color(k.c.text_base).truncate_middle().key("node-id"));
+    let node = row().w_full().center_y().gap(8.0).pl(12.0).pr(6.0).py(6.0).radius(16.0)
+        .fill(theme::tint("#8893AD",0.09)).child(details).child(copy);
+    theme::group(col().key("host-card").w_full().clip_rounded(22.0)
+        .child(el().w_full().px(10.).pt(10.).child(status::scene(s, id, s.link, k).key("host-scene")))
+        .child(col().w_full().px(16.0).py(8.0).gap(6.0).child(head).child(node)))
 }
 
 fn switch_row(
@@ -2592,6 +3027,10 @@ fn switch_row(
         .label(label)
         .hide_label()
         .on_toggle_tx(move |s: &mut App, _tx: &mut Tx| {
+            if cfg!(target_arch = "wasm32") && !matches!(toggle_key.as_str(), "quiet-hours" | "forward-notifications") {
+                s.show_toast("Managed on the host. Use the desktop controls.");
+                return;
+            }
             let next = !checked_of(s, &toggle_key);
             toggle(s, next);
         })
@@ -2632,6 +3071,7 @@ fn checked_of(s: &App, key: &str) -> bool {
         "forward-notifications" => s.rules.forward_enabled,
         "quiet-hours" => s.rules.quiet_hours.as_ref().map(|q| q.enabled).unwrap_or(false),
         "archive-screenshots" => s.rules.archive_screenshots_offline,
+        "allow-remote-input" => s.rules.allow_remote_input,
         _ => false,
     }
 }
@@ -2641,7 +3081,8 @@ fn checked_of(s: &App, key: &str) -> bool {
 /// The scrollable tab panel every tab renders into (`aria-controls` target of the tab bar).
 ///
 /// Opens at the top: the pinned `sudo` approval card is the first thing on the
-/// feed, not the last. `stick_bottom` stays off for every tab.
+/// feed, not the last. `stick_bottom` stays off for every tab. The trailing
+/// spacer keeps the last row clear of the floating glass pill.
 fn scroll_panel(body: El) -> El {
     col()
         .key("tabpanel")
@@ -2652,18 +3093,12 @@ fn scroll_panel(body: El) -> El {
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(12.0)
         .child(body)
+        .child(el().h(84.0))
 }
 
-/// A `#161616` card.
-fn card(inner: El, k: &rune_kit::Kit) -> El {
-    col()
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .radius(k.radius.lg)
-        .fill(k.c.layer_01)
-        .border(1.0, theme::c(theme::HAIRLINE))
-        .child(inner)
+/// A pure white native iOS rounded card (`#FFFFFF`, 18px radius, soft hairline).
+fn card(inner: El, _k: &rune_kit::Kit) -> El {
+    theme::group(col().w_full().px(16.0).py(14.0).child(inner))
 }
 
 /// A small uppercase-ish section label.
@@ -2677,7 +3112,7 @@ fn section_title(label: &str, k: &rune_kit::Kit) -> El {
                 .font(k.ty.small_medium)
                 .color(k.c.text_faint),
         )
-        .child(el().grow(1.0).h(1.0).fill(theme::c(theme::HAIRLINE)))
+        .child(el().grow(1.0).h(1.0).fill(theme::c(theme::palette().hairline)))
 }
 
 fn app_name_key(app: &str) -> String {
@@ -2718,16 +3153,220 @@ mod tests {
     }
 
     #[test]
+    fn refresh_has_one_indicator_through_release() {
+        use state::Pull;
+        for (phase, count) in [(Pull::Idle,0), (Pull::Armed,1), (Pull::Loading,1)] {
+            let s = sample();
+            s.inbox.pull.set(phase);
+            let mut rt = Runtime::new(s, view, (393.,852.), Env::new(true,2.));
+            rt.frame(0.);
+            assert_eq!(rt.elements().iter().filter(|e| e.key.as_deref()==Some("activity-refresh")).count(), count);
+        }
+    }
+
+    #[test]
+    fn pull_releases_once_below_fixed_filters() {
+        use rune::TouchPhase::*;
+        let mut rt = settled(Some("feed"));
+        let (x, top) = rt.find("filter-all").unwrap();
+        let y = top + 100.;
+        rt.touch(1, Started, x, y, 0.);
+        for i in 1..=18 {
+            rt.touch(1, Moved, x, y + 10. * i as f32, i as f64 * 0.02);
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(rt.find("filter-all").unwrap().1, top);
+        assert!(rt.state.inbox.pull.get() == state::Pull::Armed);
+        rt.touch(1, Ended, x, y + 180., 0.38);
+        for _ in 0..5 { rt.frame(1. / 60.); }
+        assert!(rt.state.inbox.pull.get() == state::Pull::Released);
+    }
+
+    #[test]
+    fn floating_notice_keeps_navigation_clear_and_can_be_dismissed() {
+        for width in [320., 393., 430.] {
+            let mut s = sample();
+            s.vault_ttl_secs = 300;
+            s.announce_unlock();
+            s.toast.as_mut().unwrap().elapsed = std::time::Duration::from_secs(1);
+            let mut rt = Runtime::new(s, view, (width, 568.), Env::new(true, 2.));
+            rt.set_safe_area([0., 0., 34., 0.]);
+            for _ in 0..10 { rt.frame(1. / 60.); }
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            let [x, y, w, h] = rect("toast");
+            assert!(x >= 0. && x + w <= width && y + h < rect("tab-bar")[1]);
+            let (x, y) = rt.find("notice-close").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.);
+            assert!(rt.state.toast.is_none());
+        }
+    }
+
+    #[test]
+    fn inline_rule_changes_only_the_expanded_app() {
+        let mut rt = settled(Some("message"));
+        let (x, y) = rt.find("rule-mail").unwrap();
+        rt.pointer_down(x - 61.0, y);
+        rt.pointer_up(x - 61.0, y);
+        rt.frame(0.0);
+        assert_eq!(rt.state.rules.classify_app("Mail"), AppRule::Priority);
+        assert_eq!(rt.state.rules.classify_app("Calendar"), AppRule::Normal);
+    }
+
+    #[test]
+    fn activity_tap_and_swipe_are_independent() {
+        use rune::TouchPhase::*;
+        use rune_kit::swipe_row::swipe_action_key;
+        let mut rt = settled(Some("activity"));
+        let id = rt.state.feed[1].key();
+        let row = "notif-sample-1";
+        let swipe = |rt: &mut Runtime<App>, start, end, time: f64| {
+            let (_, y) = rt.find(row).unwrap();
+            rt.touch(1, Started, start, y, time);
+            rt.touch(1, Moved, end, y, time + 0.2);
+            rt.touch(1, Ended, end, y, time + 0.5);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(1.0 / 60.0);
+        };
+        rt.click(row);
+        rt.frame(0.0);
+        assert_eq!(rt.state.inbox.open.as_ref(), Some(&id));
+        assert!(rt.state.feed[1].notification.read);
+        rt.click(row);
+        rt.frame(0.0);
+        assert!(rt.state.inbox.open.is_none());
+        let action = |name| swipe_action_key(&format!("activity-{id}"), name);
+        swipe(&mut rt, 80.0, 143.0, 1.0);
+        rt.click(&action("read"));
+        rt.frame(0.0);
+        assert!(!rt.state.feed[1].notification.read);
+        swipe(&mut rt, 310.0, 150.0, 2.0);
+        rt.click(&action("archive"));
+        rt.frame(0.0);
+        assert!(rt.state.inbox.archived(&id));
+        assert_eq!(rt.state.unread_count(), 0);
+        rt.click("filter-archive");
+        rt.frame(0.0);
+        assert_eq!(rt.state.filtered_feed().len(), 1);
+        swipe(&mut rt, 310.0, 150.0, 3.0);
+        rt.click(&action("delete"));
+        rt.frame(0.0);
+        assert!(rt.state.filtered_feed().is_empty());
+    }
+
+    #[test]
+    fn row_marks_survive_replay_and_cannot_change_a_signed_decision() {
+        use state::RowAction;
+        let mut app = sample();
+        let record = app.audit[0].record.clone();
+        let size = app.audit.len();
+        app.feed.clear();
+        app.record_outcome(&record, "first".into());
+        app.record_outcome(&record, "second".into());
+        let key = app.feed[0].key();
+        app.act_on_row(&key, RowAction::Archive(true));
+        app.record_outcome(&record, "first".into());
+        app.feed_filter = FeedFilter::Approvals;
+        assert_eq!(app.filtered_feed().len(), 1);
+        app.act_on_row(&key, RowAction::Archive(false));
+        app.act_on_row(&key, RowAction::Read(false));
+        app.record_outcome(&record, "first".into());
+        assert_eq!(app.unread_count(), 1);
+        assert_eq!(app.inbox.outcomes[&key], record.decision.approved);
+        app.act_on_row(&key, RowAction::Delete);
+        app.record_outcome(&record, "first".into());
+        assert_eq!(app.filtered_feed().len(), 1);
+        assert_eq!(app.audit.len(), size);
+    }
+
+    #[test]
+    fn sheets_fit_short_content_and_cap_long_lists() {
+        for count in [1, 8] {
+            let mut s = sample();
+            s.hosts.resize(count, s.hosts[0].clone());
+            for (i,h) in s.hosts.iter_mut().enumerate() { h.node_id=format!("host-{i}"); }
+            drop(s.host_switcher_sheet.open());
+            let mut rt = Runtime::new(s,view,(393.,852.),Env::new(true,2.));
+            rt.set_safe_area([59.,0.,34.,0.]);
+            for _ in 0..90 { rt.frame(1./60.); }
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|e| e.key.as_deref()==Some(key)).unwrap().rect;
+            let [_,y,_,h]=rect("host-switcher-sheet");
+            assert!((y+h-852.).abs()<1. && h<=640.);
+            if count==1 { assert!(h<340. && rect("pair-qr-cta")[3]>=44.); }
+            else { assert!((h-639.).abs()<1.); }
+        }
+    }
+
+    #[test]
+    fn pairing_table_fits_above_scan_button() {
+        for (width, height) in [(320., 568.), (393., 852.), (430., 932.)] {
+            let mut s = sample();
+            SCENES.iter().find(|(name, _)| *name == "setup").unwrap().1(&mut s);
+            let mut rt = Runtime::new(s, view, (width, height), Env::new(true, 2.0));
+            for _ in 0..90 { rt.frame(1.0 / 60.0); }
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            assert!(rect("pair-sheet-sheet")[3] <= height*0.75 + 1.);
+            let [edge, top, span, _] = rect("pair-felt");
+            let [_, grip, _, grip_h] = rect("pair-sheet-grabber");
+            assert!(edge.abs() <= 1. && (width - span).abs() <= 1.);
+            assert!((top - grip - grip_h).abs() <= 5.);
+            let [x, y, w, h] = rect("pair-hand");
+            let [_, button, _, bh] = rect("pair-scan-btn");
+            assert!(x >= 0. && x + w <= width && y + h <= button);
+            assert!(button + bh <= height, "{width}: scan ends at {}", button + bh);
+        }
+    }
+
+    #[test]
+    fn hosts_card_reserves_copy_and_toolbar_space() {
+        for width in [320.0, 390.0, 430.0] {
+            let mut s = sample();
+            s.tab = Tab::Settings;
+            s.prefs_pane = PrefsPane::Hosts;
+            s.host.hostname = "a-very-long-computer-name-for-testing".into();
+            s.host.node_id = "0123456789abcdef".repeat(4);
+            let mut rt = Runtime::new(s, view, (width, H), Env::new(true, 2.0));
+            for _ in 0..10 { rt.frame(1.0 / 60.0); }
+            let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            let [x, _, w, _] = rect("node-copy");
+            let [left, _, card_width, _] = rect("host-card");
+            assert!(w >= 43.0 && x+w <= left+card_width+1.0, "{width}: {x} + {w} > {}",left+card_width);
+            let [hx,_,hw,hh] = rect("host-scene");
+            assert!(hx >= left && hx+hw <= left+card_width+1.0 && (68.0..=76.0).contains(&hh) && hw >= card_width-24.0);
+            let [id_x,_,id_w,_] = rect("node-id");
+            assert!(id_x+id_w <= x);
+            for key in ["shell-header","live-peek-header","settings-pair-btn","settings-switch-host-btn"] {
+                let [x,_,w,_] = rect(key);
+                assert!(x >= 0.0 && x+w <= width, "{key} at {width}: {x} + {w}");
+            }
+        }
+    }
+
+    #[test]
     fn every_scene_presents_its_tab() {
         for (name, _) in SCENES {
             let rt = settled(Some(name));
             let key = match *name {
+                "devices" => "device-overview",
+                "device_detail" => "device-0",
+                "activity" => "notif-sample-0",
                 "feed" => "sudo-card",
                 "audit" => "chain-verified",
                 "deadbolt" => "vault-list",
-                "settings" => "host-card",
-                "live_peek" => "voxl-frame",
+                "settings" => "prefs-list",
+                "hosts" => "node-copy",
+                "targets" => "host-row-workstation",
+                "sealed" => "vault-unlock",
+                "delivery" => "settings-push-test",
+                "message" => "rule-mail",
+                "live_peek" | "live_peek_start" => "voxl-frame",
                 "shell" => "shell-terminal",
+                "shell_grid" => "console-0",
                 "setup" => "pair-sheet-body",
                 "install_pwa" => "install-pwa-guide",
                 other => panic!("unknown scene {other}"),
@@ -2737,10 +3376,10 @@ mod tests {
                 "{name} scene should present {key}"
             );
             assert!(
-                rt.presented("tab-bar").is_some(),
-                "{name} scene should present the tab bar"
+                rt.presented("tab-bar").is_some() == (!name.starts_with("shell") && !name.starts_with("live_peek")),
+                "{name} tab bar visibility"
             );
-            assert!(rt.presented("header").is_some());
+            assert_eq!(rt.presented("header").is_some(), *name != "live_peek");
         }
     }
 
@@ -2807,10 +3446,108 @@ mod tests {
     }
 
     #[test]
+    fn notification_controls_fit_phone_widths() {
+        for width in [320.,393.,430.] {
+            let mut s = sample();
+            SCENES.iter().find(|(id,_)| *id=="delivery").unwrap().1(&mut s);
+            let mut rt = Runtime::new(s,view,(width,844.),Env::new(true,2.));
+            for _ in 0..12 { rt.frame(1./60.); }
+            for key in ["prefs-back","settings-clear-badges","settings-push-subscribe","settings-push-test","link-pill","live-peek-header"] {
+                let [x,_,w,h] = rt.elements().into_iter().find(|e| e.key.as_deref()==Some(key)).unwrap().rect;
+                assert!(h>=44. && w>=44. && x>=0. && x+w<=width+0.5,"{key} at {width}: {x} {w} {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn labels_crossfade_at_segment_boundary() {
+        for i in 0..100 {
+            let p=i as f32/100.;
+            assert!((segment_weight(p,0)+segment_weight(p,1)-1.).abs()<0.001);
+            assert!(segment_weight(p,0)>=segment_weight(p+0.01,0));
+        }
+        assert_eq!(segment_weight(0.5,1),0.5);
+    }
+
+    #[test]
+    fn drag_preview_and_release() {
+        let mut rt = settled(Some("activity"));
+        rt.set_safe_area([59.,0.,34.,0.]);
+        for _ in 0..20 {rt.frame(1./60.);}
+        let ([_,y,_,h],_) = rt.presented("tab-bar").unwrap();
+        assert!((H-y-h-25.).abs()<2.);
+        let ([_,py,_,ph],_) = rt.presented("tabpanel").unwrap();
+        assert!((py+ph-H).abs()<2.);
+        for (from,to) in [("filter-all","filter-priority"),("nav-0","nav-3")] {
+            let (x,y) = rt.find(from).unwrap();
+            let (end,_) = rt.find(to).unwrap();
+            rt.pointer_down(x,y);
+            rt.pointer_move(x+20.,y);
+            rt.take_haptics();
+            rt.pointer_move(end,y);
+            rt.pointer_move(end-1.,y);
+            rt.frame(1./60.);
+            assert_eq!(rt.take_haptics(), vec![rune::Haptic::Selection]);
+            assert!(rt.state.scrub.is_some());
+            assert_eq!(rt.state.tab, Tab::Feed);
+            rt.pointer_up(end,y);
+            for _ in 0..30 {rt.frame(1./60.);}
+            assert!(rt.state.scrub.is_none());
+            assert_eq!(rt.state.feed_filter, FeedFilter::Priority);
+        }
+        assert_eq!(rt.state.tab,Tab::Settings);
+    }
+
+    #[cfg(feature = "design-lab")]
+    #[test]
+    fn design_lab_drag_then_reset() {
+        let mut rt = settled(Some("devices"));
+        let ([x,y,w,h],_) = rt.presented("lab-Tile spacing").unwrap();
+        let y = y + h/2.;
+        rt.pointer_down(x+w/3.,y);
+        rt.pointer_move(x+w*0.75,y);
+        rt.pointer_up(x+w*0.75,y);
+        for _ in 0..40 {rt.frame(1./60.);}
+        assert!(rt.state.knobs.get(&theme::TILE_GAP)>10.);
+        rt.click("lab-reset");
+        assert_eq!(rt.state.knobs.get(&theme::TILE_GAP),10.);
+    }
+
+    #[test]
+    fn devices_available_with_no_history() {
+        let mut s=sample();
+        s.pending.clear();
+        s.feed.clear();
+        s.vm_gates.clear();
+        let mut rt=Runtime::new(s,view,(320.,568.),Env::new(true,2.));
+        for _ in 0..10 {rt.frame(1./60.);}
+        rt.click("open-devices");
+        for _ in 0..40 {rt.frame(1./60.);}
+        assert!(rt.presented("device-0").is_some());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref()==Some("2 of 2 online")));
+        rt.state.hosts[1].link=Link::Offline {fail_fast:false};
+        rt.click("device-0");
+        for _ in 0..40 {rt.frame(1./60.);}
+        assert!(rt.elements().iter().any(|e| e.text.as_deref()==Some("1 of 2 online")));
+    }
+
+    #[test]
+    fn devices_expand_without_switching_and_return_to_requests() {
+        let mut rt=settled(Some("activity"));
+        for key in ["open-devices","device-0","metric-0"] {
+            rt.click(key);
+            for _ in 0..50 {rt.frame(1./60.);}
+            if key=="device-0" {assert_eq!(rt.state.focus_device.as_ref(),Some(&rt.state.hosts[0].node_id));}
+        }
+        assert!(!rt.state.devices_open);
+        assert_eq!(rt.state.feed_filter, FeedFilter::Approvals);
+    }
+
+    #[test]
     fn tab_bar_switches_tabs() {
         let mut rt = settled(Some("feed"));
-        let ([x, y, w, h], _) = rt.presented("tab-bar").unwrap();
-        let _ = h;
+        let ([x, y, w, _], _) = rt.presented("tab-bar").unwrap();
+        let initial = rt.presented("tab-bar-thumb").unwrap().0[0];
         // The Audit segment is the second of four equal segments.
         let (tap_x, tap_y) = (x + w * 0.375, y + 8.0);
         rt.pointer_down(tap_x, tap_y);
@@ -2818,6 +3555,10 @@ mod tests {
         for _ in 0..6 {
             rt.frame(1.0 / 60.0);
         }
+        let midway = rt.presented("tab-bar-thumb").unwrap().0[0];
+        for _ in 0..45 {rt.frame(1./60.);}
+        let end = rt.presented("tab-bar-thumb").unwrap().0[0];
+        assert!(initial < midway && midway < end, "{initial} {midway} {end}");
         assert_eq!(rt.state.tab, Tab::Audit);
         assert!(rt.presented("chain-verified").is_some());
     }
@@ -2825,11 +3566,24 @@ mod tests {
     #[test]
     fn filter_pills_narrow_the_feed() {
         let mut rt = settled(Some("feed"));
+        assert!(rt.presented("notif-wake-38").is_some());
+        let (x,y) = rt.find("host-section-workstation").unwrap();
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.notif_host_expanded("workstation"));
+        let (x, y) = rt.find("host-section-workstation").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.notif_host_expanded("workstation"));
         let (x, y) = rt.find("filter-approvals").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.feed_filter, FeedFilter::Approvals);
+        // Removed rows stay in the presentation tree through their exit animation.
+        for _ in 0..45 { rt.frame(1.0 / 60.0); }
         // Only the approval wake remains.
         assert!(rt.presented("notif-wake-38").is_some());
         assert!(rt.presented("notif-n-39").is_none());
@@ -2838,6 +3592,14 @@ mod tests {
     #[test]
     fn per_app_selectors_update_the_rules_blob() {
         let mut rt = settled(Some("settings"));
+        // Open the Notifications pane from the Preferences list.
+        let (x, y) = rt.find("prefs-notifications").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.prefs_pane, crate::state::PrefsPane::Notifications);
         assert_eq!(rt.state.rules.classify_app("discord"), AppRule::Muted);
         // Tapping the control's middle segment (Normal) rewrites the rules blob.
         let (x, y) = rt.find("rule-discord").unwrap();
@@ -2854,6 +3616,14 @@ mod tests {
     #[test]
     fn screenshot_mode_selector_rewrites_the_rules() {
         let mut rt = settled(Some("settings"));
+        // Open the Privacy pane from the Preferences list.
+        let (x, y) = rt.find("prefs-privacy").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.prefs_pane, crate::state::PrefsPane::Privacy);
         let ([x, y, w, h], _) = rt.presented("screenshot-mode").unwrap();
         let _ = h;
         // Tap the "Off" segment (first of three).
@@ -2869,6 +3639,13 @@ mod tests {
     #[test]
     fn master_switches_flip_the_rules_blob() {
         let mut rt = settled(Some("settings"));
+        // Open the Notifications pane from the Preferences list.
+        let (px, py) = rt.find("prefs-notifications").unwrap();
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
         assert!(rt.state.rules.forward_enabled);
         let (x, y) = rt.find("switch-forward-notifications").unwrap();
         rt.pointer_down(x, y);
@@ -2898,15 +3675,25 @@ mod tests {
     fn vault_reveal_toggles_the_masked_secret() {
         let mut rt = settled(Some("deadbolt"));
         assert!(!rt.state.vault[0].revealed);
-        let (x, y) = rt.find("vault-v-1").unwrap();
-        // The eye button sits at the row's trailing edge.
-        let ([vx, _vy, vw, _vh], _) = rt.presented("vault-v-1").unwrap();
-        let (eye_x, eye_y) = (vx + vw - 44.0, y);
+        let (eye_x,eye_y) = rt.find("reveal-v-1").unwrap();
         rt.pointer_down(eye_x, eye_y);
         rt.pointer_up(eye_x, eye_y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.vault[0].revealed);
-        let _ = x;
+    }
+
+    #[test]
+    fn private_preview_waits_for_start_and_never_offers_input() {
+        let mut rt = settled(Some("live_peek_start"));
+        assert!(!rt.state.stream.active);
+        rt.click("peek-retry");
+        rt.frame(0.0);
+        assert!(rt.state.stream.active);
+        assert_eq!(rt.state.stream.mode, StreamMode::ActiveWindow);
+        assert!(rt.presented("live-peek-remote-input").is_none());
+        rt.click("peek-close");
+        rt.frame(0.0);
+        assert!(!rt.state.stream.active);
     }
 
     #[test]
@@ -2937,10 +3724,33 @@ mod tests {
     }
 
     #[test]
+    fn viewer_swipes_show_and_hide_controls() {
+        let mut rt = settled(Some("live_peek"));
+        for dy in [-60.,60.] {
+            let (x,y) = rt.find("peek-handle").unwrap();
+            rt.pointer_down(x,y);
+            rt.pointer_move(x,y+dy);
+            rt.pointer_up(x,y+dy);
+            rt.frame(0.);
+            assert_eq!(rt.state.peek_controls,dy<0.);
+        }
+        rt.click("peek-handle");
+        rt.frame(0.);
+        rt.click("live-peek-stop");
+        rt.frame(0.);
+        assert!(!rt.state.stream.active);
+    }
+
+    #[test]
     fn live_peek_remote_input_is_opt_in_and_persists_into_rules() {
         let mut rt = settled(Some("live_peek"));
         assert!(rt.state.stream.active);
         assert!(!rt.state.stream.allow_remote_input);
+        assert!(rt.presented("live-peek-stop").is_none());
+        let ([x,y,w,h],_) = rt.presented("voxl-frame").unwrap();
+        assert_eq!([x,y,w,h],[0.,0.,VIEW_W,H]);
+        rt.click("peek-handle");
+        rt.frame(0.);
         let (x, y) = rt.find("live-peek-remote-input").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -2953,6 +3763,15 @@ mod tests {
     fn vm_gate_resume_and_abort_clear_the_card() {
         let mut rt = settled(Some("feed"));
         assert_eq!(rt.state.vm_gates.len(), 1);
+        // The gates start collapsed behind their disclosure row; open it first.
+        assert!(rt.presented("vm-gate-vm-nginx-rollout").is_none());
+        let (x, y) = rt.find("vm-gates-disclosure").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.vm_gates_expanded);
         assert!(rt.presented("vm-gate-vm-nginx-rollout").is_some());
         let (x, y) = rt.find("vm-resume-vm-nginx-rollout").unwrap();
         rt.pointer_down(x, y);
@@ -2964,6 +3783,13 @@ mod tests {
         assert!(rt.state.toast.as_ref().unwrap().text.contains("resumed"));
 
         let mut rt = settled(Some("feed"));
+        // Re-open the disclosure for the abort pass.
+        let (x, y) = rt.find("vm-gates-disclosure").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
         let (x, y) = rt.find("vm-abort-vm-nginx-rollout").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -2977,14 +3803,30 @@ mod tests {
     #[test]
     fn dry_run_reports_both_policy_paths() {
         let mut rt = settled(Some("settings"));
-        // The policy card sits below the fold of the scroll panel — wheel it
-        // into view first (the panel is keyed "tabpanel").
-        let ([_, py, _, ph], _) = rt.presented("tabpanel").unwrap();
-        let _ = ph;
-        for _ in 0..3 {
-            rt.wheel(195.0, py + 300.0, -300.0);
+        // Open the Privacy pane from the Preferences list, then wheel the
+        // policy card into view (the panel is keyed "tabpanel").
+        let (x, y) = rt.find("prefs-privacy").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
             rt.frame(1.0 / 60.0);
         }
+        let ([_, py, _, _], _) = rt.presented("tabpanel").unwrap();
+        // Wheel until the button sits fully clear of the floating glass pill
+        // (taps into the pill's area would hit the tab strip instead).
+        for _ in 0..10 {
+            if let Some(([_, by, _, bh], _)) = rt.presented("policy-dry-run")
+                && by >= py + 8.0
+                && by + bh <= 770.0
+            {
+                break;
+            }
+            rt.wheel(195.0, py + 300.0, -140.0);
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        // Let the scroll settle before tapping, so the press lands cleanly.
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
@@ -3010,6 +3852,13 @@ mod tests {
     #[test]
     fn archive_switch_flips_the_rules_blob() {
         let mut rt = settled(Some("settings"));
+        // Open the Privacy pane from the Preferences list first.
+        let (x, y) = rt.find("prefs-privacy").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
         assert!(!rt.state.rules.archive_screenshots_offline);
         let ([_, py, _, ph], _) = rt.presented("tabpanel").unwrap();
         for _ in 0..10 {
@@ -3063,8 +3912,102 @@ mod tests {
         assert!(rt.state.browser_override);
         assert!(rt.state.in_pwa_pair_stage());
         assert!(rt.presented("install-pwa-guide").is_none());
+        // One step at a time: with no host paired yet, only the pairing step shows.
         assert!(rt.presented("pair-url-input").is_some());
-        assert!(rt.presented("enroll-passkey-btn").is_some());
-        assert!(rt.presented("enable-push-btn").is_some());
+        assert!(rt.presented("pair-scan-btn").is_some());
+        assert!(rt.presented("enroll-passkey-btn").is_none());
+        assert!(rt.presented("enable-push-btn").is_none());
+    }
+
+    #[test]
+    fn feed_opens_device_activity_below_pending_requests() {
+        let rt = settled(Some("feed"));
+        // The hero approval card is the only content out in the open.
+        assert!(rt.presented("sudo-card").is_some());
+        assert!(rt.presented("all-quiet").is_none());
+        // VM gates and forwarded notifications hide behind their disclosure rows.
+        assert!(!rt.state.vm_gates_expanded);
+        assert!(rt.presented("vm-gates-disclosure").is_some());
+        assert!(rt.presented("vm-gate-vm-nginx-rollout").is_none());
+        assert!(rt.presented("host-section-workstation").is_some());
+        assert!(rt.presented("notif-n-41").is_some());
+        assert!(rt.presented("filter-all").is_some(), "filters stay visible across host sections");
+    }
+
+    #[test]
+    fn feed_activity_stays_visible_without_an_empty_banner() {
+        let mut s = sample();
+        s.pending.clear();
+        let mut rt = Runtime::new(s, view, (W, H), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.presented("all-quiet").is_none());
+        assert!(rt.presented("sudo-card").is_none());
+        // The disclosure rows still list what sits behind them.
+        assert!(rt.presented("vm-gates-disclosure").is_some());
+        assert!(rt.presented("host-section-workstation").is_some());
+    }
+
+    #[test]
+    fn prefs_list_opens_each_pane_and_back_returns() {
+        let panes = [
+            ("prefs-general", "switch-remote-armed", crate::state::PrefsPane::General),
+            ("prefs-hosts", "host-card", crate::state::PrefsPane::Hosts),
+            (
+                "prefs-notifications",
+                "switch-forward-notifications",
+                crate::state::PrefsPane::Notifications,
+            ),
+            (
+                "prefs-faceid",
+                "prefs-enroll-passkey-btn",
+                crate::state::PrefsPane::FaceId,
+            ),
+            ("prefs-privacy", "screenshot-mode", crate::state::PrefsPane::Privacy),
+            ("prefs-about", "prefs-header", crate::state::PrefsPane::About),
+        ];
+        for (row_key, pane_key, pane) in panes {
+            let mut rt = settled(Some("settings"));
+            assert_eq!(rt.state.prefs_pane, crate::state::PrefsPane::List);
+            let (x, y) = rt.find(row_key).expect(row_key);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.prefs_pane, pane, "{row_key} opens its pane");
+            assert!(rt.presented(pane_key).is_some(), "{pane_key} mounts in {row_key}");
+            // The back button returns to the list.
+            let (x, y) = rt.find("prefs-back").expect("every pane has a back button");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.prefs_pane, crate::state::PrefsPane::List);
+            assert!(rt.presented("prefs-list").is_some());
+        }
+    }
+
+    #[test]
+    fn prefs_remote_input_switch_reaches_rules_and_stream() {
+        let mut rt = settled(Some("settings"));
+        let (x, y) = rt.find("prefs-privacy").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(!rt.state.rules.allow_remote_input);
+        let (x, y) = rt.find("switch-allow-remote-input").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.rules.allow_remote_input, "the opt-in reaches the rules blob");
+        assert!(rt.state.stream.allow_remote_input, "and mirrors into the live stream state");
     }
 }
