@@ -1,4 +1,5 @@
 import * as T from "three";
+import { buildMissions } from "./city/missions.js";
 import { buildWorld } from "./city/world.js";
 import { buildActor } from "./city/actor.js";
 import { buildProps } from "./city/props.js";
@@ -88,6 +89,8 @@ function reset() {
   pos.set(4.45, 0, 6);
   finished = false;
 }
+const missions = buildMissions(main);
+let opening = 0;
 function enterDesk() {
   if (!workspace) {
     pair();
@@ -102,7 +105,8 @@ function enterDesk() {
 }
 function leaveDesk() {
   workspace.stop();
-  if (workspace && location.hash === "#desk") history.replaceState(null, "", "/");
+  if (workspace && location.hash === "#desk")
+    history.replaceState(null, "", "/after-hours");
   if (prior === "film") {
     main.dataset.mode = mode = "film";
     if (wasPlaying) voice.play();
@@ -110,6 +114,9 @@ function leaveDesk() {
 }
 $("tryDesk").onclick = enterDesk;
 function change(next) {
+  opening = 0;
+  if (next === "title") missions.reset();
+  else if (next !== "play") missions.hide();
   if (workspace?.active) workspace.stop();
   $("tryDesk").hidden = true;
   main.dataset.mode = mode = next;
@@ -118,11 +125,13 @@ function change(next) {
   $("sub").textContent = "";
   $("hint").textContent = "";
   if (mode === "title") {
-    if (workspace && location.hash === "#desk") history.replaceState(null, "", "/");
+    if (workspace && location.hash === "#desk")
+      history.replaceState(null, "", "/after-hours");
     reset();
     view(false);
   }
   if (mode === "film") {
+    missions.reset();
     manual = null;
     sound(true);
     voice.currentTime = 0;
@@ -136,7 +145,10 @@ function change(next) {
 change("title");
 $("enter").onclick = () => change("play");
 $("film").onclick = () => change("film");
-$("home").onclick = () => change("title");
+$("home").onclick = () => {
+  if (mode === "title") location.href = "/";
+  else change("title");
+};
 $("control").onclick = () => change("play");
 $("pause").onclick = () => (voice.paused ? voice.play() : voice.pause());
 voice.onplay = () => {
@@ -276,6 +288,8 @@ function menu() {
           true,
         ),
     ],
+    ["Documentation ↗", () => (location.href = "/docs")],
+    ["Sudoloco home ↗", () => (location.href = "/")],
     ["Explore chapters ↗", () => (location.href = "/chapters#1")],
   ]) {
     if (
@@ -535,10 +549,27 @@ async function boot() {
     }
     if (workspace.active) workspace.stop();
     world.update(time, dt, pos);
-    if (mode === "play") travel(world, dt);
+    if (mode === "play") {
+      if (opening > 0 && !keys.size && !joyX && !joyY) {
+        const stride = Math.min(dt * 3.5, opening);
+        opening -= stride;
+        pos.z -= stride;
+        action = "run";
+        speed = 3.5;
+        $("location").textContent = "Barrio Root";
+        $("goal").textContent = "02:13 AM · One last build";
+      } else {
+        opening = 0;
+        travel(world, dt);
+      }
+      missions.update(pos, time);
+    }
     props(
       time,
-      mode === "film" && (time < 77.36 || time >= 96.61) ? { z: 0 } : pos,
+      (mode === "film" && (time < 77.36 || time >= 96.61)) ||
+        (mode === "play" && missions.spared)
+        ? { z: 0 }
+        : pos,
     );
     papi(time, pos, mode);
     table(time, mode === "film");
@@ -604,6 +635,22 @@ async function boot() {
       camera: first ? "first" : "shoulder",
     });
     $("loading").textContent = "";
+  }
+  if (new URLSearchParams(location.search).has("play") && mode === "title") {
+    change("play");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) pos.z = 1.85;
+    else {
+      opening = 4.15;
+      canvas.animate(
+        [
+          { filter: "brightness(.1) contrast(2.6)", transform: "scale(1.25)" },
+          { filter: "none", transform: "none" },
+        ],
+        { duration: 950, easing: "ease-out" },
+      );
+    }
+    history.replaceState(null, "", "/after-hours");
   }
   requestAnimationFrame(frame);
 }

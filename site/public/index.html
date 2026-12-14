@@ -1,90 +1,198 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta
-      name="viewport"
-      content="width=device-width,initial-scale=1,viewport-fit=cover"
-    />
-    <title>Sudoloco — After Hours</title>
-    <meta name="theme-color" content="#060606" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sudoloco — Your Linux desktop, in your pocket</title>
     <meta
       name="description"
-      content="A playable midnight chase through Barrio Root. See desktop activity, review changes and follow builds on your phone."
+      content="Follow builds, inspect diffs, see your active Linux window and answer requests on your phone. Read the guides or pair with a disposable desktop."
     />
-    <link rel="icon" href="/hat.svg" />
-    <link rel="stylesheet" href="/night.css" />
-    <link rel="stylesheet" href="/desk.css" />
+    <meta name="theme-color" content="#f9f8f3" />
+    <link rel="icon" href="/favicon-32x32.png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      function routeDemo() {
+        if (/^#(desk|deskphone=.+|phone=.+|linux|demo)$/.test(location.hash)) {
+          document.documentElement.hidden = true;
+          location.replace("/after-hours" + location.hash);
+        }
+      }
+      routeDemo();
+      addEventListener("hashchange", routeDemo);
+    </script>
+    <link rel="stylesheet" href="/home.css" />
+    <script defer src="/home.js"></script>
   </head>
   <body>
-    <main id="night" data-mode="title">
-      <canvas id="city" aria-label="Rainy street in Barrio Root"></canvas>
-      <div id="veil"></div>
-      <header>
-        <button id="home" aria-label="Return to the opening">
-          <img src="hat.svg" alt="" />SUDOLOCO
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M3 12h17m-7-7 7 7-7 7" />
+      </symbol>
+      <symbol id="diag" viewBox="0 0 24 24">
+        <path d="M5 19 19 5M5 5h14v14" />
+      </symbol>
+      <symbol id="book" viewBox="0 0 24 24">
+        <path d="M2 4q5-1 10 2 5-3 10-2v16q-5-1-10 2-5-3-10-2zM12 6v16" />
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M21 13A9.5 9.5 0 1 1 11 3a7 7 0 0 0 10 10Z" />
+        <path d="M18 2v6m-3-3h6" />
+      </symbol>
+      <symbol id="eye" viewBox="0 0 32 32">
+        <path d="M1 16Q16-5 31 16Q16 37 1 16Z" />
+        <circle cx="16" cy="16" r="6" />
+        <circle cx="16" cy="16" r="2.2" fill="currentColor" />
+      </symbol>
+      <symbol id="feed" viewBox="0 0 32 32">
+        <path
+          d="M4 23q3-3 3-11a9 9 0 0 1 18 0q0 8 3 11zM13 27q3 4 6 0M2 11q0-5 4-8m24 8q0-5-4-8"
+        />
+      </symbol>
+      <symbol id="term" viewBox="0 0 32 32">
+        <rect x="2" y="5" width="28" height="22" rx="3" />
+        <path d="m8 12 5 4-5 4m9 0h6" />
+      </symbol>
+      <symbol id="shield" viewBox="0 0 32 32">
+        <path d="M16 2q6 4 12 4v9q0 9-12 15Q4 24 4 15V6q6 0 12-4Z" />
+        <path d="m10 15 4 4 8-8" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="wrap top">
+        <a class="logo" href="/"><img src="/icon-192x192.png" alt="" />sudoloco</a>
+        <button aria-expanded="false" aria-controls="nav" id="toggle">
+          Menu ☰
         </button>
-        <button id="view" title="Change camera (V)" aria-label="Change camera">
-          <svg viewBox="0 0 24 24">
-            <path d="M2 8h13v10H2zM15 11l7-4v12l-7-4z" /></svg
-          ><span>3rd person</span>
-        </button>
-        <button id="audio" aria-label="Sound" aria-pressed="false">
-          <svg viewBox="0 0 24 24">
-            <path d="M2 9v6m5-9v12m5-16v20m5-16v12m5-9v6" /></svg
-          ><span>Sound off</span>
-        </button>
-        <button id="menu" aria-label="Menu">
-          <svg viewBox="0 0 24 24"><path d="M1 7h22M1 16h22" /></svg>
-        </button>
-      </header>
-      <section id="intro">
-        <div class="stamp"><i></i>Barrio Root &nbsp; / &nbsp; 02:13 AM</div>
-        <h1>AFTER HOURS</h1>
-        <p>Six blocks from home. One sudo prompt.</p>
-        <div class="bar">
-          <button id="enter" class="primary">Enter city <span>⟶</span></button
-          ><button id="film"><b>▶</b> Play film</button>
+        <nav id="nav">
+          <a href="/#features">Features</a><a href="/docs">Documentation</a
+          ><a href="/docs#faq">FAQ</a
+          ><a class="night" href="/after-hours"
+            ><svg><use href="#moon" /></svg>After Hours</a
+          >
+        </nav>
+        <a class="btn small" href="/docs#setup"
+          >Get started <svg><use href="#arrow" /></svg
+        ></a>
+      </div>
+    </header>
+    <main class="wrap">
+      <section class="intro">
+        <div class="pitch">
+          <div class="kicker">
+            <span></span> Open source &nbsp; / &nbsp; Linux + Mobile
+          </div>
+          <h1>Your desktop,<br /><em>in your pocket.</em></h1>
+          <p>
+            Keep tabs on your Linux machine from your phone. Catch build
+            failures, review diffs, and see what your agents are up to.
+          </p>
+          <div class="buttons">
+            <a class="btn" href="/after-hours#desk"
+              >Try live demo <svg><use href="#arrow" /></svg></a
+            ><a class="btn line" href="/docs"
+              ><svg><use href="#book" /></svg>Read the docs</a
+            >
+          </div>
+        </div>
+        <div class="art">
+          <img
+            src="/workstation.svg"
+            alt="An ink drawing of a desktop computer showing a shadowy street, beside a phone with a failed build alert."
+            width="690"
+            height="535"
+          />
+          <a
+            class="portal"
+            href="/after-hours?play=1"
+            aria-label="Dive into the screen and play After Hours"
+          ></a>
+          <a
+            class="mobile"
+            href="/after-hours#desk"
+            aria-label="Try Sudoloco on the virtual phone"
+          ></a>
+          <a class="scribble" href="/after-hours?play=1"
+            >Click the screen<svg viewBox="0 0 90 43">
+              <path d="M87 3Q50-7 8 36M26 34 5 38 11 18" /></svg
+          ></a>
         </div>
       </section>
-      <div id="loading">Developing film…</div>
-      <div id="hud">
-        <strong id="location"></strong><small id="goal"></small>
-        <div id="progress"><div></div></div>
-      </div>
-      <div id="hint" role="status"></div>
-      <div id="direct">
-        <button id="pause" aria-label="Pause film">Ⅱ</button
-        ><input
-          type="range"
-          id="seek"
-          aria-label="Film time"
-          min="0"
-          max="103.2"
-          step=".1"
-          value="0"
-        /><button id="control">Take control ↗</button>
-      </div>
-      <div id="sub"></div>
-      <div id="room" hidden></div>
-      <button id="tryDesk" hidden>Try the desk ↗</button>
-      <div id="insert"></div>
-      <div id="pad">
-        <div id="stick"><i></i></div>
-        <button id="jump">Jump</button>
-      </div>
-      <footer>
-        <div id="keys">
-          <kbd>WASD</kbd> Move <kbd>Shift</kbd> Run <kbd>Space</kbd> Jump
-          <kbd>Drag</kbd> Look
+      <section id="features" aria-label="Product features">
+        <a href="/docs#activity"
+          ><svg><use href="#feed" /></svg>
+          <h2>
+            Activity feed<svg><use href="#diag" /></svg>
+          </h2>
+          <p>
+            Follow builds and desktop alerts. Mute the apps that get noisy.
+          </p></a
+        >
+        <a href="/docs#peek"
+          ><svg><use href="#eye" /></svg>
+          <h2>
+            Live Peek<svg><use href="#diag" /></svg>
+          </h2>
+          <p>See the active window on your machine as it changes.</p></a
+        >
+        <a href="/docs#shell"
+          ><svg><use href="#term" /></svg>
+          <h2>
+            Quick Shell<svg><use href="#diag" /></svg>
+          </h2>
+          <p>
+            Check a branch, read a diff, or see how much disk space is left.
+          </p></a
+        >
+        <a href="/docs#approvals"
+          ><svg><use href="#shield" /></svg>
+          <h2>
+            Approvals<svg><use href="#diag" /></svg>
+          </h2>
+          <p>Review the command and its context before you decide.</p></a
+        >
+      </section>
+      <section class="lower">
+        <div>
+          <div class="kicker">Getting started</div>
+          <h2>Pair once. Walk away.</h2>
+          <p>
+            Try a disposable Linux desktop in the browser. Edit a file, watch
+            your phone light up, then track down what broke.
+          </p>
+          <a class="textlink" href="/after-hours#desk"
+            >Open the interactive desk <svg><use href="#arrow" /></svg
+          ></a>
         </div>
-        <button id="pairing"><span>Pair a phone</span> Try the app ↗</button>
-      </footer>
+        <ol>
+          <li>
+            <a href="/docs#setup"
+              >Set up a Linux test host <svg><use href="#arrow" /></svg
+            ></a>
+          </li>
+          <li>
+            <a href="/docs#pair"
+              >Pair the phone app <svg><use href="#arrow" /></svg
+            ></a>
+          </li>
+          <li>
+            <a href="/docs#activity"
+              >Follow your first build <svg><use href="#arrow" /></svg
+            ></a>
+          </li>
+        </ol>
+      </section>
+      <a class="last" href="/after-hours?play=1"
+        ><span class="kicker">02:13 AM &nbsp; / &nbsp; Barrio Root</span
+        ><strong>One last build.</strong
+        ><span
+          >Play After Hours <svg><use href="#arrow" /></svg></span
+      ></a>
     </main>
-    <dialog>
-      <button id="close" aria-label="Close">×</button>
-      <div id="sheet"></div>
-    </dialog>
-    <script type="module" src="/night.js"></script>
+    <footer class="wrap">
+      <a class="logo" href="/"><img src="/icon-192x192.png" alt="" />sudoloco</a
+      ><a href="/docs#about">MIT license</a><a href="/docs">Docs</a
+      ><a href="/after-hours">After Hours ↗</a>
+    </footer>
   </body>
 </html>

@@ -74,7 +74,10 @@ See LICENSE.linux.txt for GPLv2. The distribution contains packages
 licensed separately by their respective authors.
 
 The ISO is unchanged. desktop.js uses the original boot/vmlinuz and
-boot/core.gz and appends x-start.sh and x-request.sh as an in-memory
+boot/core.gz and appends x-start.sh, x-demo.sh and x-request.sh as an in-memory
 newc overlay on boot. The included sudoloco command is a demonstration
-only. The overlay accepts four fixed serial messages for opening a
-terminal, requesting a response and recording one of two outcomes.
+only. The overlay accepts fixed serial messages for opening a terminal,
+requesting a response, recording one of two outcomes and running
+demo check, demo diff, demo fix and demo break on the sample file.
+When the laptop user opts in to screen sharing, a paired phone can
+receive the visible VM display for up to a minute.

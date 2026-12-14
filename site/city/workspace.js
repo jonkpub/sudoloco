@@ -1,7 +1,7 @@
 import * as T from "three";
 import QRCode from "qrcode";
 import { buildDesk } from "./desk.js";
-import { mountCompanion } from "./companion.js";
+import { exercise, mountCompanion } from "./companion.js";
 import { connect } from "../pair.js";
 
 // Map a DOM rectangle onto the four projected screen corners. Keep the browser
@@ -76,7 +76,7 @@ const screen = (target, width, height) =>
     "translate(-50%,-50%) scale(" +
     Math.min((innerWidth - 24) / width, (innerHeight - 150) / height) +
     ")");
-const mini = '<img src="/hat.svg" alt=""><strong>Sudoloco</strong>';
+const mini = '<img src="/icon-192x192.png" alt=""><strong>Sudoloco</strong>';
 const start =
   '<div class="mobileWelcome">' +
   mini +
@@ -84,28 +84,46 @@ const start =
 const tips = {
   peek: "Live Peek · Watch the desktop",
   shell: "Quick Shell · Inspect the working tree",
-  changes: "Changes · One file modified",
-  activity: "Activity · Build failed",
+  changes: "Changes · demo diff",
+  activity: "Activity · Linux check",
   mute: "Slack notifications muted",
   unmute: "Slack notifications resumed",
   approved: "Demo approved",
   denied: "Demo denied",
 };
-function fixture(action) {
-  const preview =
-    action === "changes"
-      ? "git diff -- crates/app/src/ui.rs\n@@ -112 @@\n− let tab_bar = tab_bar(s, k, bottom);\n+ let tab_bar = tab_bar(s, k, [top, right, bottom, left]);"
-      : action === "shell"
-        ? "git status -sb\n## main...origin/main\n M crates/app/src/ui.rs"
-        : "cargo test\nBuild failed · Check the last change to ui.rs\n1 file changed";
-  return (
-    '<section class="deskWindow"><small>SUDOLOCO-TEST &nbsp; / &nbsp; SAMPLE PROJECT</small><h2>' +
-    tips[action].split(" · ")[0] +
-    "</h2><pre>~/sudoloco $ " +
-    preview +
-    "</pre><button data-hide>Back to Linux ↗</button></section>"
-  );
+// A fixed-size raw frame keeps the opt-in preview limited to guest pixels.
+// The digital display is local to the in-tab VM. There is no host capture.
+const WIDTH = 400,
+  HEIGHT = 300,
+  FRAME_BYTES = (WIDTH * HEIGHT) / 2;
+function previewCanvas() {
+  const canvas = document.createElement("canvas");
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  return canvas;
 }
+function packFrame(ctx, source) {
+  ctx.drawImage(source, 0, 0, WIDTH, HEIGHT);
+  const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
+  const pixels = new Uint8Array(FRAME_BYTES);
+  const gray = (i) => ((rgba[i] * 3 + rgba[i + 1] * 6 + rgba[i + 2]) / 10) >> 4;
+  for (let i = 0; i < pixels.length; i++)
+    pixels[i] = (gray(i * 8) << 4) | gray(i * 8 + 4);
+  return pixels;
+}
+function drawFrame(canvas, bytes) {
+  const ctx = canvas.getContext("2d");
+  const frame = ctx.createImageData(WIDTH, HEIGHT);
+  const pixels = new Uint8Array(bytes);
+  for (let i = 0; i < WIDTH * HEIGHT; i++) {
+    const byte = pixels[i >> 1];
+    const level = (i % 2 ? byte & 15 : byte >> 4) * 17;
+    frame.data[i * 4] = frame.data[i * 4 + 1] = frame.data[i * 4 + 2] = level;
+    frame.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(frame, 0, 0);
+}
+
 export function createWorkspace(root, exit, joinFilm) {
   const room = buildDesk();
   root.innerHTML =
@@ -122,6 +140,9 @@ export function createWorkspace(root, exit, joinFilm) {
     frame,
     ready = false,
     pending = false,
+    buildState = "booting",
+    shareTimer,
+    shareExpiry,
     noticeTimer,
     current = "off";
   const post = (type, approved) =>
@@ -135,14 +156,83 @@ export function createWorkspace(root, exit, joinFilm) {
     if (connected === "local") app?.receive(event);
     else if (connected === "real" && ws?.readyState === 1) ws.send(event);
   }
+  const display = () =>
+    ready && frame?.contentDocument?.querySelector("#screen canvas");
+  function finishSharing() {
+    if (shareTimer) {
+      clearInterval(shareTimer);
+      clearTimeout(shareExpiry);
+      shareTimer = null;
+      send("share-stop");
+      $("linkPhone").textContent = "Pair again";
+      $("linkPhone").style.cssText = "";
+      $("linkPhone").onclick = link;
+      notice("Linux sharing stopped");
+    }
+    if ($("shareLinux")) task.replaceChildren();
+  }
+  function startSharing() {
+    if (connected !== "real" || !ready || !$("shareLinux") || document.hidden)
+      return;
+    const ctx = previewCanvas().getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    task.replaceChildren();
+    $("linkPhone").textContent = "Stop sharing";
+    $("linkPhone").style.cssText =
+      "background:#fff;color:#000;text-shadow:none";
+    $("linkPhone").onclick = finishSharing;
+    const capture = () => {
+      if (!ready || document.hidden || ws?.readyState !== 1) {
+        finishSharing();
+        return;
+      }
+      const source = display();
+      if (source?.width && source.height && !ws.bufferedAmount)
+        ws.send(packFrame(ctx, source));
+    };
+    shareTimer = setInterval(capture, 1050);
+    shareExpiry = setTimeout(finishSharing, 60000);
+    send("share-start");
+    capture();
+  }
+  function offerSharing() {
+    if (focus === "phone") setFocus("laptop");
+    task.innerHTML =
+      '<section class="deskWindow"><small>LIVE PEEK · VIEW ONLY</small><h2>Share Linux?</h2><p>Send the demo VM screen to your paired phone through the relay for one minute. Anything visible in the VM will appear on the phone.</p><button id="shareLinux">Share Linux</button><button id="keepPrivate">Keep private</button></section>';
+    $("shareLinux").disabled = !ready;
+    if (!ready) $("shareLinux").textContent = "Waiting for Linux…";
+    $("shareLinux").onclick = startSharing;
+    $("keepPrivate").onclick = () => {
+      finishSharing();
+      send("share-stop");
+    };
+  }
+  function visibility() {
+    if (document.hidden && shareTimer) finishSharing();
+  }
+  function build(state) {
+    buildState = state;
+    send(state === "booting" ? "booting" : "build-" + state);
+    if (connected && state !== "booting") notice(exercise(state).title);
+  }
   function guest(e) {
     if (e.origin !== location.origin || e.source !== frame?.contentWindow)
       return;
     if (e.data?.type === "sl-ready") {
       ready = true;
+      if ($("shareLinux")) {
+        $("shareLinux").disabled = false;
+        $("shareLinux").textContent = "Share Linux";
+      }
       send("ready");
       notice("Linux desktop ready");
+    } else if (
+      e.data?.type === "sl-build" &&
+      ["passed", "failed"].includes(e.data.state)
+    ) {
+      build(e.data.state);
     } else if (e.data?.type === "sl-request") {
+      finishSharing();
       if (!connected) {
         post("sl-decision", false);
         return;
@@ -157,6 +247,26 @@ export function createWorkspace(root, exit, joinFilm) {
   }
   function incoming(event) {
     if (!connected) return;
+    if (
+      ["share-stop", "activity", "changes", "shell", "request"].includes(event)
+    )
+      finishSharing();
+    if (event === "fix" || event === "break") {
+      if (
+        !ready ||
+        pending ||
+        buildState !== (event === "fix" ? "failed" : "passed")
+      ) {
+        // A guest-side edit can overtake a phone tap. Send the latest
+        // state even when the requested transition no longer applies.
+        send(buildState === "booting" ? "booting" : "build-" + buildState);
+        return;
+      }
+      task.replaceChildren();
+      build("checking");
+      post(event === "fix" ? "sl-fix" : "sl-break");
+      return;
+    }
     if (event === "approve" || event === "deny") {
       if (!pending) return;
       pending = false;
@@ -173,8 +283,11 @@ export function createWorkspace(root, exit, joinFilm) {
     } else if (Object.hasOwn(tips, event)) {
       notice(tips[event]);
       if (["shell", "changes", "activity"].includes(event)) {
-        task.innerHTML = fixture(event);
-        task.querySelector("button").onclick = () => task.replaceChildren();
+        task.replaceChildren();
+        if (event === "shell" && ["failed", "passed"].includes(buildState)) {
+          build("checking");
+          post("sl-check");
+        } else if (event === "changes" && ready) post("sl-diff");
         send(
           event === "shell"
             ? "terminal"
@@ -182,10 +295,14 @@ export function createWorkspace(root, exit, joinFilm) {
               ? "editor"
               : "files",
         );
-      } else if (event === "peek") task.replaceChildren();
+      } else if (event === "peek") {
+        task.replaceChildren();
+        if (connected === "real") offerSharing();
+      }
     }
   }
   function resetPair() {
+    finishSharing();
     if (pending) post("sl-decision", false);
     pending = false;
     if (ws) {
@@ -211,11 +328,7 @@ export function createWorkspace(root, exit, joinFilm) {
     task.replaceChildren();
     phone.replaceChildren();
     if (kind === "local") {
-      app = mountCompanion(
-        phone,
-        incoming,
-        () => ready && frame?.contentDocument?.querySelector("#screen canvas"),
-      );
+      app = mountCompanion(phone, incoming, display);
       if (innerWidth / innerHeight < 1.1 || focus === "laptop")
         setFocus("phone");
     } else {
@@ -229,6 +342,7 @@ export function createWorkspace(root, exit, joinFilm) {
     $("linkPhone").textContent =
       kind === "local" ? "Pair my phone" : "Pair again";
     if (ready) send("ready");
+    if (buildState !== "booting") send("build-" + buildState);
     notice("Paired · sudoloco-test");
   }
   function local() {
@@ -244,7 +358,7 @@ export function createWorkspace(root, exit, joinFilm) {
     welcome();
     if (innerWidth / innerHeight < 1.1 || focus === "phone") setFocus("laptop");
     task.innerHTML =
-      '<section class="deskWindow pairingCard"><div><small>ONE-USE INVITE · 10 MIN</small><h2>Pair your phone</h2><p>Scan with your camera. Your phone gets sample windows and alerts. For live Linux video, use the virtual iPhone.</p><button id="useLocal">Use virtual iPhone</button><a id="deskInvite" target="_blank" rel="noopener" hidden>Open phone view ↗</a></div><canvas id="deskQR" hidden></canvas><span id="waiting">Connecting…</span></section>';
+      '<section class="deskWindow pairingCard"><div><small>ONE-USE INVITE · 10 MIN</small><h2>Pair your phone</h2><p>Scan to follow the Linux exercise and try its controls. Screen sharing starts only if you approve it here.</p><button id="useLocal">Use virtual iPhone</button><a id="deskInvite" target="_blank" rel="noopener" hidden>Open phone view ↗</a></div><canvas id="deskQR" hidden></canvas><span id="waiting">Connecting…</span></section>';
     $("useLocal").onclick = local;
     invite(false);
   }
@@ -311,9 +425,11 @@ export function createWorkspace(root, exit, joinFilm) {
     clearTimeout(noticeTimer);
     note.textContent = "";
     window.removeEventListener("message", guest);
+    document.removeEventListener("visibilitychange", visibility);
     frame?.remove();
     frame = null;
     ready = false;
+    buildState = "booting";
     task.replaceChildren();
     phone.replaceChildren();
     phone.style.visibility = "";
@@ -331,7 +447,14 @@ export function createWorkspace(root, exit, joinFilm) {
     frame.title = "Disposable Linux desktop";
     frame.src = "/linux/desktop.html";
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+    frame.onload = () => {
+      if (!ready) return;
+      finishSharing();
+      ready = false;
+      build("booting");
+    };
     window.addEventListener("message", guest);
+    document.addEventListener("visibilitychange", visibility);
     $("guest").append(frame);
     welcome();
     prompt();
@@ -436,26 +559,68 @@ export function joinDesk(root) {
   window.addEventListener("resize", resize);
   resize();
   const ws = connect(id);
-  let app;
+  ws.binaryType = "arraybuffer";
+  let app,
+    preview,
+    sharing = false,
+    peeking = false;
+  function display() {
+    return preview;
+  }
+  display.remote = true;
+  function forget() {
+    sharing = false;
+    preview = null;
+  }
   const message = (text) =>
     (device.innerHTML =
       '<div class="mobileWelcome">' +
       mini +
       '<p role="status">' +
       text +
-      '</p><a href="/#desk">Start a desk demo ↗</a></div>');
+      '</p><a href="/?demo#desk">Start a desk demo ↗</a></div>');
   message("Joining the desktop…");
   ws.onmessage = ({ data }) => {
-    if (data === "paired") {
+    if (data instanceof ArrayBuffer) {
+      if (peeking && sharing && data.byteLength === FRAME_BYTES) {
+        preview ??= previewCanvas();
+        drawFrame(preview, data);
+      }
+    } else if (data === "share-start" && peeking) {
+      sharing = true;
+    } else if (data === "share-stop") {
+      forget();
+      app?.receive(data);
+    } else if (data === "paired") {
       device.replaceChildren();
-      app = mountCompanion(device, (event) => {
-        if (ws.readyState === 1) ws.send(event);
-      });
+      app = mountCompanion(
+        device,
+        (event) => {
+          if (
+            ["peek", "activity", "changes", "shell", "request"].includes(event)
+          ) {
+            peeking = event === "peek";
+            forget();
+          }
+          if (ws.readyState === 1) {
+            // Until the Linux result comes back, the old result must not
+            // allow a conflicting edit on a high-latency connection.
+            if (["shell", "fix", "break"].includes(event))
+              app?.receive("build-checking");
+            ws.send(event);
+          }
+        },
+        display,
+      );
     } else if (data === "unavailable")
       message("This invitation has expired or was already used.");
-    else app?.receive(data);
+    else {
+      if (data === "request" || data === "booting") forget();
+      app?.receive(data);
+    }
   };
   ws.onclose = () => {
+    forget();
     app?.destroy();
     message("Demo ended. This invitation has expired or was already used.");
   };

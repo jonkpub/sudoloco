@@ -234,6 +234,7 @@
     url(/street.jpg) 58% center/cover;
 }
 .mobileWelcome img {
+  border-radius: 22%;
   width: 64px;
   margin-bottom: 10px;
 }

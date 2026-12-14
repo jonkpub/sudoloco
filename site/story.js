@@ -100,14 +100,52 @@ const btn = (label, action, parent) => {
   parent.append(el);
   return el;
 };
+// Rune's web accessibility mirror emits keyed controls. Project its labels,
+// descriptions and states onto real buttons, preserving native keyboard focus.
+function controls() {
+  return JSON.parse(reader.controls())
+    .filter((item) => item.k === "button")
+    .map((item) => ({
+      key: item.p.split("/").pop(),
+      label: item.t,
+      selected: item.c === "true",
+      current: item.cu,
+      read: item.d === "Read",
+      disabled: !!item.dis,
+    }));
+}
+const track = by("track");
 names.forEach((n, i) =>
-  btn("", () => go(i), by("track")).setAttribute("aria-label", n),
+  btn("", () => go(i), track).setAttribute("aria-label", n),
 );
+function syncNavigation() {
+  const items = controls();
+  const steps = items.filter((item) => item.key.startsWith("track-"));
+  const current = steps.findIndex((item) => item.selected);
+  if (current !== page) throw Error("Rune chapter mismatch");
+  for (const item of items) {
+    if (item.key === "prev" || item.key === "next") {
+      by(item.key).disabled = item.disabled;
+      by(item.key).setAttribute("aria-label", item.label);
+    }
+  }
+  steps.forEach(({ selected, label }, i) => {
+    const button = track.children[i];
+    button.classList.toggle("lit", i <= current);
+    if (selected) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+    button.title = label + " · " + names[i];
+  });
+}
 init().then(() => {
   reader = new Reader();
-  names = reader.names().split("|");
-  if (reader.select(page) !== page) throw Error("Chapter mismatch");
+  reader.select(page);
+  names = controls()
+    .filter((item) => item.key.startsWith("chapter-"))
+    .map((item) => item.label);
+  syncNavigation();
   stage.dataset.rune = "ready";
+  if (modal.open && modal.className === "chapters") chapterMenu();
 });
 function show(i) {
   modal.close();
@@ -120,12 +158,15 @@ function show(i) {
   by("cover").hidden = !!i;
   by("chapter").hidden = !i;
   by("number").textContent = num(i);
-  by("prev").disabled = !i;
-  by("next").setAttribute("aria-label", i === 9 ? "Restart" : "Next chapter");
-  by("skip").textContent = "Pair a phone ↗";
-  [...by("track").children].forEach((b, n) =>
-    b.classList.toggle("lit", n <= i),
-  );
+  if (reader) syncNavigation();
+  else {
+    by("prev").disabled = !i;
+    by("next").setAttribute("aria-label", i === 9 ? "Restart" : "Next chapter");
+    by("skip").textContent = "Pair a phone ↗";
+    [...by("track").children].forEach((b, n) =>
+      b.classList.toggle("lit", n <= i),
+    );
+  }
   scene.replaceChildren();
   article.replaceChildren();
   if (!i) return;
@@ -197,9 +238,9 @@ function show(i) {
       { duration: 340 },
     );
 }
-function go(i) {
-  i = (i + 10) % 10;
-  const target = reader ? reader.select(i) : i;
+function go(i, key) {
+  i = (i + pages.length) % pages.length;
+  const target = reader ? (key ? reader.press(key) : reader.select(i)) : i;
   show(target);
   history.replaceState(
     null,
@@ -229,7 +270,7 @@ async function advance() {
         "<span>" + (suit === "?" ? "?" : "A" + suit) + "</span>",
       );
   } else if (page === 6 && beat === 1) finish(true);
-  else go(page + 1);
+  else go(page + 1, "next");
 }
 async function finish(call) {
   beat = 2;
@@ -272,34 +313,76 @@ modal.onclose = () => {
   modal.className = "";
 };
 by("close").onclick = () => modal.close();
+function chapterMenu(filterKey) {
+  if (reader) reader.press(filterKey || "filter-0");
+  const items = reader
+    ? controls()
+    : names.map((label, i) => ({
+        label,
+        key: "chapter-" + i,
+        current: page === i ? "page" : null,
+      }));
+  const chapters = items.filter((item) => item.key.startsWith("chapter-"));
+  const section = by("chapterMenu").content.cloneNode(true);
+  const list = section.querySelector(".chapterList");
+  const filters = section.querySelector(".chapterFilters");
+  for (const item of items.filter((item) => item.key.startsWith("filter-"))) {
+    const el = btn(item.label, () => chapterMenu(item.key), filters);
+    el.setAttribute("aria-pressed", item.selected);
+  }
+  if (!chapters.length) list.textContent = "All chapters read.";
+  for (const item of chapters) {
+    const i = Number(item.key.split("-")[1]);
+    const el = btn("", () => go(i, item.key), list);
+    el.dataset.chapter = i;
+    if (item.current) el.setAttribute("aria-current", item.current);
+    const number = document.createElement("span"),
+      status = document.createElement("span");
+    number.textContent = num(i);
+    status.textContent = item.current ? "Current" : item.read ? "Read" : "";
+    el.append(number, item.label, status);
+  }
+  section.querySelector(".chapterLab").onclick = linux;
+  sheet.replaceChildren(section);
+  if (filterKey) sheet.querySelector('[aria-pressed="true"]').focus();
+}
 by("index").onclick = () => {
-  sheet.innerHTML = "<h3>Chapters</h3>";
-  names.forEach((n, i) =>
-    btn(num(i) + "   " + n, () => go(i), sheet).setAttribute(
-      "aria-pressed",
-      i === page,
-    ),
-  );
-  btn(
-    "Linux sandbox ↗",
-    () => {
-      modal.className = "terminal";
-      linux();
-    },
-    sheet,
-  );
+  modal.className = "chapters";
+  chapterMenu();
   modal.showModal();
+  sheet.querySelector('[aria-current="page"]')?.focus();
 };
 by("demo").onclick = () => go(5);
 by("skip").onclick = linux;
 by("start").onclick = playFilm;
 by("home").onclick = () => go(0);
 by("next").onclick = advance;
-by("prev").onclick = () => go(page - 1);
+by("prev").onclick = () => go(page - 1, "prev");
 onkeydown = (e) => {
-  if (modal.open || e.target.closest("video")) return;
+  if (modal.open) {
+    if (
+      modal.className !== "chapters" ||
+      !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)
+    )
+      return;
+    const rows = [...sheet.querySelectorAll(".chapterList button")];
+    if (!rows.length) return;
+    e.preventDefault();
+    const i = rows.indexOf(document.activeElement);
+    const next =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? rows.length - 1
+          : e.key === "ArrowDown"
+            ? (i + 1) % rows.length
+            : (i <= 0 ? rows.length : i) - 1;
+    rows[next].focus();
+    return;
+  }
+  if (e.target.closest("video")) return;
   if (e.key === "ArrowRight") advance();
-  if (e.key === "ArrowLeft" && page) go(page - 1);
+  if (e.key === "ArrowLeft" && page) go(page - 1, "prev");
 };
 show(
   location.hash === "#demo"

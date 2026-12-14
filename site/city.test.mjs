@@ -44,7 +44,9 @@ async function check(mobile) {
   const press = (selector) =>
     mobile ? page.tap(selector) : page.click(selector);
   try {
-    await page.goto(base.href, { waitUntil: "domcontentloaded" });
+    await page.goto(new URL("/after-hours", base).href, {
+      waitUntil: "domcontentloaded",
+    });
     await page.waitForSelector("#night[data-camera]");
     assert.equal((await state()).mode, "title");
     assert.equal((await state()).motion, "soma");

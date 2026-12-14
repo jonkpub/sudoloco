@@ -1,8 +1,6 @@
 // Monochrome companion for the desk demo. Its controls only send fixed event
-// names. Terminal text and notification bodies are static local examples.
+// names. All guest text below is a local description of a known exercise.
 const paths = {
-  brand:
-    "M6 11Q8 2 10 3Q12 4 14 3Q16 2 18 11M7 8Q12 10 17 8M2 9Q12 14 22 9Q22 16 12 15Q2 16 2 9ZM6 15Q8 22 12 22Q16 22 18 15M10 17v.2m4-.2v.2M11 20h2",
   peek: "M1.5 12Q12 -4 22.5 12Q12 28 1.5 12ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0Z",
   shell: "m4 5 7 7-7 7M13 19h7",
   host: "M3 4h18v13H3zM1 20h22",
@@ -30,24 +28,35 @@ function button(key, label, content = label, cls = "", attrs = "") {
   return `<button type="button" data-action="${key}" class="${cls}" aria-label="${label}" ${attrs}>${content}</button>`;
 }
 
-// Adapted from the app's preview data in crates/app/src/state.rs and its
-// safe-area handling in ui.rs. The values never enter the guest shell.
-const commands = {
-  shell: ["git status -sb", "## main...origin/main\n M crates/app/src/ui.rs"],
-  changes: [
-    "git diff -- crates/app/src/ui.rs",
-    `<i>@@ -112,1 +112,1 @@</i>
-<del>- let tab_bar = tab_bar(s, k, bottom);</del><ins>+ let tab_bar = tab_bar(s, k, [top, right, bottom, left]);</ins>`,
-  ],
-  disk: [
-    "df -h /",
-    "Filesystem   Size  Used Avail Use%\n/dev/vda1     64G   22G   42G  35%",
-  ],
-  uptime: [
-    "uptime",
-    "02:13:09 up 4 days, 8:32, 1 user\nload average: 0.24, 0.18, 0.11",
-  ],
-};
+// Mirror the fixed Tiny Core exercise without transmitting terminal text.
+// The guest reports only a result, so label these as summaries and never
+// pretend a hand-edited file can be reconstructed from that result.
+export function exercise(state) {
+  if (state === "failed")
+    return {
+      title: "Build failed",
+      detail: "Check the last change to ui.rs",
+      summary: "Review ui.rs",
+      check: "FAIL   tab_bar expects a single bottom inset.",
+      diff: "crates/app/src/ui.rs\n@@ -1,5 +1,5 @@\n- let tab_bar = tab_bar(s, k, bottom);\n+ let tab_bar = tab_bar(s, k, [top, right, bottom, left]);",
+    };
+  if (state === "passed")
+    return {
+      title: "Build passed",
+      detail: "The bottom inset check passed.",
+      summary: "Check passed",
+      check: "PASS   tab_bar receives the bottom inset.",
+      diff: "ui.rs · Expected argument restored\n  let tab_bar = tab_bar(s, k, bottom);",
+    };
+  const title = state === "checking" ? "Checking ui.rs…" : "Starting Linux…";
+  return {
+    title,
+    detail: "Waiting for the guest check",
+    summary: "Pending",
+    check: title,
+    diff: title,
+  };
+}
 const notices = [
   ["git", "Git", "Release checks passed", "All 12 jobs completed.", "1m"],
   [
@@ -155,11 +164,12 @@ export function mountCompanion(el, send, getDisplay) {
     '<div class="phone" role="region" aria-label="Sudoloco demo"></div>';
   const phone = dom.querySelector(".phone");
   let page = "activity",
-    command = "shell",
+    buildState = "booting",
     active = "terminal",
     filter = "All";
   let muted = false,
     ready = false,
+    screenPrivate = false,
     decision = "",
     timer,
     disposed = false;
@@ -220,14 +230,15 @@ export function mountCompanion(el, send, getDisplay) {
         ${i === 1 ? muteButton() : button("archive-" + i, archived.has(i) ? "Restore " + name : "Archive " + name, icon(archived.has(i) ? "activity" : "archive", 17), "compact")}</div>`;
       })
       .join("");
+    const result = exercise(buildState);
     const build =
       filter === "Requests" || filter === "Archive"
         ? ""
         : `<section class="panel">
       <div class="row line"><span class="icon">${icon("shell")}</span><div class="grow">
-        <small class="${read.has("build") ? "" : "unread"}">Terminal · now · Priority</small>
-        <b>Build failed</b><small>Check the last change to ui.rs</small></div></div>
-      ${button("changes", "Changes", `${icon("changes", 18)} Changes <span class="grow"></span><small>1 file modified</small>${icon("next", 16)}`, "row rule")}
+        <small class="${read.has("build") ? "" : "unread"}">Linux · demo check · Priority</small>
+        <b data-build="${buildState}" role="status">${result.title}</b><small>${result.detail}</small></div></div>
+      ${button("changes", "Changes", `${icon("changes", 18)} Changes <span class="grow"></span><small>${result.summary}</small>${icon("next", 16)}`, "row rule")}
       </section>`;
     const urgent = decision === "request" || decision === "sending";
     return `${urgent ? approval() : ""}<div class="controls">${actionButton("peek", "primary")}${actionButton("shell")}</div>
@@ -248,42 +259,48 @@ export function mountCompanion(el, send, getDisplay) {
       .join("");
   }
   function quickShell() {
-    const [cmd, output] = commands[command];
-    return `<div class="line label">${icon("files", 17)} ~/sudoloco</div>
+    const changes = page === "changes";
+    const result = exercise(buildState);
+    const waiting = buildState === "checking" || buildState === "booting";
+    const passed = buildState === "passed";
+    const cmd = changes ? "demo diff" : "demo check";
+    const output = changes
+      ? result.diff
+          .split("\n")
+          .map((line) =>
+            line.startsWith("+")
+              ? `<ins>${line}</ins>`
+              : line.startsWith("-")
+                ? `<del>${line}</del>`
+                : line,
+          )
+          .join("\n")
+      : result.check;
+    const action = passed ? "break" : "fix";
+    const label = passed ? "Restore demo failure" : "Apply demo fix";
+    return `<div class="line label">${icon("files", 17)} ~ · Linux demo</div>
       <section class="panel pad console">
       <pre><b>$ ${cmd}</b>\n\n${output}\n\n<i>$ </i><span class="cursor"></span></pre>
-      <div class="split"><small>Sample output</small><small>Completed · exit 0</small></div>
+      <div class="split"><small>${changes ? "Exercise diff" : "Last guest check"}</small><strong role="status" data-build="${buildState}">${result.title}</strong></div>
       </section>
-      <h3>Sample commands</h3><section class="panel">${Object.entries(commands)
-        .map(([key, [name]]) =>
-          button(
-            key,
-            key === "changes" ? "Changes" : name,
-            `${icon(key === "changes" ? "changes" : "shell", 16)} <span class="mono grow">${name}</span>${icon(command === key ? "check" : "next", 16)}`,
-            "row",
-          ),
-        )
-        .join("")}</section>
-      <p>Sample output only. Nothing runs on the laptop.</p>`;
+      <div class="controls">${button(changes ? "shell" : "changes", changes ? "Quick Shell" : "Changes", icon(changes ? "shell" : "changes") + (changes ? "Quick Shell" : "Changes"))}${actionButton("peek")}</div>
+      ${button(action, label, waiting ? result.title : label, "big primary", waiting ? "disabled" : "")}
+      <p>${waiting ? "Results appear when Linux finishes its check." : `Runs <code>demo ${action}</code> in the temporary VM. Edits the sample argument and checks the file again.`}</p>`;
   }
 
   function peek() {
+    const result = exercise(buildState);
     const preview = {
-      terminal:
-        "$ git status -sb\n" +
-        commands.shell[1] +
-        "\n\n$ cargo test\nBuild failed · Check ui.rs",
-      editor:
-        "ui.rs\n\n110  let header = header(s, k, space[0]);\n111\n112  let tab_bar = tab_bar(s, k,\n     [top, right, bottom, left]);",
-      files:
-        "~/sudoloco\n\n  crates/\n  docs/\n  scripts/\n  Cargo.toml\n  README.md",
+      terminal: "$ demo check\n" + result.check,
+      editor: result.diff,
+      files: "~\n  crates/app/src/ui.rs\n\n" + result.check,
     };
     return `<div class="panel pad">
-      <div class="split"><h3 data-title>${apps[active]}</h3><small class="badge" data-source>Sample</small></div>
-      <div class="display"><canvas hidden aria-label="Live view of local Linux demo"></canvas><pre>${preview[active]}</pre></div>
-      <div class="split"><small data-caption>Sample window · View only</small>${button("zoom", "Zoom in", "Zoom in", "compact")}</div></div>
-      <div class="pad"><h3>View the active window</h3>
-      <p data-note>This preview follows the sample app on the laptop. The demo sends no screen images between devices.</p></div>
+      <div class="split"><h3 data-title>${apps[active]}</h3><small class="badge" data-source>Summary</small></div>
+      <div class="display"><canvas hidden aria-label="Live view of the Linux demo"></canvas><pre>${preview[active]}</pre></div>
+      <div class="split"><small data-caption>Exercise summary · View only</small>${button("zoom", "Zoom in", "Zoom in", "compact")}</div></div>
+      <div class="pad"><h3 data-build="${buildState}" role="status">${result.title}</h3>
+      <p data-note>${!getDisplay?.remote ? "Live Peek will start when the Linux desktop is ready." : screenPrivate ? "Screen sharing is off. Reopen Live Peek to ask the laptop to share again." : "For a live view, choose Share Linux on the laptop. Otherwise only the exercise summary appears here."}</p></div>
       <div class="controls space">${button("activity", "Stop Live Peek", "Stop Live Peek", "primary")}</div>`;
   }
   function showDisplay() {
@@ -309,20 +326,27 @@ export function mountCompanion(el, send, getDisplay) {
         context.drawImage(source, 0, 0);
       }
       if (canvas.hidden === available) {
+        if (!available) canvas.width = canvas.height = 0;
         canvas.hidden = !available;
         canvas.nextElementSibling.hidden = available;
         dom.querySelector("[data-source]").textContent = available
           ? "Live"
-          : "Sample";
+          : "Summary";
         dom.querySelector("[data-title]").textContent = available
           ? "Linux desktop"
           : apps[active];
         dom.querySelector("[data-caption]").textContent = available
-          ? "Local VM · View only"
-          : "Sample window · View only";
+          ? getDisplay.remote
+            ? "Paired VM · View only"
+            : "Local VM · View only"
+          : "Exercise summary · View only";
         dom.querySelector("[data-note]").textContent = available
-          ? "This is the local Linux demo. Switch to your laptop to interact with its desktop."
-          : "The sample window follows your laptop while Linux starts.";
+          ? getDisplay.remote
+            ? "The laptop is sharing only the Linux demo. Sharing ends after one minute or when you leave Live Peek."
+            : "Live view of the Linux demo. Switch to the laptop to interact with its desktop."
+          : getDisplay.remote
+            ? "Live sharing stopped. Choose Share Linux on the laptop to resume."
+            : "Live Peek will start when the Linux desktop is ready.";
       }
     }
     copy();
@@ -339,7 +363,7 @@ export function mountCompanion(el, send, getDisplay) {
       return `<section class="center pad">${icon("vault", 48)}<h2>Vault sealed</h2><p>Deadbolt needs a paired host to open your vault. This demo contains no vault data.</p></section>${button("activity", "Back to Activity", "Back to Activity", "big")}`;
     return `<h3>Notifications</h3><section class="panel"><div class="row line"><span class="icon">${icon("slack")}</span><span class="grow">Slack<small>${muted ? "Muted" : "Normal"}</small></span>${muteButton()}</div></section><p>Muted apps keep new notifications on the computer.</p>
     <h3>Devices</h3><section class="panel"><div class="row line">${icon("host")}<span class="grow">sudoloco-test<small>${ready ? "Linux ready" : "Demo laptop"}</small></span>${icon("check", 16)}</div></section>
-    <h3>About this demo</h3><p>Quick Shell and notifications use sample data. Demo decisions apply only to a test request in the temporary Linux guest.</p>`;
+    <h3>About this demo</h3><p>Quick Shell shows the Linux exercise result. Other messages are examples. Demo decisions affect only the temporary guest.</p>`;
   }
 
   function render(reset = false) {
@@ -348,7 +372,7 @@ export function mountCompanion(el, send, getDisplay) {
     const focused = dom.activeElement?.dataset.action;
     const sheet = !Object.hasOwn(tabs, page);
     phone.innerHTML = `<div class="status">02:13 <span class="badge">Demo</span></div>
-      <header>${sheet ? button("activity", "Back to Activity", icon("close"), "round") : '<div class="icon">' + icon("brand", 26) + "</div>"}
+      <header>${sheet ? button("activity", "Back to Activity", icon("close"), "round") : '<div class="icon">' + '<img src="/icon-192x192.png" width="31" height="31" style="border-radius:22%" alt="Sudoloco">' + "</div>"}
         <div class="grow"><h2>${titles[page]}</h2><small>${sheet ? "sudoloco-test" : "sudoloco"}</small></div>
         ${sheet ? "" : button("settings", "Device settings", icon("host", 16) + " 23 ms", "compact")}
       </header>
@@ -385,16 +409,19 @@ export function mountCompanion(el, send, getDisplay) {
     const previous = page;
     if (Object.hasOwn(titles, key)) {
       page = key;
+      if (key === "peek") screenPrivate = false;
       if (["activity", "peek", "changes", "shell"].includes(key)) signal = key;
-      if (key === "shell" || key === "changes") command = key;
+
       if (key === "changes") read.add("build");
     } else if (key === "zoom") {
       const expanded = dom.querySelector(".display").classList.toggle("wide");
       b.ariaLabel = b.textContent = expanded ? "Zoom out" : "Zoom in";
       return;
-    } else if (key === "disk" || key === "uptime") {
-      command = key;
-      page = "shell";
+    } else if (
+      (key === "fix" && buildState === "failed") ||
+      (key === "break" && buildState === "passed")
+    ) {
+      signal = key;
     } else if (key.startsWith("filter-")) filter = key.slice(7);
     else if (key.startsWith("archive-")) {
       const index = +key.slice(8);
@@ -424,7 +451,16 @@ export function mountCompanion(el, send, getDisplay) {
   function receive(event) {
     if (disposed) return;
     if (event === "ready") ready = true;
-    else if (Object.hasOwn(apps, event)) {
+    else if (event === "share-stop" && page === "peek") screenPrivate = true;
+    else if (event === "booting") {
+      ready = false;
+      buildState = "booting";
+    } else if (
+      ["build-failed", "build-passed", "build-checking"].includes(event)
+    ) {
+      buildState = event.slice(6);
+      read.delete("build");
+    } else if (Object.hasOwn(apps, event)) {
       active = event;
       if (page !== "peek") return;
     } else if (event === "request") {

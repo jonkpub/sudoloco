@@ -108,7 +108,7 @@ footer {
 }
 #home img {
   width: 48px;
-  filter: brightness(4);
+  border-radius: 22%;
 }
 button svg {
   width: 22px;

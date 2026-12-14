@@ -14,7 +14,7 @@ try {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 720 },
   });
-  await page.goto(url.href);
+  await page.goto(new URL("/after-hours", url).href);
   await page.waitForSelector("#night[data-camera]");
   await page.click("#film");
   await page.click("#pause");
@@ -48,10 +48,15 @@ try {
   });
   await phone.goto(link.href, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("#night[data-mode=desk] #switchLocal");
+  step = "open Quick Shell on the paired phone";
   await phone.locator("[data-action=shell]").tap();
+  await phone
+    .locator(".console pre")
+    .filter({ hasText: "demo check" })
+    .waitFor();
   await page
-    .locator("#deskTask pre")
-    .filter({ hasText: "git status" })
+    .locator("#deskNotice")
+    .filter({ hasText: "Quick Shell" })
     .waitFor();
   step = "return to the paused movie";
   await page.click("#leaveDesk");

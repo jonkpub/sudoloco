@@ -2,11 +2,15 @@
 const display = document.querySelector('#screen')
 const statusText = document.querySelector('#status')
 const terminalButton = document.querySelector('#terminal')
+const buildStatus = document.querySelector('#build')
+const breakButton = document.querySelector('#break')
+const fixButton = document.querySelector('#fix')
 const canvas = display.querySelector('canvas')
 const parentMessage = type => {
   if (parent !== window) parent.postMessage({type}, location.origin)
 }
 let vm, ready=false, waiting=false, queued
+let checking=true, nextEdit
 function fit(){
   const box=display.parentElement
   display.style.transform='scale('+Math.min(box.clientWidth/display.offsetWidth,box.clientHeight/display.offsetHeight)+')'
@@ -40,13 +44,37 @@ function settle(yes) {
   waiting=false
   send(yes?'y':'n')
 }
+function edit(command) {
+  if(checking || !ready){nextEdit=command;return}
+  checking=true
+  buildStatus.textContent='Checking…'
+  breakButton.disabled=fixButton.disabled=true
+  send(command)
+}
+function report(state) {
+  checking=false
+  buildStatus.textContent=state==='passed'?'Check passed':'Check failed'
+  breakButton.disabled=fixButton.disabled=false
+  if(parent!==window)parent.postMessage({type:'sl-build', state}, location.origin)
+  if(nextEdit){
+    const command=nextEdit
+    nextEdit=undefined
+    edit(command)
+  }
+}
 window.addEventListener('message',e=>{
   if(parent===window || e.origin!==location.origin || e.source!==parent)return
   if(e.data?.type==='sl-terminal')send('t')
+  if(e.data?.type==='sl-break')edit('b')
+  if(e.data?.type==='sl-fix')edit('f')
+  if(e.data?.type==='sl-check')edit('c')
+  if(e.data?.type==='sl-diff')send('d')
   if(e.data?.type==='sl-start' && !waiting)send('r')
   if(e.data?.type==='sl-decision' && typeof e.data.approved==='boolean')settle(e.data.approved)
 })
 terminalButton.onclick=()=>{send('t');display.focus()}
+breakButton.onclick=()=>{edit('b');display.focus()}
+fixButton.onclick=()=>{edit('f');display.focus()}
 document.querySelector('#reboot').onclick=()=>{if(waiting)parentMessage('sl-cancel');location.reload()}
 function marker(line) {
   if(line==='SL_READY'){
@@ -58,6 +86,10 @@ function marker(line) {
     waiting=true; parentMessage('sl-request')
   } else if(line==='SL_CANCEL'){
     waiting=false; parentMessage('sl-cancel')
+  } else if(line==='SL_BUILD_PASSED'){
+    report('passed')
+  } else if(line==='SL_BUILD_FAILED'){
+    report('failed')
   }
 }
 async function load(file){
@@ -66,11 +98,12 @@ async function load(file){
   return r.arrayBuffer()
 }
 async function boot(){
-  const [iso,bios,vga,addon,command]=await Promise.all(
-    ['TinyCore-11.0.iso','seabios.bin','vgabios.bin','x-start.sh','x-request.sh'].map(load))
+  const [iso,bios,vga,addon,command,demo]=await Promise.all(
+    ['TinyCore-11.0.iso','seabios.bin','vgabios.bin','x-start.sh','x-request.sh','x-demo.sh'].map(load))
   const decoder=new TextDecoder()
   const init=appendScripts(iso.slice(116736,116736+9743073),[
-    ['opt/bootsync.sh',decoder.decode(addon)], ['usr/bin/sudoloco',decoder.decode(command)]
+    ['opt/bootsync.sh',decoder.decode(addon)], ['usr/bin/sudoloco',decoder.decode(command)],
+    ['usr/bin/demo',decoder.decode(demo)]
   ])
   statusText.textContent='Booting Linux…'
   vm=new V86({

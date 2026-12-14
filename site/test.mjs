@@ -16,7 +16,7 @@ for (const engine of [chromium, webkit]) {
     const errors = [];
     p.on("pageerror", (e) => errors.push(e.message));
     p.setDefaultTimeout(30000);
-    await p.goto(new URL("/chapters.html",url).href);
+    await p.goto(new URL("/chapters.html", url).href);
     await p.waitForSelector('main[data-rune="ready"]');
     for (const [width, height] of [
       [375, 667],
@@ -52,7 +52,22 @@ for (const engine of [chromium, webkit]) {
       await p.click("#close");
     }
     await p.click("#index");
-    await p.click("#sheet button:nth-of-type(2)");
+    const rows = p.locator(".chapterList button");
+    assert.equal(await rows.count(), 10);
+    assert.equal(await rows.first().getAttribute("aria-current"), "page");
+    await p.getByRole("button", { name: "Unread" }).click();
+    assert.equal(await rows.count(), 9);
+    await p.keyboard.press("Home");
+    await p.keyboard.press("ArrowDown");
+    await p.keyboard.press("Enter");
+    await p.waitForSelector('main[data-page="2"]');
+    await p.click("#prev");
+    await p.waitForSelector('main[data-page="1"]');
+    await p.click("#index");
+    await p.getByRole("button", { name: "Unread" }).click();
+    assert.equal(await rows.count(), 7);
+    await p.getByRole("button", { name: "All chapters" }).click();
+    await rows.nth(1).click();
     for (let i = 1; i <= 9; i++) {
       await p.waitForSelector('main[data-page="' + i + '"]');
       if (i === 4) {
@@ -76,6 +91,14 @@ for (const engine of [chromium, webkit]) {
       }
       await p.click("article .cta");
     }
+    await p.waitForSelector("#cover");
+    await p.click("#index");
+    await p.getByRole("button", { name: "Unread" }).click();
+    assert.equal(await rows.count(), 0);
+    await p.keyboard.press("Escape");
+    await p.locator("#track button").nth(9).click();
+    await p.waitForSelector('main[data-page="9"]');
+    await p.getByRole("button", { name: "Restart" }).click();
     await p.waitForSelector("#cover");
     assert.deepEqual(errors, []);
     console.log(

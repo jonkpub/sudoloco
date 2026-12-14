@@ -11,18 +11,21 @@ main{min-height:0;position:relative;display:grid;place-items:center;overflow:hid
 #screen{flex:none;position:absolute;touch-action:none}
 #screen div{white-space:pre;line-height:16px;font:14px monospace}
 #screen canvas{display:none;cursor:none;filter:grayscale(1) contrast(1.1)}
-footer{display:flex;align-items:center;padding:5px 9px;gap:7px;border-top:1px solid #555}
+footer{display:flex;flex-wrap:wrap;align-items:center;padding:5px 9px;gap:7px;border-top:1px solid #555}
 button,a{color:inherit;font:inherit;cursor:pointer}
 button{border:1px solid #777;background:#151515;padding:6px}
 button:disabled{opacity:.5}
 button:not(:disabled):hover{background:white;color:black}
 #status{margin-right:auto}
-@media(max-width:450px){a{display:none}footer{font-size:10px;padding:4px}}
+@media(max-width:540px){a{display:none}footer{font-size:10px;padding:4px;gap:4px}button{padding:5px}}
 </style>
 </head>
 <body>
 <main><div id="screen" tabindex="0" aria-label="Tiny Core Linux, X11 guest display"><div></div><canvas></canvas></div></main>
 <footer><span id="status" role="status">Loading Linux…</span>
+<output id="build"></output>
+<button disabled id="break" title="Run demo break in Linux">Break sample</button>
+<button disabled id="fix" title="Run demo fix in Linux">Fix sample</button>
 <button disabled id="terminal">Terminal</button>
 <button id="reboot">Reboot</button><a href="sources.txt" target="_blank" rel="noopener">Sources</a></footer>
 <script src="libv86.js"></script><script src="desktop.js"></script>

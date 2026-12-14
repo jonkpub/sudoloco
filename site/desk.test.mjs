@@ -86,15 +86,34 @@ async function verifyQr(desktop) {
   return href;
 }
 
+async function checkState(desktop, phone, state) {
+  await phone.locator('[data-build="' + state + '"]').waitFor();
+  await desktop
+    .frameLocator("#guest iframe")
+    .locator("#build")
+    .filter({ hasText: "Check " + state })
+    .waitFor({ state: "attached" });
+}
+
 async function checkShell(desktop, phone, touch) {
+  // The initial failure comes from Linux and persists across phone changes.
+  await checkState(desktop, phone, "failed");
   await action(phone, "shell", touch);
-  await status(phone, ".console", /git status -sb/);
-  await status(desktop, "#deskTask pre", /git status -sb/);
+  await status(phone, ".console", /demo check/);
+  // The previous check also failed. Wait for the desktop acknowledgement.
+  await status(desktop, "#deskNotice", /Checking ui.rs|Build failed/);
+  await checkState(desktop, phone, "failed");
   await action(phone, "changes", touch);
   await status(phone, ".console ins", /top, right, bottom, left/);
-  await status(desktop, "#deskTask pre", /git diff/);
+  await action(phone, "fix", touch);
+  await checkState(desktop, phone, "passed");
+  assert.equal(await phone.locator(".console ins").count(), 0);
   await action(phone, "activity", touch);
-  await status(desktop, "#deskTask pre", /Build failed/);
+  await checkState(desktop, phone, "passed");
+  await action(phone, "changes", touch);
+  await action(phone, "break", touch);
+  await checkState(desktop, phone, "failed");
+  await action(phone, "activity", touch);
   await action(phone, "mute", touch);
   await status(desktop, "#deskNotice", /Slack notifications muted/);
   await action(phone, "unmute", touch);
@@ -115,15 +134,15 @@ try {
   await openDesk(laptop);
   step = "pair virtual iPhone";
   await press(laptop, "#useLocal");
-  step = "inspect Quick Shell, Changes, Activity and Slack notifications";
-  await checkShell(laptop, laptop, false);
-  console.log(engine.name(), "Local controls passed. Waiting for Linux.");
+  console.log(engine.name(), "Virtual iPhone paired. Waiting for Linux.");
   step = "boot the local Tiny Core Linux desktop";
   await laptop
     .frameLocator("#guest iframe")
     .locator("#status")
     .filter({ hasText: /X11/ })
     .waitFor({ state: "attached", timeout: 240000 });
+  step = "inspect guest checks, Changes, Activity and Slack notifications";
+  await checkShell(laptop, laptop, false);
   step = "mirror the local Linux framebuffer through Live Peek";
   await action(laptop, "peek");
   await status(laptop, "[data-source]", /Live/i);
@@ -166,8 +185,40 @@ try {
   step = "exercise the paired phone and verify the desktop replies";
   await checkShell(laptop, phone, true);
   await action(phone, "peek", true);
-  await status(phone, "[data-source]", /Sample/);
-  await status(phone, "[data-title]", /Files/);
+  step = "confirm screen sharing is off by default";
+  await status(phone, "[data-source]", /Summary/);
+  await laptop.locator("#shareLinux:enabled").waitFor();
+  assert(!(await phone.locator(".display canvas").isVisible()));
+  await press(laptop, "#keepPrivate");
+  await status(phone, "[data-note]", /Screen sharing is off/);
+  await status(phone, "[data-source]", /Summary/);
+  await action(phone, "activity", true);
+  step = "opt in to sharing only the VM screen with the paired phone";
+  await action(phone, "peek", true);
+  await press(laptop, "#shareLinux:enabled");
+  await status(laptop, "#linkPhone", /Stop sharing/);
+  await status(phone, "[data-source]", /Live/);
+  const shared = phone.locator(".display canvas");
+  assert(
+    await shared.evaluate((c) => {
+      if (c.width !== 400 || c.height !== 300) return false;
+      const pixels = c
+        .getContext("2d")
+        .getImageData(0, 0, c.width, c.height).data;
+      return pixels.some((v, i) => i % 4 === 0 && v > 35);
+    }),
+  );
+  step = "match a guest-side edit during Live Peek";
+  await laptop
+    .frameLocator("#guest iframe")
+    .locator("#fix")
+    .click({ force: true });
+  await checkState(laptop, phone, "passed");
+  step = "stop the remote frame stream";
+  await press(laptop, "#linkPhone");
+  await status(phone, "[data-source]", /Summary/);
+  assert(!(await shared.isVisible()));
+  await status(laptop, "#linkPhone", /Pair again/);
   await action(phone, "activity", true);
   step = "send a demo denial over the relay";
   await decide(laptop, phone, "deny", true);
@@ -183,16 +234,16 @@ try {
   await press(portrait, "#useLocal", true);
   await portrait.locator("#room[data-zoom=phone]").waitFor();
   await action(portrait, "shell", true);
-  await status(portrait, ".console", /git status/);
+  await status(portrait, ".console", /demo check/);
   await action(portrait, "activity", true);
   await press(portrait, "#deskNav [data-focus=laptop]", true);
-  await portrait.locator("#room[data-zoom=laptop] #deskTask pre").waitFor();
+  await portrait.locator("#room[data-zoom=laptop] #guest iframe").waitFor();
   await press(portrait, "#leaveDesk", true);
   step = "check client errors";
   assert.equal(errors.length, 0);
   console.log(
     engine.name(),
-    "PASS — local VM, phone, live display, shell, changes, notifications, QR, one-use pairing and decisions.",
+    "PASS — local VM, phone, opt-in live display, guest fixes and checks, notifications, QR, one-use pairing and decisions.",
   );
 } catch {
   console.error(
