@@ -1,0 +1,17 @@
+#!/bin/bash
+set -eu
+export PATH="$PWD/node_modules/.bin:$PATH"
+cf deploy --dry-run
+node --input-type=module <<'JS'
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+const dir='.cloudflare/output/v1/workers/default/'
+const config=JSON.parse(fs.readFileSync(dir+'worker.config.json'))
+assert.equal(config.name,'sudoloco-noir-review')
+assert.equal(config.workersDev,true)
+assert(!config.domains?.length && !config.triggers?.length)
+assert(fs.statSync(dir+'assets/noir.mp4').size>1e6)
+JS
+if [[ "${1:-}" == "--publish" ]]; then
+  cf deploy --prebuilt
+fi

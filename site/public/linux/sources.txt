@@ -1,0 +1,54 @@
+SUDOLOCO  /  THE BACK ROOM
+
+This page runs a disposable i686 Linux VM in the browser. The shell controls
+only that guest. No server shell, host files, persistence or network
+relay is attached. Reboot or close to discard the filesystem. The site
+launches the guest on demand. Browser downloads come from the same origin.
+
+The same-origin site can pair a phone for a demonstration. The BusyBox
+shell function sudoloco request emits a fixed marker and waits for the
+parent page to send a boolean. The only guest inputs from the page are a
+fixed command and a 1 or 0. Nothing here invokes sudo, authorizes a real
+computer, forwards a shell, or runs the production Sudoloco host daemon.
+
+Run from the linux directory with a static HTTP server that serves .wasm as
+application/wasm, e.g. python3 -m http.server 8000 --bind 127.0.0.1.
+Verify the downloaded assets with shasum -a 256 -c SHA256SUMS.
+index.html, boot.js and terminal.css implement the terminal and serial bridge.
+
+Third-party assets and build inputs
+
+• v86 0.5.494 (BSD-2-Clause) https://www.npmjs.com/package/v86/v/0.5.494
+  Use npm pack v86@0.5.494 and copy build/libv86.js, build/v86.wasm and
+  build/v86-fallback.wasm. Source https://github.com/copy/v86
+  See LICENSE.v86.txt, LICENSE.zstd.txt, LICENSE.softfloat.txt and
+  LICENSE.floppy.txt for the emulator and bundled components.
+
+• xterm.js 5.5.0 (MIT) https://github.com/xtermjs/xterm.js/tree/5.5.0
+  Use npm pack @xterm/xterm@5.5.0 and copy lib/xterm.js and css/xterm.css.
+  See LICENSE.xterm.txt.
+
+• SeaBIOS rel-1.16.2 (LGPLv3) https://git.seabios.org/seabios.git
+  seabios.bin and vgabios.bin come from the v86 bios directory.
+  Build the firmware with fetch-and-build-seabios.sh and the configs at
+  https://github.com/copy/v86/tree/3d290f2fcdde31e41a70374fc87fc6ba19bc6849/bios
+  See LICENSE.seabios.txt and LICENSE.gpl3.txt.
+
+• Unmodified guest image https://i.copy.sh/buildroot-bzimage68.bin
+  The v86 project distributes this Buildroot 2024.05.2 image with Linux
+  6.8.12, BusyBox 1.36.1 and Lua. The kernel and BusyBox use GPLv2.
+  See LICENSE.linux.txt, LICENSE.lgpl21.txt and LICENSE.lua.txt.
+
+  Buildroot https://buildroot.org/downloads/buildroot-2024.05.2.tar.gz
+  Linux https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.8.12.tar.xz
+  BusyBox https://busybox.net/downloads/busybox-1.36.1.tar.bz2
+  Guest build configuration and root filesystem patch from SuperMaxusa
+  https://gist.github.com/SuperMaxusa/19a789c9e9b4a69b3237947fdb86d61e/af2d45cc3e7591b6b1d6d592d385bcccc008728f
+  https://github.com/copy/v86/issues/725
+
+  To build a comparable image on Linux, unpack Buildroot, put the gist's
+  .config-buildroot-with-toolchain in .config and .config-linux in
+  linux-config. Apply rootfs.patch with patch -p1, then run make olddefconfig,
+  make source, make, and make legal-info. The output is in output/images,
+  downloaded sources in dl, and notices in output/legal-info. The checked-in
+  image is the upstream binary, not a bit-for-bit rebuild of this recipe.
