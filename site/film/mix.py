@@ -1,4 +1,6 @@
 """Original cue score, Foley and dialogue mix. Run after voice.py with numpy and soundfile."""
+import os
+prefix='desk-' if os.environ.get('DESK_CUT') else ''
 import json
 from pathlib import Path
 
@@ -7,7 +9,7 @@ import soundfile as sf
 
 target = Path(__file__).resolve().parent.parent / 'target'
 shots = json.loads((target / 'timeline.json').read_text())
-voice, rate = sf.read(target / 'dialogue.wav')
+voice, rate = sf.read(target / (prefix+'dialogue.wav'))
 assert rate == 24000 and voice.ndim == 1
 assert len(voice) == (shots[-1]['start'] + shots[-1]['n']) * rate // 24
 t0 = {s['name']: s['start'] / 24 for s in shots}
@@ -265,9 +267,9 @@ voice = .87 * np.tanh(voice * 1.52)
 mix = voice[:,None] + music + effects
 mix = .96 * np.tanh(mix/.96)
 mix[-int(rate*.65):] *= np.linspace(1,0,int(rate*.65))[:,None]
-sf.write(target/'mix.wav',mix,rate,subtype='PCM_16')
+sf.write(target/(prefix+'mix.wav'),mix,rate,subtype='PCM_16')
 for name, stem in [('speech',voice),('score',music),('foley',effects),('mix',mix)]:
     print(f'{name:8s} RMS {db(np.std(stem)):.1f} dBFS, peak {db(np.max(np.abs(stem))):.1f} dBFS')
 speech = duck[:,0] > .85
 print(f'Voiced sections: speech is {db(np.std(voice[speech])/np.std((music+effects)[speech])):.1f} dB above backing.')
-print(sf.info(target/'mix.wav'))
+print(sf.info(target/(prefix+'mix.wav')))

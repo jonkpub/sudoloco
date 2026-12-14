@@ -1,5 +1,5 @@
 import { videoResponse } from "./media.js";
-// A room is ephemeral and can carry only the demo's three fixed events.
+// A room is ephemeral and can carry only fixed demo events.
 // No terminal input, commands, output, or user identity reach this Worker.
 import { DurableObject } from "cloudflare:workers";
 
@@ -90,7 +90,27 @@ export class DemoRoom extends DurableObject {
     }
     socket.addEventListener("message", ({ data }) => {
       if (this.ended || !this.phone) return;
-      if (desktop && !this.pending && data === "request") {
+      if (
+        desktop &&
+        ["ready", "terminal", "files", "editor", "approved", "denied"].includes(
+          data,
+        )
+      ) {
+        this.phone.send(data);
+      } else if (
+        !desktop &&
+        [
+          "peek",
+          "activity",
+          "changes",
+          "shell",
+          "mute",
+          "unmute",
+          "request",
+        ].includes(data)
+      ) {
+        this.desktop.send(data);
+      } else if (desktop && !this.pending && data === "request") {
         this.pending = true;
         this.phone.send("request");
       } else if (

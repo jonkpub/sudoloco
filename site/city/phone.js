@@ -44,7 +44,9 @@ export function buildPhone(camera) {
       "to ready.",
     ],
     [40.23, 43, "SUDOLOCO", "Label scanned", "Open setup", "↗"],
-    [57.1, 59.95, "LIVE PEEK", "PR #001", "Merged", "Taco truck"],
+    [55.3, 57.3, "ACTIVITY", "Build failed", "ui.rs", "1 change"],
+    [57.3, 59.95, "QUICK SHELL", "$ git diff", "− bottom", "+ safe area"],
+    [60.27, 63.31, "LIVE PEEK", "$ cargo test", "12 passed", "Build fixed ✓"],
     [77.36, 78.28, "INVOICE", "Anthropic", "$4,206,969", "Due immediately"],
   ];
   let last;

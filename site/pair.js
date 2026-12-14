@@ -22,7 +22,7 @@ const styles = `<style>
 }
 </style>`;
 
-function connect(id) {
+export function connect(id) {
   const url = new URL(id ? "/pair/join" : "/pair/open", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return id ? new WebSocket(url, "sl." + id) : new WebSocket(url);

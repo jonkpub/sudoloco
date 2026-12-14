@@ -52,3 +52,29 @@ Third-party assets and build inputs
   make source, make, and make legal-info. The output is in output/images,
   downloaded sources in dl, and notices in output/legal-info. The checked-in
   image is the upstream binary, not a bit-for-bit rebuild of this recipe.
+
+Graphical guest
+
+desktop.html starts Tiny Core Linux 11.0 x86 in the same v86 emulator.
+The desktop and aterm windows run under Xvesa and FLWM in the guest. This
+mode uses no host files, network adapter, clipboard service or remote shell.
+The virtual screen is the guest framebuffer. A same-origin parent can view
+that display and exchange demo events. Commands and private files should
+stay out of the demo VM.
+
+The Tiny Core Linux Project supplies TinyCore-11.0.iso. This copy from
+https://i.copy.sh/TinyCore-11.0.iso matches the project's archive MD5
+62404bb6b29f03cffcaf4e098855873c and the SHA-256 recorded in SHA256SUMS.
+Distribution, Linux 5.4.3 and extension source archives:
+https://mirrors.dotsrc.org/tinycorelinux/11.x/x86/archive/11.0/
+https://mirrors.dotsrc.org/tinycorelinux/11.x/x86/release/src/
+https://mirrors.dotsrc.org/tinycorelinux/11.x/x86/tcz/src/
+http://www.tinycorelinux.net/faq.html
+See LICENSE.linux.txt for GPLv2. The distribution contains packages
+licensed separately by their respective authors.
+
+The ISO is unchanged. desktop.js uses the original boot/vmlinuz and
+boot/core.gz and appends x-start.sh and x-request.sh as an in-memory
+newc overlay on boot. The included sudoloco command is a demonstration
+only. The overlay accepts four fixed serial messages for opening a
+terminal, requesting a response and recording one of two outcomes.

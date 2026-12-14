@@ -1,0 +1,30 @@
+# Mateo’s apartment
+
+Open [the interactive desk](https://sudoloco-noir-review.newbpwn.workers.dev/#desk) or choose **Try the app** on the title screen. The film cuts to Mateo’s laptop at 40.23 seconds. The setup recording plays on his phone while the laptop displays a one-use demo QR. A successful scan pauses the movie and opens the interactive workspace. Select **Try the desk** to take over without a second device. **Back** returns to the movie at the same time.
+
+## What to try
+
+1. Select **Use virtual iPhone**. In Activity, inspect the failed build. Use Changes and Quick Shell to see a sample git status and diff. Try muting Slack, archiving a notification and switching filters.
+2. Open Live Peek after Linux finishes booting. The virtual iPhone mirrors the local guest display. Switch to the laptop, move a window or open another terminal, then look back at the phone. Laptop and iPhone controls enlarge a device. Select the same control again on a wide screen to return to the full scene.
+3. Select **Pair my phone** to create a fresh invitation. Scan it with the phone camera. The browser companion can exercise the sample workflows and respond to a guest demo request. A second device cannot reuse the invitation. The room lasts ten minutes at most and closes on disconnect.
+4. In the terminal try `uname -a`, `cat menu.txt` or `sudoloco request`. The last one asks for a demo decision. Closing the desk discards the virtual machine.
+
+## Implementation boundaries
+
+- The scene uses Three.js. Each device has its own moving surface. Projected DOM controls preserve focus, scrolling, keyboard input and QR readability. Narrow screens focus one device at a time.
+- The laptop boots the unmodified Tiny Core 11 ISO under local v86 with a small in-memory startup overlay. X11, FLWM, the terminal, filesystem and shell are real. This disposable x86 Linux system has 256 MiB of guest RAM, a roughly 20 MB ISO, and no configured network adapter. Boot speed depends on the browser. See [sources and redistribution notes](public/linux/sources.txt).
+- The phone is an interactive demo of the PWA. The setup movie uses a recording from a test PWA. Activity, Git changes, Quick Shell commands, audit records, mute choices and sample windows use fixtures. They do not access the viewer’s files or production account.
+- Virtual Live Peek copies only the local guest framebuffer to a second canvas. It does not capture the viewer’s desktop. A separate phone gets sample windows. The Worker accepts a fixed list of events and never transports screen pixels, shell commands or terminal output. No production passkey registration or host enrollment happens in this demo.
+- The terminal-only demo at /#linux remains available. The earlier short and the Rune chapter reader retain their original audio and captions.
+
+## Verify and rebuild
+
+From site/ build and start the preview as in README.md. In another terminal run:
+
+```sh
+node desk.test.mjs http://127.0.0.1:4418/ webkit
+node desk.test.mjs http://127.0.0.1:4418/ chromium
+node film-pair.test.mjs http://127.0.0.1:4418/
+```
+
+The film test decodes the projected screen from a headless screenshot and joins from another browser context. Keep one-use URLs and screenshots of active pairing codes out of logs. To refresh the interactive soundtrack after film/voice.py, use the same VOICE_MODELS environment and run `python3 film/desk-voice.py`. The remixed street dialogue uses public/night.vtt.

@@ -1,5 +1,7 @@
 # Sudoloco after dark
 
+[Try the interactive apartment and phone demo](DESK.md).
+
 The opening is a playable black-and-white Three.js street with a directed chase. See the [city plan, controls and MotionBricks workflow](CITY.md).
 
 This is the review site for Sudoloco. The Worker serves an animated film, a chapter-by-chapter companion, a screen recording and a disposable Linux guest. This package is independent of the main Cargo workspace and sudo-touch-hub. Its Cloudflare configuration has no custom domains.
@@ -34,7 +36,7 @@ The last command checks the Cloudflare build and refuses a Worker with a domain,
 
 ## Two-device demo
 
-Select **Pair a phone**, then generate a fresh invitation. Scan it on another device or use the same-browser link. Keep both pages open. Send a request with the UI or type `sudoloco request` in the guest. The response appears in Linux. The first phone to join consumes the invitation. Reopening the demo starts over.
+For the earlier terminal-only flow, open /#linux and select **Pair a phone**, then generate a fresh invitation. Scan it on another device or use the same-browser link. Keep both pages open. Send a request with the UI or type `sudoloco request` in the guest. The response appears in Linux. The first phone to join consumes the invitation. Reopening the demo starts over.
 
 The browser boots Linux 6.8.12 using v86 and xterm.js. The demo shell function waits for a fixed yes/no response. The in-memory Worker room expires after ten minutes and relays only fixed demo events. No PAM changes, real sudo authority, passkeys, command forwarding or host network bridge are involved. For the separate real product workflow see the [project guide](../README.md). The PWA recording ends at the pairing form. The feature reel uses project sample data.
 

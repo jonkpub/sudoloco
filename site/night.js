@@ -7,6 +7,7 @@ import { buildPapi } from "./city/papi.js";
 import { buildTable } from "./city/table.js";
 import { buildPhone } from "./city/phone.js";
 import { direct } from "./city/director.js";
+import { createWorkspace, joinDesk } from "./city/workspace.js";
 import { mount, phone } from "./pair.js";
 
 const $ = (id) => document.getElementById(id),
@@ -19,6 +20,7 @@ const { sin, cos, hypot, abs, min, max } = Math,
 const voice = new Audio("/night.m4a"),
   keys = new Set(),
   pos = new T.Vector3();
+let workspace, prior, wasPlaying;
 let mode,
   cleanup,
   resume = false,
@@ -86,13 +88,37 @@ function reset() {
   pos.set(4.45, 0, 6);
   finished = false;
 }
+function enterDesk() {
+  if (!workspace) {
+    pair();
+    return;
+  }
+  prior = mode;
+  wasPlaying = !voice.paused;
+  keys.clear();
+  stopStick();
+  change("desk");
+  workspace.enter();
+}
+function leaveDesk() {
+  workspace.stop();
+  if (workspace && location.hash === "#desk") history.replaceState(null, "", "/");
+  if (prior === "film") {
+    main.dataset.mode = mode = "film";
+    if (wasPlaying) voice.play();
+  } else change(prior === "play" ? "play" : "title");
+}
+$("tryDesk").onclick = enterDesk;
 function change(next) {
+  if (workspace?.active) workspace.stop();
+  $("tryDesk").hidden = true;
   main.dataset.mode = mode = next;
   voice.pause();
   $("insert").replaceChildren();
   $("sub").textContent = "";
   $("hint").textContent = "";
   if (mode === "title") {
+    if (workspace && location.hash === "#desk") history.replaceState(null, "", "/");
     reset();
     view(false);
   }
@@ -128,7 +154,7 @@ voice.onended = () => {
 $("seek").oninput = (e) => (voice.currentTime = +e.target.value);
 let captions = [];
 const seconds = (s) => s.split(":").reduce((a, b) => 60 * a + Number(b), 0);
-fetch("/noir.vtt")
+fetch("/night.vtt")
   .then((r) => r.text())
   .then(
     (t) =>
@@ -232,8 +258,16 @@ function menu() {
         change("film");
       },
     ],
+    [
+      "Try Sudoloco at the desk",
+      () => {
+        resume = false;
+        dialog.close();
+        enterDesk();
+      },
+    ],
     ["Watch setup & PWA", () => demo()],
-    ["Pair a phone · Linux", () => pair()],
+    ["Terminal-only Linux demo", () => pair()],
     [
       "Original animated film",
       () =>
@@ -257,13 +291,17 @@ function menu() {
   }
 }
 $("menu").onclick = menu;
-$("pairing").onclick = () => pair();
+$("pairing").onclick = enterDesk;
 
 function jump() {
   if (mode === "play" && !air) air = 0.001;
 }
 $("jump").onpointerdown = jump;
 window.onkeydown = (e) => {
+  if (mode === "desk") {
+    if (e.code === "Escape") leaveDesk();
+    return;
+  }
   if (
     dialog.open ||
     e.metaKey ||
@@ -320,7 +358,7 @@ stick.onpointermove = (e) => {
 stick.onlostpointercapture = stopStick;
 let lx, ly;
 canvas.onpointerdown = (e) => {
-  if (mode === "film") return;
+  if (mode === "film" || mode === "desk") return;
   canvas.setPointerCapture(e.pointerId);
   lx = e.clientX;
   ly = e.clientY;
@@ -403,7 +441,7 @@ function travel(world, dt) {
     menu();
     sheet.querySelector("h3").textContent = "Home at last";
     sheet.querySelector("p").textContent =
-      "Your agent is still waiting. Pair a phone to answer the demo request.";
+      "Open the desk to pair your phone, follow a build and inspect the changes.";
   }
 }
 async function boot() {
@@ -425,6 +463,8 @@ async function boot() {
     context: gl,
     antialias: true,
   });
+  workspace = createWorkspace($("room"), leaveDesk, enterDesk);
+  if (location.hash === "#desk") enterDesk();
   const scene = new T.Scene(),
     camera = new T.PerspectiveCamera(65, 1, 0.023, 185);
   scene.background = new T.Color(0x494949);
@@ -486,6 +526,14 @@ async function boot() {
       film();
       if (voice.paused) dt = 0;
     } else time += dt;
+    const deskShot = mode === "film" && time >= 40.23 && time < 55;
+    $("tryDesk").hidden = !deskShot;
+    if (deskShot || mode === "desk") {
+      workspace.draw(renderer, time, deskShot, $("insert"));
+      $("loading").textContent = "";
+      return;
+    }
+    if (workspace.active) workspace.stop();
     world.update(time, dt, pos);
     if (mode === "play") travel(world, dt);
     props(
@@ -559,7 +607,16 @@ async function boot() {
   }
   requestAnimationFrame(frame);
 }
-if (location.hash.startsWith("#phone=")) pair(true);
+if (location.hash.startsWith("#deskphone=")) joinDesk(main);
+else if (location.hash.startsWith("#phone=")) pair(true);
 else if (location.hash === "#linux") pair();
 else if (location.hash === "#demo") demo();
 else boot();
+
+// A just-disconnected phone already has this pathname. Following the desk
+// link in that tab only changes the fragment, so restore the city first.
+window.addEventListener("hashchange", () => {
+  if (location.hash !== "#desk" || mode === "desk") return;
+  if (!workspace || dialog.open) location.reload();
+  else enterDesk();
+});
