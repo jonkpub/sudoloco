@@ -1,3 +1,4 @@
+import {arrival} from './arrival.js'
 import {T,group,scene,shadow} from '../kit.js'
 import {watch} from '../watch/model.js'
 import {batch} from '../watch/batch.js'
@@ -55,7 +56,7 @@ export async function rowan(){
  }
  window.hits=hits.map(o=>o.name)
  let last=-1
- return {run(t){
+ return {arrival:arrival(),run(t){
   let frame=Math.floor(t*24+.00001)%72
   if(frame===last)return
   last=frame

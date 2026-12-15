@@ -1,3 +1,5 @@
+import {doorControls} from './entry.js'
+import {apartmentLights} from './lighting.js'
 import {streetPhases} from './streetcast.js'
 import {renderFigureDepth} from './occlusion.js'
 import {giantReady,sampleSkin} from './giant.js'
@@ -22,9 +24,11 @@ laptop.position.set(0,.004,.57);phone.position.set(1.27,.004,.69)
 lid.rotation.x=-1.69
 shadow(laptop,.015,-.002,.042,1.74,1.19);shadow(phone,.01,-.002,.03,.43,.86)
 const demo=typing()
+const illuminate=apartmentLights(renderer)
+const viewDoor=doorControls(renderer.domElement)
 camera.aspect=4/3
 const pose=(x,y,z,p,a,l,f=42,t=0)=>{
- camera.position.set(x,y,z);camera.rotation.set(p,a,0,'YXZ');lid.rotation.x=l;reflections.update(l);camera.fov=f;camera.updateProjectionMatrix()
+ camera.position.set(x,y,z);camera.rotation.set(p,a,0,'YXZ');lid.rotation.x=l;reflections.update(l);camera.fov=f;viewDoor();demo.arrival?.(t);camera.updateProjectionMatrix()
  demo.run(t);rain(t);drive(t);district.run(t);
  for(const name of ['NEON Pink']){
    const r=name.endsWith('Pink')?1:.72
@@ -32,6 +36,7 @@ const pose=(x,y,z,p,a,l,f=42,t=0)=>{
    scene.getObjectByName(name).material.color.setScalar(.64*val)
    scene.getObjectByName(name+' bloom').material.opacity=.105*val
  }
+ illuminate(t)
  renderFigureDepth(renderer,camera)
  renderer.render(scene,camera)
 }

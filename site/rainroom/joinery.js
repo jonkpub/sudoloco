@@ -47,7 +47,7 @@ export function refine(root){
  // Ribbed washi shade and dark timber tripod.
  const lamp=group(l,'Standing lantern',.46,-1.18,-2.778)
  for(let i=0;i<3;i++)rod(lamp,[Math.sin(i*2.094)*.31,0,Math.cos(i*2.094)*.31],[0,.92,0],.016,ink)
- ball(lamp,0,1.184,0,.35,.55,.35,0xfff4d0)
+ ball(lamp,0,1.184,0,.35,.55,.35,0xfff4d0).userData.circuit='Lounge'
  for(let j=-10;j<=10;j++)rim(lamp,1.184+j*.052,.35*Math.sqrt(1-(j*.052/.55)**2),.004,j%4?0xc7b490:ink)
  cyl(lamp,0,1.731,0,.087,.02,ink)
  const oak=grain()

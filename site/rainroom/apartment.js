@@ -1,3 +1,4 @@
+import {entry} from './entry.js'
 import {chair} from './chair.js'
 import {refine} from './joinery.js'
 import {T, scene, group, flat, box, slab, cyl, ball, rod, panel, top, paint, shadow, ink, milk, shade, white} from './kit.js'
@@ -18,7 +19,7 @@ function shell(p) {
   const span = 2.82, head=2.55, sill=-.72, z=-2.3, h=head-sill, midY=(head+sill)/2
   flat(room,0,floorY-.045,3.35,13,.09,11.3,0xf3eee2,'Limestone')
   flat(room,0,3.50,3.35,13.1,.1,11.4,white,'Ceiling')
-  flat(room,0,1.14,9.06,13,4.72,.12,milk,'Back')
+
   flat(room,0,(3.45+head)/2,-2.4,13,3.45-head,.2,milk)
   flat(room,0,(sill+floorY)/2,-2.4,13,sill-floorY,.2,milk)
   flat(room,0,floorY+.055,8.986,13,.11,.025,shade)
@@ -42,16 +43,9 @@ function shell(p) {
   // Recessed lighting over the gallery walkway. Keep the sightline to the city clean.
   for(const z of [.3,3.6,6.9]) for (const x of [-4.4,4.4]) {
     cyl(room,x,3.44,z,.145,.022,ink)
-    cyl(room,x,3.425,z,.118,.015,white)
+    cyl(room,x,3.425,z,.118,.015,white).userData.circuit='Gallery'
   }
-  // Flush pivot door with an inset shadow gap and vertical pull.
-  const door=group(p,'Pivot door',-1.75,0,8.97)
-  box(door,0,.51,0,1.78,3.38,.042,shade,'Reveal')
-  box(door,-.025,.50,-.034,1.707,3.32,.05,milk,'Leaf')
-  flat(door,.59,.38,-.102,.044,1.24,.075,ink,'Pull')
-  for(const y of [-.1,.88])flat(door,.59,y,-.08,.045,.052,.07,ink)
-  box(door,1.16,.4,0,.15,.24,.045,milk,'Switch',.005)
-  flat(door,1.16,.43,-.026,.08,.007,.012,ink)
+  entry(p,room)
 }
 function desk(p, limits){
   const desk=group(p,'Writing desk',0,0,.32)
@@ -115,6 +109,93 @@ export function apartment(){
   shell(a);desk(a,limits);chair(a);lounge(a,limits);kitchen(a,limits);decor(a,limits);refine(a)
   return limits
 }
+function sinkCounter(k){
+  // The inset spans two cabinet fronts. Keep the end panel behind the stone edge.
+  flat(k,2.95,-.489,-.02,.04,1.06,.96,shade)
+  const basin=group(k,'Inset sink',1.80,.145,.072)
+  function loop(w,d,r){
+    const pts=[]
+    for(let i=0;i<4;i++){
+      const x=(i===0||i===3?1:-1)*(w/2-r),z=(i<2?1:-1)*(d/2-r)
+      for(let j=0;j<=10;j++){
+        const a=(i+j/10)*Math.PI/2
+        pts.push([x+r*Math.cos(a),z+r*Math.sin(a)])
+      }
+    }
+    return pts
+  }
+  const path=points=>points.map(([x,z])=>new T.Vector2(x,-z))
+  const stone=new T.Shape(path([[-1.796,-.548],[2.986,-.548],[2.986,.548],[-1.796,.548]]))
+  const hole=loop(1.03,.66,.09)
+  stone.holes.push(new T.Path(path(hole.map(([x,z])=>[x+1.8,z+.072]))))
+  const counter=new T.ExtrudeGeometry(stone,{depth:.124,bevelEnabled:false})
+  counter.rotateX(-Math.PI/2)
+  const worktop=new T.Mesh(counter,new T.MeshBasicMaterial({color:milk}))
+  worktop.name='Stone';worktop.position.y=.021;k.add(worktop)
+  for(const side of [-1,1]){
+    for(const y of [.021,.145]){
+      flat(k,.595,y,side*.548,4.794,.012,.012,ink)
+      flat(k,.595+side*2.391,y,0,.012,.012,1.108,ink)
+    }
+    for(const z of [-.548,.548])flat(k,.595+side*2.391,.083,z,.012,.124,.012,ink)
+  }
+
+  // Continuous rolled lip, tapered walls, rounded lower corners and sloping floor.
+  const steel=0xaeb6bc
+  let last=hole,y=0
+  function band(next,h,color){
+    const v=[]
+    for(let i=0;i<last.length;i++){
+      const j=(i+1)%last.length
+      const point=(a,b)=>[a[0],b,a[1]]
+      const a=point(last[i],y),b=point(last[j],y),c=point(next[j],h),d=point(next[i],h)
+      v.push(...a,...c,...b,...a,...d,...c)
+    }
+    const g=new T.BufferGeometry()
+    g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.computeVertexNormals()
+    const part=new T.Mesh(g,new T.MeshBasicMaterial({color,side:T.DoubleSide}))
+    part.name='Basin lining';basin.add(part)
+    last=next;y=h
+  }
+  band(loop(1.092,.722,.112),.002,ink)
+  band(loop(1.076,.706,.104),.009,steel)
+  band(loop(1.014,.644,.087),.009,0xe3e6e4)
+  band(loop(.994,.624,.082),.004,ink)
+  band(loop(.982,.612,.08),-.014,0x89949c)
+  band(loop(.944,.574,.078),-.298,0x77818b)
+  for(let i=1;i<=8;i++){
+    const a=i*Math.PI/16,d=.065*(1-Math.cos(a))
+    band(loop(.944-2*d,.574-2*d,.078-d),-.298-.065*Math.sin(a),steel)
+  }
+  band(loop(.13,.13,.064),-.382,0x949ea6)
+  cyl(basin,0,-.386,0,.072,.012,ink,'Drain')
+  ring(basin,0,-.378,0,.066,.006,pewter)
+  cyl(basin,0,-.379,0,.054,.004,steel)
+  for(let i=0;i<10;i++){
+    const a=i*Math.PI/5
+    cyl(basin,.038*Math.sin(a),-.376,.038*Math.cos(a),.008,.003,ink)
+  }
+  cyl(basin,0,-.374,0,.018,.008,graphite)
+  // A vertical outlet over the strainer and a separate lever on the rear deck.
+  const tap=group(basin,'Mixer',0,0,-.406)
+  const arc=new T.CurvePath()
+  arc.add(new T.LineCurve3(new T.Vector3(),new T.Vector3(0,.448,0)))
+  arc.add(new T.CubicBezierCurve3(new T.Vector3(0,.448,0),new T.Vector3(0,.719,0),
+    new T.Vector3(0,.719,.406),new T.Vector3(0,.448,.406)))
+  tap.add(new T.Mesh(new T.TubeGeometry(arc,64,.027,16,false),new T.MeshBasicMaterial({color:ink})))
+  cyl(tap,0,.012,0,.062,.024,ink)
+  cyl(tap,0,.106,0,.041,.178,graphite)
+  ring(tap,.194,0,.038,.005,ink)
+  cyl(tap,0,.435,.406,.036,.087,graphite)
+  ring(tap,.466,.406,.036,.004,ink)
+  cyl(tap,0,.39,.406,.037,.01,ink)
+  cyl(tap,0,.385,.406,.026,.006,pewter)
+  cyl(tap,.218,.012,0,.06,.024,ink)
+  cyl(tap,.218,.085,0,.044,.133,graphite)
+  cyl(tap,.218,.156,0,.044,.023,ink)
+  rod(tap,[.218,.157,0],[.353,.241,.07],.019,ink)
+}
+
 function kitchen(p,limits){
   const k=group(p,'Gallery kitchen',3.167,0,8.442)
   k.rotation.y=Math.PI
@@ -123,12 +204,12 @@ function kitchen(p,limits){
   flat(k,0,-1.08,0,5.89,.2,.81,ink)
   for (let i=0;i<4;i++){
     const x=i*1.19-1.19
-    box(k,x,-.489,0,1.182,1.06,1.007,0xe9e4d9,'Base',.008)
+    box(k,x,-.489,i<2?0:.474,1.182,1.06,i<2?1.007:.059,0xe9e4d9,'Base',.008)
     box(k,x,1.95,-.208,1.182,1.285,.667,0xf5f0e4,'Wall cupboard',.009)
     for(let j=0;j<2;j++)flat(k,x,-.348-.34*j,.509,1.18,.009,.009,graphite)
-    flat(k,x,1.303,.070,.951,.018,.061,white)
+    flat(k,x,1.303,.070,.951,.018,.061,white).userData.circuit='Kitchen'
   }
-  box(k,.595,.083,0,4.782,.124,1.096,milk,'Stone',.012)
+  sinkCounter(k)
   box(k,-2.38,.79,-.006,1.185,3.61,1.037,shade,'Refrigerator',.011)
   flat(k,-2.38,.09,.519,1.18,.029,.03,ink)
   flat(k,-1.928,.895,.534,.028,1.19,.038,ink)
@@ -142,19 +223,11 @@ function kitchen(p,limits){
   flat(k,-1.19,-.25,.614,.92,.046,.063,milk)
   for(const i of [-1,1])cyl(k,-1.19+i*.418,-.073,.568,.058,.048,milk).rotation.x=Math.PI/2
   flat(k,-1.19,-.079,.556,.26,.062,.012,ink)
-  // Basin & swan neck
-  slab(k,1.80,.149,.072,1.054,.013,.656,.09,ink)
-  slab(k,1.80,.157,.072,.986,.010,.59,.078,pewter)
-  cyl(k,1.80,.165,.072,.066,.011,graphite)
-  const curve=new T.CatmullRomCurve3([[0,0,0],[0,.48,0],[0,.66,.11],[0,.66,.298],[0,.53,.406]].map(a=>new T.Vector3(...a)))
-  const tap=new T.Mesh(new T.TubeGeometry(curve,32,.03,12,false),new T.MeshBasicMaterial({color:ink}))
-  tap.position.set(1.8,.145,-.334);k.add(tap)
-  cyl(k,2.02,.215,-.315,.044,.13,ink);flat(k,2.02,.30,-.275,.044,.03,.15,ink)
   limits.push([.15,4.95,7.89,8.98,.145],[4.95,6.16,7.89,8.98,2.595])
   // Bare horizontal suspension light.
   for (const x of [-.91,2.12]) cyl(k,x,2.715,1.46,.009,1.47,ink)
   box(k,.60,1.95,1.46,3.737,.077,.108,graphite,'Linear pendant',.006)
-  flat(k,.60,1.91,1.46,3.674,.014,.078,white)
+  flat(k,.60,1.91,1.46,3.674,.014,.078,white).userData.circuit='Kitchen'
 }
 function decor(p,limits){
   // Asymmetric mobile: two pale luminous orbs suspended over the end of the lounge.
@@ -162,7 +235,7 @@ function decor(p,limits){
   for (const [x,y,z,r] of [[.15,2.19,.2,.315],[-.53,2.53,.406,.218]]){
     cyl(mobile,x,(3.45+y)*.5,z,.008,3.45-y,ink)
     cyl(mobile,x,y+r,z,.066,.138,ink)
-    ball(mobile,x,y,z,r,r,r,white)
+    ball(mobile,x,y,z,r,r,r,white).userData.circuit='Lounge'
     for(let j=0;j<3;j++)ring(mobile,x,y,z,r,.007).rotation.set(Math.PI/2*j,0,j==2?Math.PI/2:0)
   }
   const art=group(p,'Diptych • Ebb and Flow',6.455,1.03,3.41)
