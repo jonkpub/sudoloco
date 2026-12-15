@@ -12,7 +12,7 @@ The source was Rowan-Swag.zip → Rowan-Desk-Swag.blend. This take uses Rowan's 
 
 This version scales the desk and props for Rowan, seats him on the lower cushion and keeps the notebook open. The original empty apartment is separate. The Casio is parented to forearm.L with the LCD toward the little finger and the calculator toward the thumb. Select WristMount to adjust its Illuminator in Blender.
 
-Select West or East in Preview.html to look along the window. The matching Blender cameras are Rowan • West and Rowan • East. 
+Select West or East in Preview.html to look along the window. The matching Blender cameras are Rowan • West and Rowan • East.
 Use Junction for turning traffic, Patrol for the café, Works for the drain repair, Loop for the elevated railway and Beam for a close-up of the SudoLoco projector. The train takes about 15 seconds to complete the loop. Vehicles follow scripted routes and recycle at their distant endpoints. The Blender playback range covers the 18-second hologram performance. Extend the end frame to 480 to inspect all 20 seconds of city motion.
 
 The preview and GLB use the crest cap, high-tops and palm print. Blender retains the Rowan armature's Hat, High tops, Palm print and Pink details properties.

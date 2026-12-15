@@ -54,9 +54,10 @@ def S(t,l,h):
  u=max(0,min(1,(t-l)/(h-l)));return u*u*(3-2*u)
 def door(t):return 1.49*(S(t,4.32,5.65)-S(t,8.35,10.35))
 # Footfalls in apartment coordinates. Each planted foot stays fixed while its partner swings.
-steps=[(-5.47,11.23,1.57),(-4.62,11.22,1.6),(-3.76,11.16,1.72),(-2.88,11,1.86),(-2.13,10.67,2.15),(-1.54,10.25,2.59),(-1.15,9.99,3.12),(-1.15,9.99,3.12)]
-cross=[(-1.15,9.99,3.12),(-1.15,9.99,3.12),(-1.42,9.73,3.47),(-1.57,9.22,3.36),(-1.62,8.55,3.18),(-1.61,7.83,3.05),(-1.54,7.15,3.4),(-1.46,6.75,4.02),(-1.44,6.7,4.91),(-1.74,6.60,5.51),(-1.74,6.60,5.51)]
-close=[(-1.74,6.60,5.51),(-1.74,6.60,5.51),(-1.55,6.79,5.92),(-1.24,7.12,6.41),(-1.4,7.7,6.81),(-1.56,8.07,7.09),(-1.56,8.07,7.09)]
+steps=[(-5.47,11.23,1.57),(-4.62,11.22,1.6),(-3.76,11.16,1.72),(-2.88,11,1.86),(-2.13,10.67,2.15),(-1.54,10.25,2.59),(-.84,10.01,3.12),(-.84,10.01,3.12)]
+cross=[(-.84,10.01,3.12),(-.84,10.01,3.12),(-1.17,9.73,3.47),(-1.57,9.22,3.36),(-1.62,8.55,3.18),(-1.61,7.83,3.05),(-1.54,7.15,3.4),(-1.46,6.75,4.02),(-1.44,6.7,4.91),(-2.04,6.65,4.93),(-2.04,6.65,4.93)]
+close=[(-2.04,6.65,4.93),(-2.04,6.65,4.93),(-1.97,6.8,5.51),(-1.81,7.12,5.89),(-1.63,7.59,6.2),(-1.56,8.03,6.48),(-1.56,8.03,6.48)]
+kitchen=[close[-1],close[-1],(-1.32,7.92,7.26),(-1.05,7.46,8.14),(-.73,6.94,8.38),(-.36,6.37,8.31),(-.12,6.05,7.94),(-.12,6.05,7.94)]
 scale=1.56
 def foot(path,phase,s):
  offset=1 if s>0 else 0
@@ -72,7 +73,8 @@ def foot(path,phase,s):
 def pose(t):
  if t<4: path,phase=steps,t/.43
  elif t<8.24:path,phase=cross,(t-4.15)/.42
- else:path,phase=close,(t-8.24)/.52
+ elif t<11.3:path,phase=close,(t-8.24)/.52
+ else:path,phase=kitchen,(t-11.3)/.425
  phase=min(len(path)-2,max(0,phase))
  feet=[foot(path,phase,s) for s in [-1,1]]
  # Filter the center independently of heel strikes.
@@ -95,31 +97,55 @@ def pose(t):
  scan=S(t,2.24,3.02)*(1-S(t,3.39,3.98))
  push=S(t,3.92,4.34)*(1-S(t,4.61,5.23))
  pull=S(t,7.42,8.29)*(1-S(t,10.42,11.05))
- reach=scan+push+pull
- orient('chest',rz(-.09*cos(phase*pi)*walk+.16*reach)@rx(.04+.115*reach))
- orient('head',rz(-.19*scan+.28*pull-.35*S(t,10.55,11.6))@rx(.18*reach+.035*sin(3*t)))
+ wind=S(t,13.57,14.27)*(1-S(t,14.27,14.63))
+ toss=S(t,14.23,14.76)*(1-S(t,14.9,15.49))
+ pocket=S(t,15.49,16.18)*(1-S(t,16.37,17.04))
+ draw=S(t,16.37,17.04)*(1-S(t,17.04,17.81))
+ read=S(t,17.04,17.81)
+ hold=1-S(t,14.625,14.82)
+ reach=scan+push+pull+toss
+
+ orient('chest',rz(-.09*cos(phase*pi)*walk+.16*(scan-push-pull+toss)-.1*wind)@rx(.04+.115*reach))
+ orient('head',rz(-.19*scan+.28*pull+.38*S(t,10.55,11.6)*(1-S(t,11.7,12.84))-.2*pocket-.09*read)@rx(.18*reach+.36*pocket+.29*read+.16*draw+.035*sin(3*t)))
  for s,suf in [(-1,'.R'),(1,'.L')]:
   v=V((s*.285,-.083+s*.185*cos(phase*pi)*walk,hip-.041+.03*walk))
   angle=-.15
-  if s<0:
+  if s>0:
    a=door(t)
    # Wrist follows the handle's rotating arc, stopping a palm length short.
-   for weight,dx,dz,dy in [(scan,-.65,9.22,.31),(push,-1.16,9.21,.57),(pull,-1.031,8.765,.54)]:
+   for weight,dx,dz,dy in [(push,-1.16,9.21,.57),(pull,-1.031,8.765,.54)]:
     X=-2.62+(dx+2.62)*cos(a)+(dz-8.94)*sin(a)
     Z=8.94-(dx+2.62)*sin(a)+(dz-8.94)*cos(a)
     dest=local(X,dy,Z)
-    direction=(dest-V((-.21,0,hip+.48))).normalized()
+    direction=(dest-V((.21,0,hip+.48))).normalized()
     v=v.lerp(dest-direction*.108,weight)
-   angle-=reach*1.43
+   angle-=(push+pull)*1.43
+   twist=-.49-.65*(push+pull)
+   pb['hand.L']['grip']=.18+.56*pull
+  else:
+   v.x-=.027*hold
+   v=v.lerp(local(-.48,.585,9.265),scan)
+   v=v.lerp(V((-.345,.119,1.046)),wind)
+   v=v.lerp(V((-.30,-.492,1.16)),toss)
+   v=v.lerp(V((-.151,.042,.949)),pocket)
+   v=v.lerp(V((-.327,-.153,1.172)),draw)
+   v=v.lerp(V((-.145,-.4,1.24)),read)
+   angle=-.1+wind*.36-toss*1.58-.3*draw-2.23*read
+   twist=.43+scan*1.09+toss*.77-.32*pocket-.66*draw-1.87*read
+   hand=pb['hand.R']
+   hand['grip']=.16+.21*hold+.1*(draw+read)
+   hand['index']=-.345*hold-.215*(draw+read)
+   hand['middle']=-.24*hold-.18*(draw+read)
+   hand['thumb']=-.37*hold-.25*(draw+read)
+   hand['oppose']=.33*hold+.55*(draw+read)
   move('wrist'+suf,v)
-  orient('wrist'+suf,rx(angle)@rz(-s*(.49+.75*(reach if s<0 else 0))))
+  orient('wrist'+suf,rx(angle)@rz(twist))
   move('elbow'+suf,(s*.44,.25,hip+.08))
-  pb['hand'+suf]['grip']=.17+(.57*pull+.22*scan if s<0 else 0)
  bpy.data.objects['Rowan'].update_tag()
  bpy.context.view_layer.update()
  return [x,z,h,door(t)]
 poses=[];roots=[]
-for frame in range(289):
+for frame in range(457):
  roots.append(pose(frame/24))
  poses.append([np.array(pb[n].matrix@a.data.bones[n].matrix_local.inverted())[:3] for n in bones])
 model.update(poses=pack(poses,'<f4'),roots=roots)

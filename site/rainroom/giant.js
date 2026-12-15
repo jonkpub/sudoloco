@@ -32,7 +32,7 @@ function portrait(parent,face,blue=false){
     :clamp((1080-v)/217)*clamp((v-563)/36)*clamp((Math.max(187,207-(v-670)*.65)-a)/22)
    let alpha=clamp(light*1.3+base*((face?.21:.34)+.15*scan))*cut
    if(blue){
-    
+
     const brow=clamp((v-326)/6)*clamp((350-v)/6)*clamp((83-a)/6)*clamp((a-11)/5)
     alpha=clamp(brow*light*1.5)*cut
     p[i]=6+135*core;p[i+1]=54+light*163+scan*30;p[i+2]=162+light*118+scan*53

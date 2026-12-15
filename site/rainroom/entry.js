@@ -73,25 +73,8 @@ export function entry(parent,room){
  const outer=reader.clone()
  outer.name='Landing reader';outer.rotation.y=Math.PI;outer.position.z=9.152;parent.add(outer)
  reader.userData.locked=true
- // Short enclosed landing visible through the outer end of the viewer.
  const hall=group(scene,'Landing',eye.x,0,9.13)
- flat(hall,0,.95,3.6,12,4.4,.1,0xb2ab9e)
- flat(hall,0,-1.2,1.78,12,.04,3.66,0x494750)
- flat(hall,0,3.1,1.78,12,.04,3.66,0xe8dfcf)
- flat(hall,0,-1.10,3.52,12,.15,.04,ink)
- for(const x of [-3.7,0,3.7]){
-  flat(hall,x,.5,3.5,1.84,3.4,.08,ink)
-  flat(hall,x,.49,3.45,1.76,3.34,.04,0x635e5b)
-  const number=panel(hall,x,1.39,3.425,.52,.23,paint(256,112,q=>{
-   q.fillStyle='#ebd3a7';q.font='56px monospace';q.textAlign='center'
-   q.fillText(String(1804-Math.sign(x)*2),128,76)
-  },true))
-  number.rotation.y=Math.PI
-  flat(hall,x+.68,.37,3.39,.046,1.19,.075,ink)
-  flat(hall,x+1.27,1.8,3.46,.2,.5,.14,ink)
-  flat(hall,x+1.27,1.8,3.38,.155,.43,.024,0xffe6b3)
-  flat(hall,x,3.066,1.68,1.4,.03,.13,milk)
- }
+ corridor(hall,hinge)
  // Isolate the optics from exterior meshes that continue behind the apartment.
  const mask=new T.Mesh(new T.RingGeometry(.028,.12,96),new T.MeshBasicMaterial({color:0x0a090d,side:T.DoubleSide}))
  mask.position.set(0,eye.y,-.008)
@@ -104,29 +87,121 @@ export function entry(parent,room){
  shadeGlass.rotation.y=Math.PI
  hall.traverse(o=>o.layers.enable(1))
  mask.layers.set(1);shadeGlass.layers.set(1)
- for(const x of [-4.7,4.1]){
-  flat(hall,x,.95,1.76,.1,4.4,3.62,0x68645f)
-  flat(hall,x,-1.105,1.76,.14,.15,3.62,ink)
- }
- for(const x of [-3.7,3.7]){
-  flat(hall,x,.5,.012,1.77,3.36,.036,ink)
-  flat(hall,x,.5,.04,1.72,3.31,.04,0x857e76)
-  flat(hall,x,1.27,.064,.059,.059,.01,ink)
-  flat(hall,x+.99,.4,.043,.15,.24,.06,ink)
-  flat(hall,x+.99,.47,.076,.12,.018,.008,0xff4644)
-  flat(hall,x+.63,.38,.09,.05,1.24,.08,ink)
- }
-
- for(const x of [-4,0,3.7]){
-  flat(hall,x,-1.174,1.76,.012,.006,3.54,0x333136)
-  flat(hall,x,3.055,1.68,1.52,.015,.176,0xffefca)
- }
- flat(hall,0,-1.175,.3,12,.006,.015,ink)
- flat(hall,0,-1.175,3.14,12,.006,.015,ink)
  hall.visible=false
 }
 
 
+// Timber bays, brushed brass and slatted lanterns on the eighteenth floor.
+// Leave a passage through the near wall for the real door and moving pull.
+function corridor(hall,hinge){
+ const pieces=[],pitch=3.7,half=7.5*pitch
+ const add=(x,y,z,w,h,d,color,emit=0)=>pieces.push([x,y,z,w,h,d,color,emit])
+ const plaster=0xa6a7a7,ash=0x837c74,oak=0x625950,trim=0x36363c,brass=0xc3a17a
+ add(0,-1.2,1.78,half*2,.04,3.66,0x777884)
+ add(0,3.1,1.78,half*2,.04,3.66,0xa19d95)
+ add(0,.95,3.60,half*2,4.4,.1,plaster)
+ for(const side of [-1,1]){
+  add(side*half,.95,1.78,.1,4.4,3.7,ink)
+  add(side*(half+.88)/2,.95,-.026,half-.88,4.4,.05,plaster)
+ }
+ add(0,2.64,-.026,1.76,.92,.05,plaster)
+ // Tile expansion joints and narrow floor inlays continue into the unlit bays.
+ for(const z of [.33,3.22]){
+  add(0,-1.176,z,half*2,.004,.024,ink)
+  add(0,-1.176,z+.044,half*2,.004,.012,brass)
+ }
+ for(let i=-7;i<=7;i++){
+  const x=i*pitch
+  for(const step of [-.5,0])add(x+step*pitch,-1.178,1.78,.013,.004,3.55,trim)
+  add(x,2.976,1.78,.112,.2,3.55,trim)
+  add(x,2.87,1.78,.082,.018,1.44,0xffeac9,.6)
+  for(const far of [false,true]){
+   const wall=far?3.55:0,sign=far?-1:1
+   const strip=(dx,y,offset,w,h,d,color,emit)=>add(x+dx,y,wall+sign*offset,w,h,d,color,emit)
+   strip(0,2.9,.095,pitch,.345,.19,trim)
+   strip(0,2.73,.106,pitch,.032,.211,ink)
+   strip(0,2.706,.135,pitch,.016,.028,0xffe4bc,.28)
+   strip(-1.84,.78,.006,.019,3.94,.012,ink)
+   strip(0,2.3,.006,pitch,.018,.012,ink)
+   for(const side of [-1,1]){
+    strip(side*1.365,-1.09,.026,.97,.18,.052,trim)
+    strip(side*1.365,-1.03,.055,.97,.012,.012,ink)
+   }
+   if(far||i!==0){
+    strip(0,.49,.033,1.825,3.34,.064,ink)
+    strip(0,.48,.07,1.757,3.30,.034,i%3?ash:oak)
+    strip(.666,.37,.145,.045,1.19,.075,ink)
+    for(const y of [-.12,.86])strip(.666,y,.104,.043,.051,.074,ink)
+    strip(0,1.31,.092,.055,.055,.012,ink)
+    strip(1.14,.4,.046,.15,.24,.08,ink)
+    strip(1.14,.47,.091,.106,.015,.006,0xff5145,.49)
+    strip(0,-1.168,.042,1.71,.018,.072,brass,i%3===0?.17:.013)
+   }
+   // Offset the near and far lanterns to alternate their pools of light.
+   const at=far?1.36:-1.36
+   strip(at,.77,.012,.595,3.99,.022,oak)
+   for(let j=-3;j<=3;j++)strip(at+j*.083,.77,.035,.037,3.99,.036,trim)
+   strip(at,1.48,.087,.225,.70,.106,ink)
+   strip(at,1.48,.165,.168,.603,.114,0xffd59e,.93)
+   for(const y of [1.215,1.745])strip(at,y,.169,.182,.018,.13,ink)
+   if(Math.abs(i)<=1){
+    const label=paint(288,116,q=>{
+     q.fillStyle='#18191d';q.fillRect(0,0,288,116)
+     q.fillStyle='#d7b78d';q.font='57px monospace';q.textAlign='center'
+     q.fillText(String((far?1804:1803)-2*i),144,78)
+    })
+    const plate=panel(hall,x+at,.91,wall+sign*.062,.41,.165,label)
+    if(far)plate.rotation.y=Math.PI
+   }
+  }
+ }
+ const g=new T.BoxGeometry()
+ g.setAttribute('lamp',new T.InstancedBufferAttribute(Float32Array.from(pieces,p=>p[7]),1))
+ const mat=new T.MeshBasicMaterial()
+ const corridorMesh=new T.InstancedMesh(g,mat,pieces.length)
+ corridorMesh.name='Twilight corridor'
+ for(const [i,[x,y,z,w,h,d,color]] of pieces.entries()){
+  corridorMesh.setMatrixAt(i,new T.Matrix4().makeScale(w,h,d).setPosition(x,y,z))
+  corridorMesh.setColorAt(i,new T.Color(color))
+ }
+ hall.add(corridorMesh)
+ // Analytic pools keep dozens of distant fixtures in a single draw call.
+ // Both the paper shades and their reflected light use the same dimmer.
+ const power={value:new T.Vector3(1,1,0)}
+ mat.onBeforeCompile=shader=>{
+  shader.uniforms.power=power
+  shader.vertexShader='attribute float lamp; varying float emission; varying vec3 place;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+   #include <project_vertex>
+   place=(instanceMatrix*vec4(transformed,1.)).xyz;
+   emission=lamp;`)
+  shader.fragmentShader='uniform vec3 power; varying float emission; varying vec3 place;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+   float side=place.z<1.775 ? -1. : 1.;
+   float wall=min(place.z,3.55-place.z);
+   float dx=mod(place.x-side*1.36+1.85,3.7)-1.85;
+   float row=place.x-dx-side*1.36;
+   float dim=(side<0. && abs(row)<.1) || abs(row+3.7)<.1 ? power.x : power.y;
+   float pool=exp(-2.8*dx*dx-1.9*wall*wall-.85*pow(abs(place.y-1.48),2.));
+   float ceiling=.32*exp(-3.*wall*wall-4.*abs(place.y-2.68));
+   float floorGlow=.16*exp(-3.*dx*dx-1.4*wall*wall-7.*abs(place.y+1.18));
+   float edge=1.-smoothstep(2.2,18.,abs(place.x));
+   vec3 warm=vec3(1.,.69,.44);
+   vec3 light=vec3(.068,.079,.119)+dim*warm*(pool*1.28+ceiling+floorGlow);
+   light+=power.z*vec3(.24,.27,.33)*exp(-.85*place.x*place.x-1.2*place.z*place.z);
+   outgoingLight=mix(vec3(.0014,.0016,.0024),outgoingLight*(light+emission*dim),edge*edge);
+   #include <opaque_fragment>`)
+ }
+ const warm=new T.PointLight(0xffd2a0,2.1,3.8,2)
+ warm.position.set(-1.36,1.5,.39)
+ hall.add(warm)
+ hall.userData.update=t=>{
+  const phase=t%7.2
+  const dip=(a,b)=>T.MathUtils.smoothstep(phase,a,a+.055)*(1-T.MathUtils.smoothstep(phase,b,b+.065))
+  const flicker=.76+.05*Math.sin(t*3)-.55*dip(.53,.67)-.32*dip(.86,.94)
+  power.value.set(flicker,.86+.05*Math.sin(t*1.46),Math.sin(hinge.rotation.y))
+  warm.intensity=2.3*flicker
+ }
+ hall.userData.update(0)
+}
 export function doorControls(canvas){
  const reader=scene.getObjectByName('Card reader'),lens=scene.getObjectByName('Peephole')
  const hall=scene.getObjectByName('Landing')
