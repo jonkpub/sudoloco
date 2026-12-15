@@ -1,0 +1,9 @@
+node_modules/
+frames/
+output/
+rune
+dist/
+assets.bin
+__pycache__/
+Rainroom.html
+*.blend1
