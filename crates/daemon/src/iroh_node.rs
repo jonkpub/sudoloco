@@ -531,12 +531,7 @@ async fn handle_lane_message(
         IrohMessage::Hello { peer_name, protocol_version } => {
             debug!(?lane, "hello from {peer_name} (protocol v{protocol_version})");
             if lane == IrohLane::Auth && can_receive_activity(ctx, peer_hex) {
-                let status = IrohMessage::HostStatus {
-                    view_only: std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1"),
-                    armed: !ctx.disarmed(), rules: Box::new(ctx.rules()),
-                    phone_token: ctx.worker.as_ref().and_then(|_| std::env::var("SUDO_TOUCH_PHONE_TOKEN").ok()),
-                };
-                return sink.send(&status).await;
+                return sink.send(&host_status(ctx)).await;
             }
             Ok(())
         }
@@ -568,7 +563,13 @@ async fn handle_lane_message(
                 _ => (None, None),
             };
             if lane != IrohLane::Auth || !can_receive_activity(ctx, peer_hex) { return Ok(()); }
-            let Some(worker) = &ctx.worker else { return Ok(()); };
+            let Some(worker) = &ctx.worker else {
+                // Direct mode delivers live events without a history store. A
+                // missing reply would look like a network failure to the PWA.
+                return sink.send(&IrohMessage::FeedHistory {
+                    notifications: vec![], audits: vec![], next: None,
+                }).await;
+            };
             let key = ctx.e2ee_key();
             let (notifications, audits) = tokio::join!(
                 worker.history_page::<sudo_touch_protocol::DesktopNotification>("notifications", &key, cursors.0),
@@ -618,10 +619,10 @@ async fn handle_lane_message(
                 }
             }
         }
-        IrohMessage::ApproveWebAuthn { .. } | IrohMessage::DenyRequest { .. } => {
+        IrohMessage::ApproveWebAuthn { .. } | IrohMessage::ReplyRequest { .. } | IrohMessage::DenyRequest { .. } => {
             let request_id = match &msg {
                 IrohMessage::ApproveWebAuthn { request_id, .. } => request_id.clone(),
-                IrohMessage::DenyRequest { request_id, .. } => request_id.clone(),
+                IrohMessage::ReplyRequest { request_id, .. } | IrohMessage::DenyRequest { request_id, .. } => request_id.clone(),
                 _ => unreachable!(),
             };
             if lane != IrohLane::Auth {
@@ -878,7 +879,8 @@ async fn handle_lane_message(
             .await
         }
         // ---- Phase 4: VM teleport ----
-        IrohMessage::VmTeleport { .. } | IrohMessage::VmResume { .. } => Ok(()),
+        IrohMessage::VmTeleport { .. } | IrohMessage::VmResume { .. }
+        | IrohMessage::VmReply { .. } => Ok(()),
         // Host-side or device-bound messages that make no sense inbound:
         IrohMessage::HostStatus { .. }
         | IrohMessage::HostNotification { .. }
@@ -1039,6 +1041,15 @@ async fn serve_context_fetch(
         "context fetch served straight from the live cache"
     );
     Ok(())
+}
+
+pub(crate) fn host_status(ctx: &Ctx) -> IrohMessage {
+    IrohMessage::HostStatus {
+        view_only: std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1"),
+        armed: !ctx.disarmed(),
+        rules: Box::new(ctx.rules()),
+        phone_token: ctx.worker.as_ref().and_then(|_| std::env::var("SUDO_TOUCH_PHONE_TOKEN").ok()),
+    }
 }
 
 pub(crate) fn can_receive_activity(ctx: &Ctx, peer: &str) -> bool {
@@ -1421,6 +1432,24 @@ mod tests {
         expected.app_rules.insert("Mail".into(), sudo_touch_protocol::AppRule::Priority);
         assert_eq!(crate::state::State::load(&ctx.state_path).unwrap().rules, expected);
         assert!(matches!(replies.first(), Some(IrohMessage::DeliverySaved { .. })));
+
+        // A direct-only host returns an empty page, exclusively on a paired auth lane.
+        for (lane, peer, allowed) in [
+            (IrohLane::Auth, peer_hex.as_str(), true),
+            (IrohLane::Auth, "unknown", false),
+            (IrohLane::Stream, peer_hex.as_str(), false),
+        ] {
+            let mut history = vec![];
+            handle_lane_message(&ctx, lane, peer, &mut ReplySink::Buffer(&mut history),
+                IrohMessage::FeedHistoryRequest).await.unwrap();
+            if allowed {
+                assert!(matches!(history.as_slice(),
+                    [IrohMessage::FeedHistory { notifications, audits, next: None }]
+                    if notifications.is_empty() && audits.is_empty()));
+            } else {
+                assert!(history.is_empty());
+            }
+        }
 
         // 1. VaultRpc on the Auth lane is strictly refused.
         let mut out = Vec::new();

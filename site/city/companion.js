@@ -1,5 +1,4 @@
-// Monochrome companion for the desk demo. Its controls only send fixed event
-// names. All guest text below is a local description of a known exercise.
+import { compose, messageLimit } from "../decision.js";
 const paths = {
   peek: "M1.5 12Q12 -4 22.5 12Q12 28 1.5 12ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0Z",
   shell: "m4 5 7 7-7 7M13 19h7",
@@ -123,6 +122,10 @@ const styles = `<style>
   main {flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; overscroll-behavior:contain; display:flex; flex-direction:column; gap:12px; padding-bottom:3px}
   main::-webkit-scrollbar {display:none}
   main>* {flex-shrink:0}
+  .message {width:100%; color:inherit; background:#101010; padding:10px; border-radius:10px; border:1px solid #666; font:inherit; font-size:16px; resize:vertical; user-select:text}
+  .actions {gap:5px}
+  .actions button {font-size:14px}
+  .actions button:disabled {opacity:.5}
   .panel {background:#191919; border:1px solid #ffffff0e; border-radius:21px; overflow:hidden}
   .pad {padding:15px; display:grid; gap:13px}
   .row {width:100%; padding:10px 13px; min-height:46px; border-radius:0; text-align:left; gap:10px; font-weight:400}
@@ -171,6 +174,7 @@ export function mountCompanion(el, send, getDisplay) {
     ready = false,
     screenPrivate = false,
     decision = "",
+    draft = "",
     timer,
     disposed = false;
   const history = [],
@@ -192,8 +196,11 @@ export function mountCompanion(el, send, getDisplay) {
       return `<section class="panel pad">
       <div class="line">${icon("vault")} <h3>Approve this demo request?</h3></div>
       <pre>$ sudoloco request\n<i>sudoloco-test · Demo only</i></pre>
-      <div class="controls">${button("approve", "Approve", icon("check") + "Approve", "primary", lock)}
-      ${button("deny", "Deny", "Deny", "", lock)}</div></section>`;
+      <textarea class="message" rows="2" maxlength="${messageLimit}" aria-label="Message to agent" placeholder="Message to agent…" ${lock}></textarea>
+      <small>Reply sends a message without approving. Use demo data only.</small>
+      <div class="controls actions">${button("approve", "Approve", "Approve", "primary", lock)}
+      ${button("reply", "Reply", "Reply", "", lock || (!compose("reply", draft) ? "disabled" : ""))}
+      ${button("deny", "Decline", "Decline", "", lock)}</div></section>`;
     }
     const pending = decision === "waiting";
     const status = pending
@@ -392,6 +399,18 @@ export function mountCompanion(el, send, getDisplay) {
               .join("")}</nav>`
           : ""
       }<div class="bar"></div>`;
+    const message = dom.querySelector(".message");
+    if (message) {
+      message.value = draft;
+      message.oninput = () => {
+        draft = message.value;
+        dom.querySelector('[data-action="reply"]').disabled = !compose(
+          "reply",
+          draft,
+        );
+      };
+      message.onkeydown = (event) => event.stopPropagation();
+    }
     if (!reset) {
       dom.querySelector("main").scrollTop = oldScroll;
       if (focused)
@@ -439,11 +458,12 @@ export function mountCompanion(el, send, getDisplay) {
       decision = "waiting";
       signal = "request";
     } else if (
-      (key === "approve" || key === "deny") &&
+      ["approve", "reply", "deny"].includes(key) &&
       decision === "request"
     ) {
+      signal = compose(key, draft);
+      if (!signal) return;
       decision = "sending";
-      signal = key;
     }
     render(previous !== page);
     if (signal) send(signal);
@@ -464,16 +484,24 @@ export function mountCompanion(el, send, getDisplay) {
       active = event;
       if (page !== "peek") return;
     } else if (event === "request") {
+      draft = "";
       decision = "request";
       page = "activity";
       filter = "All";
-    } else if (event === "approved" || event === "denied") {
-      decision = event === "approved" ? "Approved" : "Denied";
+    } else if (["approved", "replied", "denied"].includes(event)) {
+      draft = "";
+      decision = {
+        approved: "Approved",
+        replied: "Replied",
+        denied: "Declined",
+      }[event];
       history.unshift([decision, "sudoloco request"]);
       if (history.length > 12) history.pop();
       if (page === "activity") filter = "Requests";
     } else return;
-    render(event === "request" || event === "approved" || event === "denied");
+    render(
+      event === "request" || ["approved", "replied", "denied"].includes(event),
+    );
   }
   dom.addEventListener("click", click);
   render();

@@ -16,6 +16,27 @@ Approve Linux `sudo` requests from your phone with a passkey. View the requestin
 
 ---
 
+## Respond to an agent
+
+Open a request in Activity and enter up to 280 characters in **Message to agent**.
+Each request keeps its own draft. The message is plain text. Avoid secrets because
+sudo feedback appears in the requesting terminal and the signed audit record.
+
+- **Approve** lets the request proceed. A sudo approval still requires your passkey.
+- **Reply** requires a message and closes the request without granting access.
+  Ask for a diff or a revised plan. The agent must submit a new request to proceed.
+- **Decline** rejects the request. Include a reason if useful.
+
+For `sudo-touchd vm-gate`, a reply returns
+`{"decision":"reply","approved":false,"message":"Show me the diff"}`
+on stdout without resuming the script. Approve and Decline with a message
+return the same fields plus the script output in `result`. Without a message,
+these two actions keep the original script output. Treat feedback as data.
+For sudo, the PAM helper writes feedback to the controlling terminal when
+available. A caller must read that output to see the feedback. Existing local
+authentication fallback still applies. Update the phone app, daemon and PAM
+helper together to use this flow.
+
 ## Why Two Planes?
 
 `sudoloco` separates **live authority** from **background reachability** using two communication paths. The phone must trust the origin serving the PWA.

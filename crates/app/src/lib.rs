@@ -17,14 +17,16 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", site_preview))]
+mod showcase;
 pub mod state;
 pub mod theme;
 pub mod ui;
 
 /// Browser JS bridge (WebAuthn / Web Push / WebCrypto) and the iroh wasm client.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(site_preview)))]
 pub mod bridge;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(site_preview)))]
 pub mod net_wasm;
 
 pub use state::{App, SCENES};
@@ -42,7 +44,11 @@ pub fn spec() -> rune::AppSpec<App> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", site_preview))]
+    {
+        rune::App::new(spec()).init(showcase::initial).run();
+    }
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     {
         let app = rune::App::new(spec());
         // The state constructor captures the app handle so the spawned iroh

@@ -59,9 +59,9 @@ if ! $dry_run && grep -qF sudo-touch-pam "$pam_file" && ! grep -Fxq "$pam_line" 
     exit 1
 fi
 
-agent_features=""
+deadbolt=0
 if $with_deadbolt; then
-    agent_features="--features deadbolt-plugin"
+    deadbolt=1
 fi
 
 echo "==> sudo-touch-v2 installer (dry_run=${dry_run}, prefix=${prefix}, user=${target_user}, deadbolt=${with_deadbolt})"
@@ -72,17 +72,23 @@ if [[ -e "$prefix/sudoloco" || -L "$prefix/sudoloco" ]] && [[ $(readlink "$prefi
 fi
 
 echo "==> 1/5 Building release binaries"
-run_step "cd \"$root\" && CARGO_PROFILE_DEV_DEBUG=0 cargo build --release -p sudo-touch-pam -p sudo-touchd"
-run_step "cd \"$root\" && CARGO_PROFILE_DEV_DEBUG=0 cargo build --release -p sudo-touch-agent ${agent_features}"
+if $dry_run; then
+    build_dir=/tmp/sudoloco-build-preview
+    echo "[dry-run] DEADBOLT=$deadbolt python3 $root/scripts/casket-build.py $build_dir/result"
+else
+    build_dir=$(mktemp -d)
+    trap 'rm -rf -- "$build_dir"' EXIT
+    DEADBOLT=$deadbolt PROFILE=release python3 "$root/scripts/casket-build.py" "$build_dir/result"
+fi
 
 echo "==> 2/5 Installing binaries to ${prefix}"
 run_step "sudo install -d -m 0755 \"${prefix}\""
-run_step "sudo install -m 0755 \"$root/target/release/sudo-touch-pam\" \"${prefix}/sudo-touch-pam\""
-run_step "sudo install -m 0755 \"$root/target/release/sudo-touchd\" \"${prefix}/sudo-touchd\""
+run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touch-pam\" \"${prefix}/sudo-touch-pam\""
+run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touchd\" \"${prefix}/sudo-touchd\""
 if [[ ! -L "$prefix/sudoloco" ]]; then
     run_step "sudo ln -sT sudo-touchd \"$prefix/sudoloco\""
 fi
-run_step "sudo install -m 0755 \"$root/target/release/sudo-touch-agent\" \"${prefix}/sudo-touch-agent\""
+run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touch-agent\" \"${prefix}/sudo-touch-agent\""
 
 echo "==> 3/5 Preparing state directories & default environment file (${env_file})"
 run_step "sudo install -d -m 0700 /var/lib/sudo-touch"

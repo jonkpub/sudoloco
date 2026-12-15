@@ -55,7 +55,7 @@ fn host_addr(id: iroh::EndpointId) -> Result<EndpointAddr, String> {
 use iroh::endpoint::{Connection, PathId};
 
 use crate::bridge;
-use crate::state::{App, Link, PendingSudo};
+use crate::state::{App, Link, PendingSudo, RequestKey, Response};
 
 thread_local! {
     /// The Remote Input opt-in, mirrored from the UI toggle so the net task can
@@ -74,8 +74,8 @@ pub fn change_delivery(net: &NetHandle, change: sudo_touch_protocol::DeliveryCha
 
 enum Cmd {
     Delivery(sudo_touch_protocol::DeliveryChange),
-    Approve { request_id: String, challenge_b64: String },
-    Deny { request_id: String, reason: Option<String> },
+    Approve { request_id: String, challenge_b64: String, message: Option<String> },
+    Respond(RequestKey, Box<IrohMessage>),
     VaultUnlock,
     VaultLock,
     Vault { action: String, payload: String },
@@ -89,8 +89,6 @@ enum Cmd {
     ShellOpen { session_id: String, cols: u16, rows: u16, command: Option<String> },
     ShellInput { session_id: String, data_b64: String },
     ShellClose { session_id: String },
-    /// Phase 4: resume or abort a paused `psychoscript` VM gate.
-    VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
     Ping,
 }
 
@@ -429,43 +427,28 @@ async fn run(
             cmd = rx.recv() => match cmd { Some(c) => c, None => break },
         };
         match cmd {
-            Cmd::Approve { request_id, challenge_b64 } => {
-                // Face ID first: the assertion is produced by the browser's
-                // platform authenticator, then shipped strictly over the auth lane.
-                let assertion = bridge::webauthn_assert(&challenge_b64, &node_id).await;
-                let msg = match assertion {
-                    Ok(json) => {
-                        let fields: serde_json::Value =
-                            serde_json::from_str(&json).map_err(|e| format!("assertion: {e}"))?;
-                        IrohMessage::ApproveWebAuthn {
-                            request_id,
+            Cmd::Approve { request_id, challenge_b64, message } => {
+                let key = RequestKey::Sudo(request_id.clone());
+                let fields = bridge::webauthn_assert(&challenge_b64, &node_id).await
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string()));
+                match fields {
+                    Ok(fields) => {
+                        let msg = IrohMessage::ApproveWebAuthn {
+                            request_id, message,
                             credential_id: fields["credentialId"].as_str().unwrap_or_default().into(),
                             authenticator_data_b64: fields["authenticatorData"].as_str().unwrap_or_default().into(),
                             client_data_json_b64: fields["clientDataJSON"].as_str().unwrap_or_default().into(),
                             signature_b64: fields["signature"].as_str().unwrap_or_default().into(),
-                        }
+                        };
+                        send_response(&app, &auth_conn, key, &msg).await;
                     }
-                    Err(e) => {
-                        app.update(move |s, tx| {
-                            if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
-                                p.approving = false;
-                            }
-                            s.show_toast(format!("Face ID cancelled: {e}"));
-                            tx.instant();
-                        });
-                        continue;
-                    }
-                };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
+                    Err(e) => app.update(move |s, tx| {
+                        s.finish_response(&key, false, format!("Passkey cancelled: {e}"));
+                        tx.instant();
+                    }),
                 }
             }
-            Cmd::Deny { request_id, reason } => {
-                let msg = IrohMessage::DenyRequest { request_id, reason };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
-                }
-            }
+            Cmd::Respond(key, msg) => send_response(&app, &auth_conn, key, &msg).await,
             Cmd::ContextFetch { request_id } => {
                 let msg = IrohMessage::ContextFetch { request_id: request_id.clone() };
                 match exchange(&auth_conn, &msg, 12 << 20).await {
@@ -483,12 +466,6 @@ async fn run(
                         s.show_toast("No capture available from this host");
                         tx.instant();
                     }),
-                }
-            }
-            Cmd::VmResume { vm_id, snapshot_b64, approved, reason } => {
-                let msg = IrohMessage::VmResume { vm_id, snapshot_b64, approved, reason };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
                 }
             }
             Cmd::Delivery(change) => {
@@ -788,6 +765,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::PendingRequests { requests } => {
             let now = bridge::now_secs();
             app.update(move |s, tx| {
+                let mut previous = std::mem::take(&mut s.pending);
                 s.pending = requests
                     .into_iter()
                     .filter(|r| r.expires_at > now && !s.audit.iter().any(|a| a.record.request.id == r.id))
@@ -795,7 +773,10 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                         seconds_left: (request.expires_at.saturating_sub(now))
                             .min(60) as u32,
                         screenshot_revealed: false,
-                        approving: false,
+                        draft: previous.iter_mut().find(|p| p.request.id == request.id
+                            && p.request.host_id == request.host_id
+                            && p.request.webauthn_challenge_b64 == request.webauthn_challenge_b64)
+                            .map(|p| std::mem::take(&mut p.draft)).unwrap_or_default(),
                         context: crate::state::ContextFetch::default(),
                         request,
                     })
@@ -806,22 +787,8 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 tx.instant();
             });
         }
-        IrohMessage::DecisionResult { request_id, accepted, message } => {
-            app.update(move |s, tx| {
-                if accepted {
-                    s.deny_note.text.clear();
-                } else if let Some(p) = s.pending.iter_mut().find(|p| p.request.id == request_id) {
-                    p.approving = false;
-                }
-                s.sync_app_badge();
-                s.show_toast(if accepted {
-                    message
-                } else {
-                    format!("Rejected — {message}")
-                });
-                tx.instant();
-            });
-        }
+        // Only the matching request stream can acknowledge an in-flight response.
+        IrohMessage::DecisionResult { .. } => {}
         IrohMessage::VaultSessionState { unlocked, expires_in_secs, message } => {
             app.update(move |s, tx| {
                 if !unlocked { s.vault.clear(); }
@@ -890,7 +857,9 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::VmTeleport { vm_id, title, snapshot_b64, metadata_json } => {
             let reason = vm_gate_reason(&metadata_json, &title);
             app.update(move |s, tx| {
+                if s.vm_gates.iter().any(|g| g.vm_id == vm_id) { return; }
                 s.vm_gates.push(crate::state::VmGate {
+                    draft: Default::default(),
                     vm_id,
                     title,
                     reason,
@@ -997,14 +966,44 @@ pub fn stream_input_event(json: &str) {
 
 // # UI-side entry points (called from `state.rs` handlers)
 
-/// Approve a pending request with a Face ID assertion.
-pub fn approve(net: NetHandle, request_id: String, challenge_b64: String) {
-    let _ = net.tx.send(Cmd::Approve { request_id, challenge_b64 });
+pub fn respond(net: &NetHandle, app: &App, key: RequestKey, action: Response, message: Option<String>) -> bool {
+    let msg = match &key {
+        RequestKey::Sudo(id) => match action {
+            Response::Approve => {
+                let Some(p) = app.pending.iter().find(|p| p.request.id == *id) else { return false };
+                return net.tx.send(Cmd::Approve {
+                    request_id: id.clone(), challenge_b64: p.request.webauthn_challenge_b64.clone(), message,
+                }).is_ok();
+            }
+            Response::Reply => IrohMessage::ReplyRequest { request_id: id.clone(), message: message.unwrap_or_default() },
+            Response::Decline => IrohMessage::DenyRequest { request_id: id.clone(), reason: message },
+        },
+        RequestKey::Gate(id) if action == Response::Reply =>
+            IrohMessage::VmReply { vm_id: id.clone(), message: message.unwrap_or_default() },
+        RequestKey::Gate(id) => {
+            let Some(gate) = app.vm_gates.iter().find(|g| g.vm_id == *id) else { return false };
+            IrohMessage::VmResume { vm_id: id.clone(), snapshot_b64: gate.snapshot_b64.clone(),
+                approved: action == Response::Approve, reason: message }
+        }
+    };
+    net.tx.send(Cmd::Respond(key, Box::new(msg))).is_ok()
 }
 
-/// Deny a pending request with an optional sanitized note — never needs the authenticator.
-pub fn deny(net: NetHandle, request_id: String, reason: Option<String>) {
-    let _ = net.tx.send(Cmd::Deny { request_id, reason });
+async fn send_response(app: &rune::AppHandle<App>, conn: &Connection, key: RequestKey, msg: &IrohMessage) {
+    let id = match &key { RequestKey::Gate(id) | RequestKey::Sudo(id) => id };
+    let reply = tokio::select! {
+        result = request(conn, msg) => result.ok().flatten(),
+        _ = bridge::sleep(8000.0) => None,
+    };
+    let (accepted, status) = match reply {
+        Some(IrohMessage::DecisionResult { request_id, accepted, message }) if &request_id == id =>
+            (accepted, if accepted { message } else { format!("Rejected — {message}") }),
+        _ => (false, "No confirmation. Check the host before retrying.".into()),
+    };
+    app.update(move |s, tx| {
+        s.finish_response(&key, accepted, status);
+        tx.instant();
+    });
 }
 
 /// Request a Face ID WebAuthn challenge + unlock on `/sudo-touch/vault/1`.
@@ -1185,22 +1184,6 @@ pub fn subscribe_push_in_app(app: rune::AppHandle<App>) {
                 });
             }
         }
-    });
-}
-
-/// Phase 4: resume (Face ID) or abort a paused psychoscript VM gate.
-pub fn vm_resume(
-    net: NetHandle,
-    vm_id: String,
-    snapshot_b64: String,
-    approved: bool,
-    reason: Option<String>,
-) {
-    let _ = net.tx.send(Cmd::VmResume {
-        vm_id,
-        snapshot_b64,
-        approved,
-        reason,
     });
 }
 

@@ -8,7 +8,9 @@
 //!   fallback re-encoded through the `image` crate — and downscales oversized
 //!   captures to a compact JPEG so `ContextResponse` payloads stay small.
 
+#[cfg(not(target_os = "macos"))]
 use std::process::Stdio;
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
 use sudo_touch_protocol::{NotificationRules, ScreenshotMode, WindowContext};
@@ -20,6 +22,7 @@ pub const MAX_EDGE_PX: u32 = 1280;
 /// Captures larger than this are downscaled and re-encoded to JPEG.
 pub const REENCODE_ABOVE_BYTES: usize = 900 * 1024;
 /// grim must finish within this budget or the response carries no image.
+#[cfg(not(target_os = "macos"))]
 const GRIM_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What a `ContextRequest` should actually capture, after all policy inputs.
@@ -162,6 +165,9 @@ pub async fn capture(decision: &CaptureDecision) -> anyhow::Result<Option<Vec<u8
 /// Run `grim` with the given argv. Shared with the Phase 3 live-peek
 /// stream. `Ok(None)` on every graceful failure (missing binary, non-zero
 /// exit, empty output, timeout).
+#[cfg(target_os = "macos")]
+pub(crate) use crate::macos::capture as run_grim;
+#[cfg(not(target_os = "macos"))]
 pub(crate) async fn run_grim(args: &[String]) -> anyhow::Result<Option<Vec<u8>>> {
     let run = tokio::process::Command::new("grim")
         .args(args)

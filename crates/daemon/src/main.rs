@@ -64,7 +64,9 @@ enum Command {
     Reset,
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
     /// suspended VM to a paired device (iroh plane + blind push wake), wait
-    /// for its Face ID verdict, resume, and print the resumed JSON result.
+    /// for a decision and print JSON. A reply stops the script. Decisions
+    /// with messages return decision, approved, message, and an optional
+    /// script result. Without a message, stdout is the original script result.
     VmGate {
         /// Path to the psychoscript gate program to run.
         #[arg(long)]
@@ -106,7 +108,7 @@ async fn main() -> anyhow::Result<()> {
 
 /// `sudo-touchd vm-gate --script <path> --title <title>`: run the gate
 /// program, teleport the suspended VM state to a paired device, wait for the
-/// verified resume, and print the resumed JSON result on stdout.
+/// device response, and print its JSON result on stdout.
 async fn vm_gate(cfg: Config, script: PathBuf, title: String, timeout_secs: u64) -> anyhow::Result<()> {
     let hostname = cfg
         .hostname_override

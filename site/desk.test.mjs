@@ -123,8 +123,20 @@ async function checkShell(desktop, phone, touch) {
 async function decide(desktop, phone, key, touch) {
   await action(phone, "request", touch);
   await status(phone, ".panel", /Approve this demo request/);
+  const input = phone.getByRole("textbox", { name: "Message to agent" });
+  assert.equal(await input.inputValue(), "");
+  const reply = phone.getByRole("button", { name: "Reply", exact: true });
+  assert.equal(await reply.isDisabled(), true);
+  await input.fill("   ");
+  assert.equal(await reply.isDisabled(), true);
+  const note = "Check diff · " + key;
+  await input.fill(note);
+  assert.equal(await reply.isEnabled(), true);
   await action(phone, key, touch);
-  const result = key === "approve" ? /approved/i : /denied/i;
+  const result = { approve: /approved/i, reply: /replied/i, deny: /declined/i }[
+    key
+  ];
+  await status(desktop, "#deskNotice", note);
   await status(phone, '[data-action="request"]', result);
   await status(desktop, "#deskNotice", result);
 }
@@ -221,6 +233,8 @@ try {
   await status(laptop, "#linkPhone", /Pair again/);
   await action(phone, "activity", true);
   step = "send a demo denial over the relay";
+  await decide(laptop, phone, "reply", true);
+  await phone.waitForTimeout(700);
   await decide(laptop, phone, "deny", true);
   step = "close the desktop and check the paired phone disconnects";
   await press(laptop, "#leaveDesk");

@@ -240,6 +240,24 @@ impl Link {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response { Approve, Reply, Decline }
+
+#[derive(Clone, Debug)]
+pub struct DecisionDraft {
+    pub message: TextEdit,
+    pub sending: Option<Response>,
+}
+
+impl Default for DecisionDraft {
+    fn default() -> Self {
+        Self { message: TextEdit::new(""), sending: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum RequestKey { Sudo(String), Gate(String) }
+
 /// One live `sudo` challenge on the Feed tab.
 #[derive(Clone, Debug)]
 pub struct PendingSudo {
@@ -248,8 +266,7 @@ pub struct PendingSudo {
     pub seconds_left: u32,
     /// Tap-to-reveal screenshot privacy guard.
     pub screenshot_revealed: bool,
-    /// Set while a WebAuthn assertion is being produced/verified.
-    pub approving: bool,
+    pub draft: DecisionDraft,
     /// Phase 2: reassembly state of the capture fetched directly over iroh
     /// (`ContextFetch` → `ContextBlob` chunks), skipping R2 entirely.
     pub context: ContextFetch,
@@ -302,7 +319,7 @@ impl ContextFetch {
 
     /// Simulates an instant direct fetch, for native previews and tests (the
     /// browser build gets real chunks over iroh instead).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn simulate_complete(&mut self, mime: &str, bytes: usize) {
         self.mime = Some(mime.to_string());
         self.total_chunks = 1;
@@ -352,8 +369,9 @@ impl Default for StreamState {
 /// Phase 4: one paused `psychoscript` VM gate teleported from the host
 /// (`IrohMessage::VmTeleport`). The snapshot resumes on the host — with the
 /// Face ID decision — through `IrohMessage::VmResume`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct VmGate {
+    pub draft: DecisionDraft,
     pub vm_id: String,
     pub title: String,
     /// The gate's own `requestApproval(reason)` string.
@@ -430,11 +448,11 @@ pub enum Pull {
 #[derive(Default)]
 pub struct Inbox {
     pub icons: BTreeMap<(String,String), rune::Image>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub earlier: BTreeMap<String, tokio::sync::mpsc::Sender<()>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub latest: BTreeMap<String, tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<bool>>>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub refreshing: Vec<tokio::sync::oneshot::Receiver<bool>>,
     pub pour_time: f32,
     pub pull_distance: std::rc::Rc<std::cell::Cell<f32>>,
@@ -450,15 +468,15 @@ impl Inbox {
         self.marks.get(key).is_some_and(|m| m.archived)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     fn storage() -> Option<web_sys::Storage> { web_sys::window()?.local_storage().ok()? }
 
     fn save(&self) -> bool {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         return Self::storage().is_some_and(|db| {
             serde_json::to_string(&self.marks).is_ok_and(|v| db.set_item("sl.feed.marks.v1", &v).is_ok())
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         true
     }
 }
@@ -574,8 +592,6 @@ pub struct App {
 
     // Feed
     pub pending: Vec<PendingSudo>,
-    /// Optional note attached when tapping Deny (sent to terminal stderr / audit).
-    pub deny_note: TextEdit,
     pub feed: Vec<FeedRow>,
     /// Pending summaries on non-selected connections. Only the primary lane can decide.
     pub other_requests: BTreeMap<String, Vec<(String, String, u64)>>,
@@ -643,9 +659,9 @@ pub struct App {
     pub policy_edit: TextEdit,
 
     /// The live iroh client + app handle, on the browser build.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub net: Option<crate::net_wasm::NetHandle>,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub app_handle: Option<rune::AppHandle<App>>,
 
     // Presentation
@@ -754,12 +770,13 @@ pub fn sample() -> App {
         ),
         seconds_left: 52,
         screenshot_revealed: false,
-        approving: false,
+        draft: DecisionDraft::default(),
         context: ContextFetch::default(),
     }];
 
     // Phase 4: one paused psychoscript VM gate teleported from the host.
     let vm_gates = vec![VmGate {
+        draft: DecisionDraft::default(),
         vm_id: "vm-nginx-rollout".into(),
         title: "Nginx rolling restart".into(),
         reason: "Restart nginx on workstation (gate 1 of 3)".into(),
@@ -867,7 +884,6 @@ pub fn sample() -> App {
         active_host_idx: 0,
         host_switcher_sheet: rune_kit::SheetState::new(),
         pending,
-        deny_note: TextEdit::new(""),
         feed,
         inbox: Inbox::default(),
         feed_filter: FeedFilter::All,
@@ -938,9 +954,9 @@ pub fn sample() -> App {
         live_peek_sheet: rune_kit::SheetState::new(),
         vm_gates,
         policy_edit: TextEdit::new(SAMPLE_POLICY_SCRIPT),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         net: None,
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         app_handle: None,
         toast: None,
         beats: Default::default(),
@@ -1050,7 +1066,7 @@ impl App {
         s.link = Link::Offline { fail_fast: true };
         s.pending.clear();
         s.feed.clear();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(v) = Inbox::storage().and_then(|db| db.get_item("sl.feed.marks.v1").ok().flatten()) {
             s.inbox.marks = serde_json::from_str(&v).unwrap_or_default();
         }
@@ -1069,7 +1085,7 @@ impl App {
         s
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub fn with_handle(handle: rune::AppHandle<App>) -> Self {
         let mut s = Self::unpaired();
         s.app_handle = Some(handle.clone());
@@ -1117,9 +1133,9 @@ impl App {
 
     pub fn packet_age(&self, node: &str) -> Option<f64> {
         let last = *self.beats.get(node)?;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         let now = crate::bridge::now_fractional();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         let now = SAMPLE_NOW as f64;
         let age = now - last;
         (0.0..2.0).contains(&age).then_some(age)
@@ -1171,13 +1187,15 @@ impl App {
         let previous = s.clock;
         s.clock += dt;
         let mut changed = s.advance_deal(dt as f32) || moving;
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        { changed |= crate::showcase::pump(s); }
         let visible_feed = s.tab == Tab::Feed && !s.devices_open && !s.shell_sheet.is_open()
             && !s.live_peek_sheet.is_open() && !s.pair_sheet.is_open() && !s.host_switcher_sheet.is_open();
         if !visible_feed && s.inbox.pull.get() != Pull::Loading {
             s.inbox.pull.set(Pull::Idle);
         } else if s.inbox.pull.get() == Pull::Released {
             s.inbox.pull.set(Pull::Idle);
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
             if s.inbox.refreshing.is_empty() {
                 for channel in s.inbox.latest.values() {
                     let (done, result) = tokio::sync::oneshot::channel();
@@ -1192,7 +1210,7 @@ impl App {
             s.inbox.pour_time = 0.;
             changed = true;
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if !s.inbox.refreshing.is_empty() {
             let mut failed = false;
             s.inbox.refreshing.retain_mut(|result| match result.try_recv() {
@@ -1260,13 +1278,13 @@ impl App {
                 changed = true;
             }
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         for rows in s.other_requests.values_mut() {
             let count = rows.len();
             rows.retain(|r| r.2 > crate::bridge::now_secs());
             changed |= rows.len() != count;
         }
-        if cfg!(target_arch = "wasm32") && s.pending.iter().any(|p| p.seconds_left == 0) {
+        if cfg!(all(target_arch = "wasm32", not(site_preview))) && s.pending.iter().any(|p| p.seconds_left == 0) {
             s.pending.retain(|p| p.seconds_left > 0);
             s.sync_app_badge();
             changed = true;
@@ -1274,12 +1292,12 @@ impl App {
         if s.stream.active {
             // The browser build receives real `StreamFrame`s over iroh; native
             // previews simulate the flowing stream locally.
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), site_preview))]
             if s.stream.blocked_reason.is_none() {
                 s.stream.frame_seq += u64::from(s.stream.fps.max(1));
                 changed = true;
             }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
             if s.stream.blocked_reason.is_none() {
                 let painted = crate::bridge::paint_count() as u64;
                 s.peek_idle = if painted == s.stream.tick_seq { s.peek_idle.saturating_add(1) } else { 0 };
@@ -1370,6 +1388,7 @@ impl App {
             (true, DecisionMethod::LocalFingerprint) => "Approved by local fingerprint",
             (true, DecisionMethod::FaceIdIroh) => "Approved by phone passkey",
             (true, _) => "Approved",
+            (_, DecisionMethod::Replied) => "Replied without approval",
             (_, DecisionMethod::DeniedByUser) => "Declined on phone",
             (_, DecisionMethod::Timeout) => "Approval expired",
             _ => "No sudoLoco approval",
@@ -1512,7 +1531,7 @@ impl App {
 
     /// Push `badge_count()` to `navigator.setAppBadge` and the service worker.
     pub fn sync_app_badge(&self) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         crate::bridge::set_app_badge(self.badge_count());
     }
 
@@ -1532,13 +1551,13 @@ impl App {
     }
 
     pub fn delivery(&mut self, change: sudo_touch_protocol::DeliveryChange) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if self.link.is_direct() && self.net.as_ref().is_some_and(|n| crate::net_wasm::change_delivery(n, change)) {
             self.show_toast("Saving…");
         } else {
             self.show_toast("Connect to this computer to change delivery");
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         change.apply(&mut self.rules);
     }
 
@@ -1588,7 +1607,7 @@ impl App {
 
     /// Re-check standalone PWA status (browser build) and report readiness.
     pub fn refresh_pwa_status(&mut self) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             self.pwa_installed = crate::bridge::is_standalone_pwa();
         }
@@ -1599,7 +1618,7 @@ impl App {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub fn pair_from_input(&mut self) {
         if self.pairing_busy { return; }
         match parse_pairing_payload(&self.pair_input.text) {
@@ -1612,7 +1631,7 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn pair_from_input(&mut self) {
         match self.apply_pairing_text() {
             Ok((_, _, name)) => {
@@ -1624,7 +1643,7 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     fn apply_pairing_text(&mut self) -> Result<(String, String, String), String> {
         let parsed = parse_pairing_payload(&self.pair_input.text)?;
         let node = parsed.node_id.trim().to_ascii_lowercase();
@@ -1652,7 +1671,7 @@ impl App {
     }
 
     pub fn scan_qr(&mut self, _origin: [f32; 2]) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(handle) = self.app_handle.clone() {
             crate::net_wasm::scan_qr_into_app(handle, _origin);
             return;
@@ -1660,7 +1679,7 @@ impl App {
         self.show_toast("Run sudoloco qr on the test host or sudo sudoloco qr for a system install");
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub fn enroll_passkey(&mut self) {
         if self.pairing_busy { return; }
         if let (Some(handle), Some(info)) = (self.app_handle.clone(), self.pairing.clone()) {
@@ -1671,14 +1690,14 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn enroll_passkey(&mut self) {
         self.passkey_enrolled = true;
         self.show_toast("Face ID passkey enrolled for sudo-touch");
     }
 
     pub fn enable_push_notifications(&mut self) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(handle) = self.app_handle.clone() {
             crate::net_wasm::subscribe_push_in_app(handle);
             return;
@@ -1748,7 +1767,7 @@ impl App {
         self.shell.last_exit = None;
         self.command_number += 1;
 
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         match self.shell.target {
             ShellTarget::HostIroh => {
                 if let Some(net) = self.net.clone() {
@@ -1769,10 +1788,12 @@ impl App {
             }
         }
 
-        if cfg!(target_arch = "wasm32") {
+        if cfg!(all(target_arch = "wasm32", not(site_preview))) {
             self.push_shell_output("No connected host".into(), Some(1));
             return;
         }
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if self.shell.target == ShellTarget::HostIroh && crate::showcase::shell(&cmd) {return;}
         // Native preview / offline simulation so desktop tests exercise the flow.
         let simulated = match self.shell.target {
             ShellTarget::HostIroh => format!(
@@ -1823,50 +1844,59 @@ impl App {
         }
     }
 
-    /// The approve path: a WebAuthn assertion over the direct iroh stream on wasm,
-    /// simulated locally in headless previews.
-    pub fn approve_pending(&mut self, id: &str) {
-        #[cfg(target_arch = "wasm32")]
-        {
-            if let Some(net) = self.net.clone()
-                && let Some(p) = self.pending.iter_mut().find(|p| p.request.id == id)
-            {
-                p.approving = true;
-                let challenge = p.request.webauthn_challenge_b64.clone();
-                crate::net_wasm::approve(net, id.to_string(), challenge);
-                return;
+    pub fn draft_mut(&mut self, key: &RequestKey) -> Option<&mut DecisionDraft> {
+        match key {
+            RequestKey::Sudo(id) => self.pending.iter_mut().find(|p| &p.request.id == id).map(|p| &mut p.draft),
+            RequestKey::Gate(id) => self.vm_gates.iter_mut().find(|g| &g.vm_id == id).map(|g| &mut g.draft),
+        }
+    }
+
+    pub fn finish_response(&mut self, key: &RequestKey, accepted: bool, status: String) {
+        if accepted {
+            match key {
+                RequestKey::Sudo(id) => self.pending.retain(|p| &p.request.id != id),
+                RequestKey::Gate(id) => self.vm_gates.retain(|g| &g.vm_id != id),
             }
+            self.sync_app_badge();
+        } else if let Some(draft) = self.draft_mut(key) {
+            draft.sending = None;
         }
-        if cfg!(target_arch = "wasm32") {
-            self.show_toast("No connected host");
-            return;
-        }
-        // Native / offline: simulate the daemon's DecisionResult.
-        self.pending.retain(|p| p.request.id != id);
-        self.deny_note.text.clear();
-        self.sync_app_badge();
-        self.show_toast("Approved · Phone passkey — host verified the assertion");
+        self.show_toast(status);
     }
 
-    /// Fill the optional deny note from a quick chip.
-    pub fn set_deny_quick_note(&mut self, note: &str) {
-        self.deny_note.text = note.to_string();
-    }
-
-    /// The deny path: never needs the authenticator; attaches optional sanitized note.
-    pub fn deny_pending(&mut self, id: &str) {
-        let reason = sanitize_deny_reason(Some(&self.deny_note.text));
-        #[cfg(target_arch = "wasm32")]
-        if let Some(net) = self.net.clone() {
-            crate::net_wasm::deny(net, id.to_string(), reason.clone());
+    pub fn respond(&mut self, key: &RequestKey, action: Response) {
+        let Some(draft) = self.draft_mut(key) else { return };
+        if draft.sending.is_some() { return; }
+        if draft.message.text.chars().count() > sudo_touch_protocol::MAX_DENY_REASON_CHARS {
+            self.show_toast("Shorten the message to 280 characters");
             return;
         }
-        self.pending.retain(|p| p.request.id != id);
-        self.deny_note.text.clear();
-        self.sync_app_badge();
-        match reason {
-            Some(note) => self.show_toast(format!("Denied ({note}) — host falls back to local auth")),
-            None => self.show_toast("Denied — host falls back to local auth"),
+        let message = sanitize_deny_reason(Some(&draft.message.text));
+        if action == Response::Reply && message.is_none() {
+            self.show_toast("Enter a message to reply without approving");
+            return;
+        }
+        draft.sending = Some(action);
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        {
+            let queued = self.net.as_ref().is_some_and(|net| {
+                crate::net_wasm::respond(net, self, key.clone(), action, message)
+            });
+            if !queued { self.finish_response(key, false, "No connected host".into()); }
+        }
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+        {
+            #[cfg(all(target_arch = "wasm32", site_preview))]
+            crate::showcase::decide(key, action);
+            // Headless preview only. Device builds wait for the host acknowledgement.
+            let status = match (key, action) {
+                (_, Response::Reply) => "Replied without approval",
+                (RequestKey::Gate(_), Response::Approve) => "VM resumed",
+                (RequestKey::Gate(_), Response::Decline) => "VM aborted",
+                (_, Response::Approve) => "Approved · Phone passkey",
+                (_, Response::Decline) => "Declined",
+            };
+            self.finish_response(key, true, message.map_or_else(|| status.into(), |m| format!("{status} · {m}")));
         }
     }
 
@@ -1875,7 +1905,7 @@ impl App {
         let Some(chosen) = self.hosts.get(idx).cloned() else {
             return;
         };
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if self.app_handle.is_some() {
             if crate::bridge::activate_host(&chosen.node_id).is_err() {
                 self.show_toast("Could not switch hosts");
@@ -1896,12 +1926,12 @@ impl App {
 
     /// Unlock `/sudo-touch/vault/1` via Face ID (`net_wasm` runs challenge + WebAuthn).
     pub fn unlock_vault(&mut self) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(net) = self.net.clone() {
             crate::net_wasm::vault_unlock(net);
             return;
         }
-        if cfg!(target_arch = "wasm32") {
+        if cfg!(all(target_arch = "wasm32", not(site_preview))) {
             self.show_toast("No connected host");
             return;
         }
@@ -1929,7 +1959,7 @@ impl App {
     /// Lock `/sudo-touch/vault/1` immediately.
     pub fn lock_vault(&mut self) {
         let was_open = self.vault_unlocked;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(net) = self.net.clone() {
             crate::net_wasm::vault_lock(net);
         }
@@ -1953,13 +1983,13 @@ impl App {
         if !reveal || p.request.screenshot_id.is_none() || p.context.complete() {
             return;
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             if let Some(net) = self.net.clone() {
                 crate::net_wasm::context_fetch(net, id.to_string());
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         p.context.simulate_complete("image/jpeg", 84_512);
     }
 
@@ -2004,14 +2034,14 @@ impl App {
             mode,
             fps: 0,
             codec: String::new(),
-            allow_remote_input: !cfg!(target_arch = "wasm32") && self.rules.allow_remote_input,
+            allow_remote_input: !cfg!(all(target_arch = "wasm32", not(site_preview))) && self.rules.allow_remote_input,
             blocked_reason: if disabled { Some("Screen capture is off on this computer.".into()) }
                 else { offline.then(|| "Reconnect to this computer before viewing its screen.".into()) },
             frame_seq: 0,
             tick_seq: 0,
         };
         drop(self.live_peek_sheet.open_at(rune_kit::SheetDetent::Large));
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             crate::bridge::stream_set_input(self.stream.allow_remote_input);
             if self.stream.active
@@ -2041,9 +2071,9 @@ impl App {
         self.stream.active = false;
         self.stream.blocked_reason = None;
         // `notify_host` only gates the browser build's `StreamStop` send.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         let _ = notify_host;
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             crate::bridge::stream_set_input(false);
             crate::bridge::stream_hide();
@@ -2053,32 +2083,6 @@ impl App {
                 crate::net_wasm::stream_stop(net);
             }
         }
-    }
-
-    /// Phase 4: resumes (Face ID) or aborts a paused VM gate, sending `VmResume`
-    /// with the snapshot back over the direct iroh stream.
-    pub fn resume_vm_gate(&mut self, vm_id: &str, approved: bool) {
-        if !self.vm_gates.iter().any(|g| g.vm_id == vm_id) {
-            return;
-        }
-        #[cfg(target_arch = "wasm32")]
-        if let Some(gate) = self.vm_gates.iter().find(|g| g.vm_id == vm_id)
-            && let Some(net) = self.net.clone()
-        {
-            crate::net_wasm::vm_resume(
-                net,
-                vm_id.to_string(),
-                gate.snapshot_b64.clone(),
-                approved,
-                None,
-            );
-        }
-        self.vm_gates.retain(|g| g.vm_id != vm_id);
-        self.show_toast(if approved {
-            "VM resumed · Face ID — the psychoscript gate continues on the host"
-        } else {
-            "VM aborted — the gate program returns { status: \"aborted\" }"
-        });
     }
 
     /// Phase 4: dry-runs the edited policy script in-app through
@@ -2576,12 +2580,12 @@ mod tests {
     fn vm_gates_resume_and_abort_through_the_state() {
         let mut s = sample();
         assert_eq!(s.vm_gates.len(), 1);
-        s.resume_vm_gate("vm-nginx-rollout", true);
+        s.respond(&RequestKey::Gate("vm-nginx-rollout".into()), Response::Approve);
         assert!(s.vm_gates.is_empty());
         assert!(s.toast.unwrap().text.contains("resumed"));
 
         let mut s = sample();
-        s.resume_vm_gate("vm-nginx-rollout", false);
+        s.respond(&RequestKey::Gate("vm-nginx-rollout".into()), Response::Decline);
         assert!(s.vm_gates.is_empty());
         assert!(s.toast.unwrap().text.contains("aborted"));
     }
@@ -2621,20 +2625,35 @@ mod tests {
     }
 
     #[test]
-    fn deny_note_is_optional_sanitized_and_cleared() {
+    fn feedback_is_scoped_and_reply_requires_text() {
         let mut s = sample();
-        s.set_deny_quick_note("Use \x1b[31msandbox");
-        let id = s.pending[0].request.id.clone();
-        s.deny_pending(&id);
-        assert!(s.pending.is_empty());
-        assert!(s.deny_note.text.is_empty());
-        let toast = s.toast.unwrap().text;
-        assert!(toast.contains("Use sandbox"), "{toast}");
+        let key = RequestKey::Sudo(s.pending[0].request.id.clone());
+        let mut another = s.pending[0].clone();
+        another.request.id = "another".into();
+        another.draft.message.text = "other draft".into();
+        s.pending.push(another);
+        s.respond(&key, Response::Reply);
+        assert_eq!(s.pending.len(), 2);
+        s.draft_mut(&key).unwrap().message.text = "Use \x1b[31msandbox".into();
+        s.respond(&key, Response::Reply);
+        assert_eq!(s.pending.len(), 1);
+        assert_eq!(s.pending[0].draft.message.text, "other draft");
+        assert_eq!(s.toast.unwrap().text, "Replied without approval · Use sandbox");
+    }
 
-        let mut s2 = sample();
-        let id2 = s2.pending[0].request.id.clone();
-        s2.deny_pending(&id2);
-        assert_eq!(s2.toast.unwrap().text, "Denied — host falls back to local auth");
+    #[test]
+    fn failed_submission_keeps_the_message() {
+        let mut s = sample();
+        let key = RequestKey::Gate(s.vm_gates[0].vm_id.clone());
+        let draft = s.draft_mut(&key).unwrap();
+        draft.message.text = "Please explain".into();
+        draft.sending = Some(Response::Reply);
+        s.respond(&key, Response::Approve);
+        s.finish_response(&key, false, "Offline".into());
+        assert_eq!(s.vm_gates[0].draft.message.text, "Please explain");
+        assert!(s.vm_gates[0].draft.sending.is_none());
+        s.respond(&key, Response::Reply);
+        assert!(s.vm_gates.is_empty());
     }
 
     #[test]

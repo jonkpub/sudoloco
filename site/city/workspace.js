@@ -1,3 +1,4 @@
+import { readDecision, guestDecision } from "../decision.js";
 import * as T from "three";
 import QRCode from "qrcode";
 import { buildDesk } from "./desk.js";
@@ -89,7 +90,8 @@ const tips = {
   mute: "Slack notifications muted",
   unmute: "Slack notifications resumed",
   approved: "Demo approved",
-  denied: "Demo denied",
+  replied: "Replied without approval",
+  denied: "Demo declined",
 };
 // A fixed-size raw frame keeps the opt-in preview limited to guest pixels.
 // The digital display is local to the in-tab VM. There is no host capture.
@@ -273,13 +275,15 @@ export function createWorkspace(root, exit, joinFilm) {
       post(event === "fix" ? "sl-fix" : "sl-break");
       return;
     }
-    if (event === "approve" || event === "deny") {
+    const answer = readDecision(event);
+    if (answer) {
       if (!pending) return;
       pending = false;
-      post("sl-decision", event === "approve");
-      const reply = event === "approve" ? "approved" : "denied";
-      send(reply);
-      notice(tips[reply]);
+      frame?.contentWindow?.postMessage(guestDecision(answer), location.origin);
+      send(answer.result);
+      notice(
+        tips[answer.result] + (answer.message ? " · " + answer.message : ""),
+      );
     } else if (event === "request") {
       if (!pending) {
         task.replaceChildren();

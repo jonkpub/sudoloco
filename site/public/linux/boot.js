@@ -35,12 +35,13 @@ function cancel() {
   tellParent('sl-cancel');
   decide(false);
 }
-function decide(approved) {
+function decide(approved, reply=false, octets="") {
   if (!waiting) return;
   waiting = false;
   clearTimeout(timer);
-  // Only a single fixed digit passes into the guest's shell read.
-  vm.serial0_send(approved ? '1\r' : '0\r');
+  // The guest receives a fixed decision code and escaped octets only.
+  if (!/^(?:\\[0-3][0-7]{2}){0,840}$/.test(octets)) octets = "";
+  vm.serial0_send((reply ? 'q:' : approved ? 'y:' : 'n:') + octets + '\r');
   state.textContent = 'Linux online';
   keys.forEach(btn => btn.disabled = false);
 }
@@ -53,7 +54,7 @@ window.addEventListener('message', event => {
   if (!embedded || event.source !== window.parent || event.origin !== location.origin) return;
   const msg = event.data;
   if (msg?.type === 'sl-start') startRequest();
-  if (msg?.type === 'sl-decision' && typeof msg.approved === 'boolean') decide(msg.approved);
+  if (msg?.type === 'sl-decision' && typeof msg.approved === 'boolean') decide(msg.approved, msg.reply, msg.octets);
 });
 terminal.open(tty);
 function fit() {
@@ -99,11 +100,11 @@ async function boot() {
   // The upstream init script prints instructions for a network card and
   // shared mount. Both are deliberately absent from this guest.
   let pending = '';
-  // This function lives solely inside BusyBox. No command, argument or
-  // credential crosses the iframe boundary. Its result has no host authority.
+  // Only the demo decision and escaped message enter the waiting read.
+  // No viewer text is evaluated by the guest shell.
   const init = [
     "hostname sudoloco; echo 'Tacos al pastor     $3' > menu.txt; echo 'Tequila             $7' >> menu.txt; echo 'Inference    $4,200,000' >> menu.txt",
-    "sudoloco() { [ \"$1\" = request ] || { echo 'Usage: sudoloco request'; return 1; }; echo 'Demo: waiting for phone...'; read answer; if [ \"$answer\" = 1 ]; then echo Approved; else echo Denied; return 1; fi; }"
+    "sudoloco() { [ \"$1\" = request ] || { echo 'Usage: sudoloco request'; return 1; }; echo 'Demo: waiting for phone...'; IFS= read -r answer; case \"$answer\" in y:*) echo Approved; result=0 ;; q:*) echo 'Replied without approval'; result=2 ;; *) echo Declined; result=1 ;; esac; msg=${answer#*:}; [ -z \"$msg\" ] || printf 'Message: %b\\n' \"$msg\"; return \"$result\"; }"
   ];
   const timeout = setTimeout(() => { if (!ready) failed(); }, 60000);
   vm.add_listener('serial0-output-byte', byte => {

@@ -1,0 +1,19 @@
+diff --git a/ios/src/lib.rs b/ios/src/lib.rs
+index be9e9b1..ad5154f 100644
+--- a/ios/src/lib.rs
++++ b/ios/src/lib.rs
+@@ -8,4 +8,6 @@ fn preview() -> sudo_touch_app::App {
+         .expect("devices scene");
+     init(&mut model);
++    // The installed sample already has its own app window. Skip Safari setup.
++    model.pwa_installed = true;
+     model
+ }
+@@ -27,4 +29,6 @@ pub extern "C" fn sudoloco_preview_create_view() -> *mut std::ffi::c_void {
+ fn shared_preview_starts_in_devices() {
+     let app = spec();
+-    assert!((app.init)().devices_open);
++    let sample = (app.init)();
++    assert!(sample.devices_open);
++    assert!(sample.in_pwa_pair_stage());
+ }

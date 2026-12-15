@@ -1,24 +1,14 @@
 import { anchor } from "./workspace.js";
 import { buildGrip } from "./desk.js";
 import * as T from "three";
-import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { mountHandset } from "./hardware.js";
 
 // The handset moves in camera space. Screen ink is drawn locally, with
 // no connection to the separate paired Linux demo.
 export function buildPhone(camera, post) {
   const rig = new T.Group();
   camera.add(rig);
-  const box = (w, h, d, r, color, x, y, z) => {
-    const m = new T.Mesh(
-      new RoundedBoxGeometry(w, h, d, 3, r),
-      new T.MeshStandardMaterial({ color }),
-    );
-    m.position.set(x, y, z);
-    rig.add(m);
-  };
-  box(0.152, 0.301, 0.02, 0.01, 0x888888, 0, 0, 0);
-  box(0.15, 0.299, 0.014, 0.007, 0x111111, 0, 0, 0.005);
-  box(0.046, 0.006, 0.003, 0.001, 0x777777, 0, 0.141, 0.012);
+  mountHandset(rig, 0.138, 0.266, 0.013);
   const hand = new T.Group();
   rig.add(hand);
   hand.scale.setScalar(1.88);
@@ -59,7 +49,8 @@ export function buildPhone(camera, post) {
       c.fillRect(0, 0, 384, 740);
       c.fillStyle = "white";
       c.font = "bold 29px monospace";
-      c.fillText("02:13         ▮▮▮", 22, 50);
+      c.fillText("02:13", 30, 50);
+      c.fillText("▮▮▮", 297, 50);
       c.fillRect(21, 85, 342, 3);
       c.fillRect(21, 605, 342, 3);
       if (reading) drawPost(c);

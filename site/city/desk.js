@@ -2,6 +2,7 @@
 // addressable screens remain independent meshes so that native HTML can be
 // attached to their projected corners without racing the WebGL render loop.
 import * as T from "three";
+import { mountHandset } from "./hardware.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { canvasMap, seed } from "./world-art.js";
@@ -370,15 +371,7 @@ function notebook(rig) {
 function handset(rig) {
   const w = 0.072,
     h = 0.148;
-  sculpt(rig, ({ box }) => {
-    // Black enamel, brushed rail, volume controls.
-    box([0, 0, -0.005], 0.081, 0.16, 0.011, 185, 0.005);
-    box([0, 0, 0], 0.079, 0.158, 0.003, 16, 0.0015);
-    for (const y of [0.014, 0.032])
-      box([-0.041, y, -0.005], 0.002, 0.012, 0.004, 183, 0.0005);
-    box([0.041, 0.031, -0.005], 0.002, 0.019, 0.004, 212, 0.0005);
-    box([-0.002, 0.076, 0.0018], 0.014, 0.0012, 0.0008, 97);
-  });
+  mountHandset(rig, w, h, 0.002);
   buildGrip(rig);
   return panel(rig, 0, 0, 0.002, w, h);
 }

@@ -22,7 +22,7 @@ open_shell() {
 }
 open_shell 'echo "SUDOLOCO  /  THE BACK ROOM"; uname -a; echo "Try sudoloco request or cat menu.txt"; demo break'
 echo SL_READY > /dev/ttyS0
-while read -r msg; do
+while IFS= read -r msg; do
   case "$msg" in
     t) aterm -bg black -fg white -geometry 68x22+200+115 & ;;
     r) open_shell 'sudoloco request' ;;
@@ -30,7 +30,7 @@ while read -r msg; do
     f) open_shell 'demo fix' ;;
     c) open_shell 'demo check' ;;
     d) open_shell 'demo diff' ;;
-    y|n) [ ! -d /tmp/sl-request ] || echo "$msg" > /tmp/sl-request/result ;;
+    y:*|n:*|q:*) [ ! -d /tmp/sl-request ] || printf '%s\n' "$msg" > /tmp/sl-request/result ;;
   esac
 done < /dev/ttyS0
 GUEST

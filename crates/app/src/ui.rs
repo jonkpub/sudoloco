@@ -65,6 +65,10 @@ const VIEW_W: f32 = 390.0;
 const VIEW_H: f32 = 844.0;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+    theme::SYSTEM_DARK.set(cx.system_dark());
+    #[cfg(all(target_arch = "wasm32", site_preview))]
+    crate::showcase::observe(s);
     let k = theme::kit();
     let [top, right, bottom, left] = cx.safe_area();
 
@@ -110,7 +114,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
 
     let header = header(s, k, space[0]);
-    let tab_bar = tab_bar(s, k, bottom);
+    let tab_bar = tab_bar(s, k, [top, right, bottom, left]);
 
     // The tab pill is pinned out of flow over the panel, so the panel fills
     // the remaining height edge to edge and its content scrolls under glass.
@@ -171,9 +175,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         glass.c.border_strong = theme::c("#E7AC39");
     }
     let deal = if cx.is_reduced_motion() { App::DEAL_END } else { s.deal_time };
-    let mut content = pair_sheet_body(s,k,deal,bottom);
+    let available = vh - cx.keyboard_inset();
+    let mut content = pair_sheet_body(s, k, deal, bottom, available, vw);
     if !pairing { content = content.px(16.).pb(14.); }
-    Sheet::new("pair-sheet",&pair).label(if pairing {"Connect a device"} else {"Setup"})
+    Sheet::new("pair-sheet",&pair).label(if pairing {"Pair this device"} else {"Setup"})
         .grabber(true).padding(0.).motion(motion).child(measure(content,1))
         .bind(|s: &mut App| &mut s.pair_sheet)
         .on_close_tx(|s: &mut App, tx: &mut Tx| {
@@ -475,7 +480,7 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
             actions = actions.child(text("Running…").font(k.ty.mono).color(muted).grow(1.0));
             if local {
                 actions = actions.child(round_control("console-stop","Stop command",&ic::STOP,|s| {
-                    #[cfg(target_arch="wasm32")]
+                    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
                     if let (Some(net),Some(id)) = (s.net.clone(),s.shell.session_id.clone()) {
                         crate::net_wasm::shell_close(net,id);
                     }
@@ -511,12 +516,16 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
 /// Rex-inspired, native iOS **one-step-at-a-time** onboarding sheet.
 /// Only the single next incomplete step is presented — once a step is done,
 /// it disappears completely so it never clogs the interface.
-fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
+fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available: f32, width: f32) -> El {
+    let compact = available < 540.;
     let mut body = col().key("pair-sheet-body").w_full().gap(10.).py(6.0).items_center();
 
     if s.dealing_pair() {
-        body = body.px(16.).pb(16.)
-            .child(text("Connect a device").font(k.ty.body_medium).color(k.c.text_base));
+        if compact {
+            body = body.gap(4.).py(0.);
+        }
+        body = body.px(16.).pb(if compact { 6. } else { 16. })
+            .child(text("Pair this device").font(k.ty.body_medium).color(k.c.text_base));
     }
     if let Some(t) = &s.toast && !t.text.starts_with("Reconnecting") {
         body = body.child(text(t.text.clone()).font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap());
@@ -588,14 +597,35 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
         let paste = TextInput::new(&s.pair_input)
             .placeholder("Or paste the pairing link")
             .on_edit(|s: &mut App| &mut s.pair_input)
+            .on_submit(|_: &mut App, tx: &mut Tx| tx.blur())
             .width(None)
             .build(k)
             .h(44.).radius(14.).max_w(294.).self_center().key("pair-url-input")
             .w_full();
+        let submit = Button::new("Connect with link")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .expanded(true)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.pair_from_input();
+                tx.instant();
+            })
+            .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+            .key("pair-submit-btn");
+        // The landscape software keyboard can leave less than 160 pt visible.
+        if available < 365. && width >= 540. {
+            return col().w_full().px(16.).py(4.).child(
+                col().key("pair-sheet-body").w_full().child(
+                    row().key("pair-host-step").w_full().gap(8.).center_y()
+                        .child(paste.w(1.).grow(1.))
+                        .child(submit.w(166.))
+                )
+            );
+        }
         let step = col()
             .key("pair-host-step")
             .w_full()
-            .gap(9.).items_center()
+            .gap(if compact { 5. } else { 9. }).items_center()
             .child(
                 text("Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr.")
                     .font(k.ty.small)
@@ -616,22 +646,11 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
                     .key("pair-scan-btn"),
             )
             .child(paste)
-            .child(
-                Button::new("Connect with link")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Regular)
-                    .expanded(true)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.pair_from_input();
-                        tx.instant();
-                    })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("pair-submit-btn"),
-            );
+            .child(submit);
         return col().w_full().gap(4.)
             .child(el().pin(Some(0.), Some(0.), Some(0.), Some(-bottom))
                 .fill(theme::tint(theme::palette().card,0.86)).inert().a11y_hidden())
-            .child(marks::pocket(deal))
+            .child(marks::pocket(deal).h(if compact { 86. } else { 101. }))
             .child(body.child(step));
     }
 
@@ -866,7 +885,7 @@ fn sliding_bar(
                 let previous = s.scrub.as_ref().filter(|v| v.0 == track).map_or(selected, |v| v.1);
                 if !d.cancelled() && previous != i {
                     tx.haptic(rune::Haptic::Selection);
-                    #[cfg(target_arch="wasm32")]
+                    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
                     crate::bridge::selection_tick();
                 }
                 s.scrub = Some((track.clone(),i,(pos-i as f32)*step,step));
@@ -879,14 +898,14 @@ fn nav_lift(s: &App, safe_bottom: f32) -> f32 {
     (safe_bottom * 0.6).clamp(8., 22.) + s.knobs.get(&theme::NAV_LIFT)
 }
 
-fn tab_bar(s: &App, k: &rune_kit::Kit, safe_bottom: f32) -> El {
+fn tab_bar(s: &App, k: &rune_kit::Kit, [_, right, safe_bottom, left]: [f32; 4]) -> El {
     let tabs = sliding_bar(s,k,"tab-bar","Primary",s.tab.index(),&[
         ("nav-0","Activity",Some(&marks::SAUCE)), ("nav-1","Audit",Some(&marks::RECEIPT)),
         ("nav-2","Vault",Some(if s.vault_unlocked && s.link.is_direct() { &marks::SAFE_OPEN } else { &marks::SAFE })), ("nav-3","Settings",Some(&marks::MIXER))
     ], |s,i,_| {s.devices_open=false;s.tab=Tab::from_index(i);});
     // The glass can overlap the upper safe inset. Leave the home gesture clear.
     let lift = nav_lift(s, safe_bottom);
-    col().pin(Some(12.),None,Some(12.),Some(lift))
+    col().pin(Some(left + 12.), None, Some(right + 12.), Some(lift))
         .child(theme::glass(s,col().w_full().px(5.).py(5.),32.).child(tabs))
 }
 
@@ -993,7 +1012,7 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
         body = body.child(group);
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     if s.inbox.earlier.values().any(|sender| !sender.is_closed()) {
         body = body.child(Button::new("Load earlier activity").on_press(|s: &mut App, tx: &mut Tx| {
             for sender in s.inbox.earlier.values() { let _ = sender.try_send(()); }
@@ -1266,69 +1285,8 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         })
     };
 
-    // Decision buttons
-    let id = r.id.clone();
-    let approve_label = if p.approving {
-        "Waiting for passkey…".to_string()
-    } else {
-        "Approve · Passkey".to_string()
-    };
-    let approve = Button::new(approve_label)
-        .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Large)
-        .icon(&FACE_ID)
-        .disabled(p.approving)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.approve_pending(&id);
-            tx.instant();
-        })
-        .build(k).h(44.).radius(14.)
-        .grow(1.0)
-        .key("approve-button");
-
-    let id = r.id.clone();
-    let deny = Button::new("Deny")
-        .variant(ButtonVariant::Danger)
-        .control_size(ControlSize::Large)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.deny_pending(&id);
-            tx.instant();
-        })
-        .build(k).h(44.).radius(14.)
-        .grow(1.0)
-        .key("deny-button");
-
-    let note_input = TextInput::new(&s.deny_note)
-        .placeholder("Optional deny note (sent to terminal)…")
-        .on_edit(|s: &mut App| &mut s.deny_note)
-        .width(None)
-        .build(k)
-        .h(44.).key("deny-note-input")
-        .w_full();
-
-    let mut quick_chips = row().w_full().gap(6.0).wrap();
-    for chip in ["Use sandbox", "Not now", "Check diff"] {
-        let chip_label = chip.to_string();
-        quick_chips = quick_chips.child(
-            el()
-                .key(format!("deny-chip-{}", app_name_key(chip)))
-                .role("button")
-                .label(chip_label.clone())
-                .px(8.0)
-                .h(44.).center()
-                .radius(14.)
-                .fill(k.c.bg_deep)
-                .border(1.0, theme::c(theme::palette().hairline))
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    s.set_deny_quick_note(&chip_label);
-                    tx.instant();
-                })
-                .child(text(chip).font(k.ty.small).color(k.c.text_muted)),
-        );
-    }
-
     col()
-        .key("sudo-card")
+        .key(format!("sudo-card-{}", r.id))
         .role("alertdialog")
         .label("sudo approval request")
         .w_full()
@@ -1343,9 +1301,7 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .child(chain)
         .child(row().w_full().gap(8.0).center_y().child(window_badge).child(live_peek))
         .child(screenshot)
-        .child(row().w_full().gap(10.0).child(approve).child(deny))
-        .child(note_input)
-        .child(quick_chips)
+        .child(response_controls(state::RequestKey::Sudo(r.id.clone()), &p.draft, k))
 }
 
 /// The tap-to-reveal screenshot thumbnail (blurred placeholder / fake capture).
@@ -1362,7 +1318,7 @@ fn screenshot_frame(
 ) -> El {
     let inner = if let (true, Some(image)) = (revealed, context.capture.as_ref()) {
         el().w_full().h(188.0).pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-    } else if revealed && cfg!(target_arch = "wasm32") {
+    } else if revealed && cfg!(all(target_arch = "wasm32", not(site_preview))) {
         text("Waiting for host capture…").font(k.ty.small).color(k.c.text_muted)
     } else if revealed {
         // A stand-in for the decrypted active-window capture: a tiny terminal.
@@ -1455,11 +1411,55 @@ fn screenshot_frame(
         )
 }
 
-// # Phase 4: paused VM gates
+/// Each request owns its draft. Stable keys keep focus on the same request
+/// when a second request arrives or the host refreshes the pending list.
+fn response_controls(key: state::RequestKey, draft: &state::DecisionDraft, k: &rune_kit::Kit) -> El {
+    use state::{RequestKey, Response};
+    let prefix = match &key {
+        RequestKey::Sudo(id) => format!("sudo-{id}"),
+        RequestKey::Gate(id) => format!("vm-{id}"),
+    };
+    let edit_key = key.clone();
+    let input = TextInput::new(&draft.message)
+        .placeholder("Message to agent (optional)")
+        .on_edit_opt(move |s: &mut App| {
+            let draft = s.draft_mut(&edit_key)?;
+            draft.sending.is_none().then_some(&mut draft.message)
+        })
+        .width(None).build(k).w_full().h(44.)
+        .key(format!("{prefix}-message"));
+    let count = draft.message.text.chars().count();
+    let limit = sudo_touch_protocol::MAX_DENY_REASON_CHARS;
+    let hint = match draft.sending {
+        Some(Response::Approve) if matches!(key, RequestKey::Sudo(_)) => "Waiting for passkey…".into(),
+        Some(_) => "Waiting for host…".into(),
+        None if count > limit => format!("Shorten your message · {count}/{limit}"),
+        None if count > 0 => format!("Reply closes without approval · {count}/{limit}"),
+        None => "Reply sends a message without approving.".into(),
+    };
+    let mut buttons = row().w_full().gap(6.);
+    for (action, label, variant) in [
+        (Response::Approve, "Approve", ButtonVariant::Submit),
+        (Response::Reply, "Reply", ButtonVariant::Neutral),
+        (Response::Decline, "Decline", ButtonVariant::Danger),
+    ] {
+        let target = key.clone();
+        let disabled = draft.sending.is_some() || count > limit
+            || (action == Response::Reply && sudo_touch_protocol::sanitize_deny_reason(Some(&draft.message.text)).is_none());
+        buttons = buttons.child(Button::new(label).variant(variant)
+            .disabled(disabled)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.respond(&target, action);
+                tx.instant();
+            })
+            .build(k).h(44.).radius(14.).grow(1.)
+            .key(format!("{prefix}-{}", label.to_lowercase())));
+    }
+    col().w_full().gap(6.).child(input)
+        .child(text(hint).font(k.ty.small).color(k.c.text_muted).wrap())
+        .child(buttons)
+}
 
-/// One paused `psychoscript` VM gate (`IrohMessage::VmTeleport`): the program
-/// suspended at `requestApproval(reason)` and teleported its snapshot here.
-/// Face ID resumes it; Abort answers `false` and the program returns "aborted".
 fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
     let head = row()
         .w_full()
@@ -1506,31 +1506,6 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
         )
         .child(vm_metadata_rows(g, k));
 
-    let vm_id = g.vm_id.clone();
-    let resume = Button::new("Resume · Face ID")
-        .variant(ButtonVariant::Submit)
-        .control_size(ControlSize::Large)
-        .icon(&FACE_ID)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.resume_vm_gate(&vm_id, true);
-            tx.instant();
-        })
-        .build(k).h(44.).radius(14.)
-        .grow(1.0)
-        .key(format!("vm-resume-{}", g.vm_id));
-
-    let vm_id = g.vm_id.clone();
-    let abort = Button::new("Abort")
-        .variant(ButtonVariant::Danger)
-        .control_size(ControlSize::Large)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            s.resume_vm_gate(&vm_id, false);
-            tx.instant();
-        })
-        .build(k).h(44.).radius(14.)
-        .grow(1.0)
-        .key(format!("vm-abort-{}", g.vm_id));
-
     col()
         .key(format!("vm-gate-{}", g.vm_id))
         .role("alertdialog")
@@ -1544,7 +1519,7 @@ fn vm_gate_card(g: &VmGate, k: &rune_kit::Kit) -> El {
         .border(1.0, theme::c(theme::palette().hairline))
         .child(head)
         .child(reason)
-        .child(row().w_full().gap(10.0).child(resume).child(abort))
+        .child(response_controls(state::RequestKey::Gate(g.vm_id.clone()), &g.draft, k))
 }
 
 /// The gate's host-packed metadata as crisp `key  value` rows.
@@ -1589,7 +1564,7 @@ fn peek_viewer(s: &App, k: &rune_kit::Kit, [w,h]: [f32;2], [_,right,bottom,left]
     let y = h - bottom - 44. - panel_h;
     let frame = el().key("voxl-frame").role("img").label("Live Peek")
         .size(w,h).fill(theme::c("#000000"));
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     let frame = frame.center().child(live_frame_art(k));
 
     let handle = el().key("peek-handle").role("button")
@@ -1608,7 +1583,7 @@ fn peek_viewer(s: &App, k: &rune_kit::Kit, [w,h]: [f32;2], [_,right,bottom,left]
             }
         });
     let mut screen = el().size(w,h).child(frame).child(handle);
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     {
         // A new layout callback only on panel/orientation or viewport changes.
         screen = screen.child(el().key(format!("peek-layout-{expanded}-{upright}-{bottom}"))
@@ -1639,7 +1614,7 @@ fn live_peek_body(s: &App, k: &rune_kit::Kit, reduced: bool, space: [f32;2]) -> 
     let frame = col().key("voxl-frame").role("group").label("Live Peek")
         .w_full().grow(1.0).shrink().radius(18.0).center().gap(12.0);
     let frame = peek::stage(frame,s,k,reduced,space);
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     let frame = frame.on_layout_tx(|_s: &mut App, rect, tx| {
         crate::bridge::stream_layout(rect);
         tx.live_only();
@@ -1657,8 +1632,12 @@ fn live_peek_body(s: &App, k: &rune_kit::Kit, reduced: bool, space: [f32;2]) -> 
 
 /// The stand-in frame art. On the browser build the real video canvas covers
 /// this exact area once frames flow; native previews photograph this instead.
-#[cfg(not(target_arch="wasm32"))]
+#[cfg(any(not(target_arch = "wasm32"), site_preview))]
 fn live_frame_art(k: &rune_kit::Kit) -> El {
+    #[cfg(all(target_arch = "wasm32", site_preview))]
+    if crate::showcase::guest_viewing() {
+        return col().w_full().grow(1.0);
+    }
     col()
         .w_full()
         .grow(1.0)
@@ -1733,15 +1712,15 @@ fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
         .label("Remote Input (opt-in)")
         .hide_label()
         .on_toggle_tx(move |s: &mut App, _tx: &mut Tx| {
-            if cfg!(target_arch = "wasm32") && !s.rules.allow_remote_input {
+            if cfg!(all(target_arch = "wasm32", not(site_preview))) && !s.rules.allow_remote_input {
                 s.show_toast("Enable remote input on the host first");
                 return;
             }
             let next = !s.stream.allow_remote_input;
             s.stream.allow_remote_input = next;
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), site_preview))]
             { s.rules.allow_remote_input = next; }
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
             crate::bridge::stream_set_input(next);
         })
         .build(k)
@@ -1812,6 +1791,12 @@ fn app_icon(s: &App, app: &str, host: &str, request: bool) -> El {
         "files" | "nautilus" => "file-explorer",
         other => other,
     };
+    if matches!(id, "opencode" | "chatgpt" | "openai") {
+        let provider = if id == "chatgpt" { "openai" } else { id };
+        if let Some(mark) = rune_theme_opencode::provider_icons::named(provider) {
+            return tile.fill(theme::c("#FFFFFF")).child(icon(mark, 24.0).color(theme::c("#151619")));
+        }
+    }
     if let Some(mark) = rune_theme_opencode::app_icons::named(id, false) {
         return tile.fill(theme::c("#FFFFFF")).child(icon(mark, 32.0));
     }
@@ -1874,9 +1859,9 @@ fn feed_row(s: &App, r: &state::FeedRow, k: &rune_kit::Kit) -> El {
     let preview = if request || n.summary.is_empty() { n.body.clone() }
         else if n.body.is_empty() { n.summary.clone() }
         else { format!("{} · {}", n.summary, n.body) };
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     let now = crate::bridge::now_secs();
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     let now = state::SAMPLE_NOW;
     let mut content = col().grow(1.0).shrink().gap(2.0)
         .child(row().center_y().gap(5.0)
@@ -1975,7 +1960,8 @@ fn audit_row(rec: sudo_touch_protocol::AuditRecord, expanded: bool, k: &rune_kit
     let (badge, variant) = match rec.decision.method {
         DecisionMethod::LocalFingerprint => ("Approved · Local fingerprint", BadgeVariant::Success),
         DecisionMethod::FaceIdIroh => ("Approved · Phone passkey", BadgeVariant::Success),
-        DecisionMethod::DeniedByUser => ("Denied", BadgeVariant::Danger),
+        DecisionMethod::Replied => ("Replied", BadgeVariant::Neutral),
+        DecisionMethod::DeniedByUser => ("Declined", BadgeVariant::Danger),
         DecisionMethod::Timeout => ("Timeout", BadgeVariant::Warning),
         DecisionMethod::OfflineFailFast => ("Offline fail-fast", BadgeVariant::Neutral),
         DecisionMethod::Disarmed => ("Disarmed", BadgeVariant::Neutral),
@@ -2319,7 +2305,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .on_press(|s: &mut App, tx: &mut Tx| {
-                        #[cfg(target_arch = "wasm32")]
+                        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
                         if let Some(net) = s.net.clone() {
                             let reference = s.vault_query.text.trim();
                             if reference.starts_with("deadbolt://") && s.vault_unlocked {
@@ -2330,7 +2316,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
                                 s.show_toast("Enter a deadbolt://item/field reference");
                             }
                         }
-                        #[cfg(not(target_arch = "wasm32"))]
+                        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
                         s.show_toast("Connect to a paired host to read a field");
                         tx.instant();
                     })
@@ -2441,12 +2427,14 @@ fn prefs_list(s: &App, k: &rune_kit::Kit) -> El {
     let modes = col().w_full().px(5.).py(5.).child(sliding_bar(s,k,"appearance","Appearance",selected,&[
         ("theme-system","System",None),("theme-light","Light",None),("theme-dark","Dark",None)
     ],move |_,_i,_| {
-        #[cfg(target_arch="wasm32")]
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         crate::bridge::set_appearance(values[_i]);
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        crate::showcase::APPEARANCE.set(values[_i]);
     }));
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     let locked = crate::bridge::lock_enabled();
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     let locked = false;
     let lock = row().key("app-lock").role("button").label("App Lock").center_y().w_full().h(52.0).px(16.0).gap(10.0)
         .child(icon(&FACE_ID,22.0).color(k.c.text_accent))
@@ -2454,9 +2442,11 @@ fn prefs_list(s: &App, k: &rune_kit::Kit) -> El {
         .child(el().grow(1.0))
         .child(text(if locked { "On" } else { "Off" }).font(k.ty.ui).color(k.c.text_muted))
         .child(icon(&ic::CHEVRON_RIGHT,15.0).color(k.c.text_faint))
-        .on_press(|_: &mut App, _: &mut Tx| {
-            #[cfg(target_arch="wasm32")]
+        .on_press(|_app: &mut App, _: &mut Tx| {
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
             crate::bridge::lock_settings();
+            #[cfg(all(target_arch = "wasm32", site_preview))]
+            _app.show_toast("App Lock requires an installed app");
         });
     body = body.child(theme::group(col().w_full().child(modes).child(hairline(k.c.border_muted)).child(lock)));
     let mut rows = col().w_full();
@@ -2665,7 +2655,7 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
         .on_press(|s: &mut App, tx: &mut Tx| {
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
             if let Some(handle) = s.app_handle.clone() {
                 wasm_bindgen_futures::spawn_local(async move {
                     let result = crate::bridge::send_test_wake().await;
@@ -2675,7 +2665,7 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
                     });
                 });
             }
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), site_preview))]
             s.show_toast("Test push preview");
             tx.instant();
         })
@@ -2813,7 +2803,7 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
     let mode = sliding_bar(s,k,"screenshot-mode","Screenshot capture mode",mode_idx,&[
         ("capture-off","Off",None),("capture-window","Window",None),("capture-display","Display",None)
     ],|s,i,_| {
-            if cfg!(target_arch = "wasm32") {
+            if cfg!(all(target_arch = "wasm32", not(site_preview))) {
                 s.show_toast("Change capture mode on the host");
                 return;
             }
@@ -3027,7 +3017,7 @@ fn switch_row(
         .label(label)
         .hide_label()
         .on_toggle_tx(move |s: &mut App, _tx: &mut Tx| {
-            if cfg!(target_arch = "wasm32") && !matches!(toggle_key.as_str(), "quiet-hours" | "forward-notifications") {
+            if cfg!(all(target_arch = "wasm32", not(site_preview))) && !matches!(toggle_key.as_str(), "quiet-hours" | "forward-notifications") {
                 s.show_toast("Managed on the host. Use the desktop controls.");
                 return;
             }
@@ -3302,6 +3292,39 @@ mod tests {
     }
 
     #[test]
+    fn pairing_link_fits_when_the_keyboard_resizes_the_window() {
+        for (w, h) in [(402., 464.), (874., 157.)] {
+            let mut s = sample();
+            SCENES.iter().find(|(name, _)| *name == "setup").unwrap().1(&mut s);
+            let mut rt = Runtime::new(s, view, (w, h), Env::new(false, 2.));
+            for _ in 0..90 { rt.frame(1. / 60.); }
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            let [x, y, width, height] = rect("pair-url-input");
+            let [bx, by, bw, bh] = rect("pair-submit-btn");
+            assert!(width >= 120. && height >= 44. && bw >= 120. && bh >= 44.);
+            assert!(x >= 0. && y >= 0. && bx + bw <= w && by + bh <= h, "{w}: {}", by + bh);
+            assert!(x + width <= bx || y + height <= by);
+        }
+    }
+
+    #[test]
+    fn landscape_pairing_actions_fit_inside_dialog() {
+        let mut s = sample();
+        SCENES.iter().find(|(name, _)| *name == "setup").unwrap().1(&mut s);
+        let mut rt = Runtime::new(s, view, (852., 393.), Env::new(false, 2.));
+        rt.set_safe_area([0., 59., 21., 59.]);
+        for _ in 0..90 { rt.frame(1. / 60.); }
+        let rect = |key: &str| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let [_, top, _, height] = rect("pair-sheet-dialog");
+        for key in ["pair-scan-btn", "pair-url-input", "pair-submit-btn"] {
+            let [_, y, _, h] = rect(key);
+            assert!(h >= 44. && y >= top && y + h <= top + height, "{key}: {}", y + h);
+        }
+    }
+
+    #[test]
     fn pairing_table_fits_above_scan_button() {
         for (width, height) in [(320., 568.), (393., 852.), (430., 932.)] {
             let mut s = sample();
@@ -3355,7 +3378,7 @@ mod tests {
                 "devices" => "device-overview",
                 "device_detail" => "device-0",
                 "activity" => "notif-sample-0",
-                "feed" => "sudo-card",
+                "feed" => "sudo-card-req-9f3a",
                 "audit" => "chain-verified",
                 "deadbolt" => "vault-list",
                 "settings" => "prefs-list",
@@ -3386,10 +3409,10 @@ mod tests {
     #[test]
     fn the_pending_card_sits_at_the_top_of_the_feed() {
         let rt = settled(Some("feed"));
-        let ([_x, y, _w, _h], _) = rt.presented("sudo-card").expect("the card is on screen");
+        let ([_x, y, _w, _h], _) = rt.presented("sudo-card-req-9f3a").expect("the card is on screen");
         assert!(y >= 0.0, "the pinned approval card must open in view, not scrolled away (y={y})");
-        assert!(rt.find("approve-button").is_some());
-        assert!(rt.find("deny-button").is_some());
+        assert!(rt.find(&format!("sudo-{}-approve", rt.state.pending[0].request.id)).is_some());
+        assert!(rt.find(&format!("sudo-{}-decline", rt.state.pending[0].request.id)).is_some());
     }
 
     #[test]
@@ -3404,10 +3427,34 @@ mod tests {
     }
 
     #[test]
+    fn reply_button_sends_only_a_nonempty_message() {
+        let mut rt = settled(Some("feed"));
+        assert!(rt.find("sudo-req-9f3a-message").is_some());
+        let (x, y) = rt.find("sudo-req-9f3a-reply").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.pending.len(), 1);
+        let (x, y) = rt.find("sudo-req-9f3a-message").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        rt.paste("Show me the diff");
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        assert_eq!(rt.state.pending[0].draft.message.text, "Show me the diff");
+        let (x, y) = rt.find("sudo-req-9f3a-reply").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 { rt.frame(1.0 / 60.0); }
+        assert!(rt.state.pending.is_empty());
+        assert!(rt.state.toast.unwrap().text.contains("Show me the diff"));
+    }
+
+    #[test]
     fn deny_clears_the_pending_card_and_toasts() {
         let mut rt = settled(Some("feed"));
         assert_eq!(rt.state.pending.len(), 1);
-        let (x, y) = rt.find("deny-button").unwrap();
+        let (x, y) = rt.find(&format!("sudo-{}-decline", rt.state.pending[0].request.id)).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 {
@@ -3420,7 +3467,7 @@ mod tests {
     #[test]
     fn approve_clears_the_pending_card() {
         let mut rt = settled(Some("feed"));
-        let (x, y) = rt.find("approve-button").unwrap();
+        let (x, y) = rt.find(&format!("sudo-{}-approve", rt.state.pending[0].request.id)).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 {
@@ -3773,7 +3820,7 @@ mod tests {
         }
         assert!(rt.state.vm_gates_expanded);
         assert!(rt.presented("vm-gate-vm-nginx-rollout").is_some());
-        let (x, y) = rt.find("vm-resume-vm-nginx-rollout").unwrap();
+        let (x, y) = rt.find("vm-vm-nginx-rollout-approve").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 {
@@ -3790,7 +3837,7 @@ mod tests {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
-        let (x, y) = rt.find("vm-abort-vm-nginx-rollout").unwrap();
+        let (x, y) = rt.find("vm-vm-nginx-rollout-decline").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 {
@@ -3923,7 +3970,7 @@ mod tests {
     fn feed_opens_device_activity_below_pending_requests() {
         let rt = settled(Some("feed"));
         // The hero approval card is the only content out in the open.
-        assert!(rt.presented("sudo-card").is_some());
+        assert!(rt.presented("sudo-card-req-9f3a").is_some());
         assert!(rt.presented("all-quiet").is_none());
         // VM gates and forwarded notifications hide behind their disclosure rows.
         assert!(!rt.state.vm_gates_expanded);
@@ -3944,7 +3991,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.presented("all-quiet").is_none());
-        assert!(rt.presented("sudo-card").is_none());
+        assert!(rt.presented("sudo-card-req-9f3a").is_none());
         // The disclosure rows still list what sits behind them.
         assert!(rt.presented("vm-gates-disclosure").is_some());
         assert!(rt.presented("host-section-workstation").is_some());

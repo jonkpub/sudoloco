@@ -7,6 +7,7 @@
     "build": "bash build.sh",
     "preview": "vite --host 127.0.0.1 --port 4418 --strictPort",
     "check:deploy": "cf deploy --dry-run",
+    "test:workstation": "node workstation.test.mjs",
     "test:pair": "node pair.test.mjs http://127.0.0.1:4418"
   },
   "type": "module",
@@ -17,12 +18,14 @@
     "@fontsource/caveat": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.2",
     "esbuild": "^0.28.2",
+    "html-to-image": "1.11.13",
     "playwright": "^1.66.0",
     "potrace": "^2.1.8",
     "psychoscript": "^0.20.0",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.6",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "unkernel": "0.3.0-261211-8c60aa6"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",

@@ -2,7 +2,7 @@
 
 [Try the interactive apartment and phone demo](DESK.md).
 
-The product page at / links to the searchable manual at /docs. Select the illustrated monitor to play six street missions or visit /after-hours for the directed chase. Edit guides.mjs and studio.mjs to change the manual and workstation artwork. The build regenerates both. See the [city plan, controls and MotionBricks workflow](CITY.md).
+The product page at / links to the searchable manual at /docs. Select the illustrated monitor to play six street missions or visit /after-hours for the directed chase. Edit guides.mjs for the manual, workstation.baku.js for the 3D set and neon.mjs for the app art. See the [city plan, controls and MotionBricks workflow](CITY.md).
 
 This is the review site for Sudoloco. The Worker serves an animated film, a chapter-by-chapter companion, a screen recording and a disposable Linux guest. This package is independent of the main Cargo workspace and sudo-touch-hub. Its Cloudflare configuration has no custom domains.
 
@@ -66,13 +66,80 @@ The quoted social post, corporate characters and invoice are fictional satire.
 
 The current review URL is https://sudoloco-noir-review.newbpwn.workers.dev/. Set DEMO_URL to that URL with #demo appended when rebuilding the review film. Otherwise the film artwork uses the intended sudolo.co launch hostname. The browser bottle always uses its current origin. Film speech is synthetic and the QR in the film opens the walkthrough. Only the Linux sandbox issues a live pairing invitation.
 
-## Refresh the homepage phone
+## Homepage workstation
 
-The phone and enlarged view share one unmodified 2× screenshot from the app's Rune Activity fixture. The sample notifications come from the activity scene in crates/app/src/state.rs. To refresh it after app changes, run these commands at the repository root on a machine with GPU rendering support.
+The homepage and `/?app=1#showcase` share one Unkernel desktop and a detachable Rune phone. See [WORKSTATION.md](WORKSTATION.md) for the two QR scans, the offline OpenCode provider, the optional second-device approval flow and browser tests.
+
+## Baku phone
+
+The transparent Cycles render in `public/handset.webp` frames the interactive
+display. The two After Hours rigs load the same geometry from `public/handset.glb`.
+The front plane is XY, in centimeters, with +Z toward the viewer. The ortho
+render is 8.1 by 16.2 cm. Keep the front opening aligned with the CSS inset
+in `public/studio.css` when changing the glass.
+
+To rebuild from this directory, start an empty, dedicated Baku session and run
+`handset.baku.js` with absolute output paths for the three parameters.
 
 ```sh
-SUDOLOCO_THEME=dark cargo run --locked -p sudo-touch-app --bin headless_preview -- --iphone activity
-cp target/preview/iphone-dark/activity.png site/public/activity.png
+set -eu
+mkdir -p target
+session="studio-handset-$$"
+ba --session "$session" session.reset --width 960 --height 1920
+ba --session "$session" script --root "$PWD" --params "{\"blend\":\"$PWD/target/studio-phone.blend\",\"png\":\"$PWD/target/handset-full.png\",\"glb\":\"$PWD/public/handset.glb\"}" handset.baku.js
+ba --session "$session" session.shutdown
+cwebp -q 92 -alpha_q 100 target/handset-full.png -o public/handset.webp
 ```
 
-Keep the phone screen separate from the ink illustration in studio.mjs. The browser uses the original aspect ratio and colors. Run home.test.mjs against the rebuilt preview to check the served bytes, zoom, landscape controls and monitor interaction.
+## Linked workstation
+
+The Baku model is rendered once. The two display planes and the phone app
+stay interactive in the browser. Build the desktop from an empty Baku session
+by running `workstation.baku.js` with absolute `blend` and `png` output paths
+and `percent` set to 100. Encode the 1500 × 1200 transparent image with
+`cwebp -q 94 target/workstation.png -o public/workstation.webp`. The display
+geometry is calibrated to this camera in machine.css.
+
+The build runs neon.mjs to read the actual Rune Icon bodies in
+`../crates/app/src/ui`. Refresh public/sip-atlas.png from the app build's
+`out/sip-atlas.png` if the source strip changes. The app build script handles
+registration and masking. The eight poses follow the timing in arrival.rs.
+
+Use keys 1–4 or the keycaps below the computer. The phone triggers are
+pull-to-refresh, Live Peek's bottle, the Papi avatar and the Vault dial.
+StudioConsole handles the keycaps and segmented tabs. The PsychoScript VM
+selects the effects. linked.js mirrors the same cue to both displays.
+The palette also accepts fuzzy queries, arrows and Enter.
+Run `node effects.test.mjs` alongside the other browser checks.
+
+## Feature tour
+
+The homepage loads public/tour.mp4 only when the visitor opens the tour. Its
+12 chapters follow the five-second shots in ../Launch60-v4/sudoLoco.mp4.
+Encode with ffmpeg at 1280×720, libx264 CRF 22, fast preset, AAC 112k and
++faststart. The Activity capture is Source/art/inbox.png from that project.
+The standalone OpenCode and OpenAI marks come from Rune 27dc9ca,
+themes/opencode/src/provider_icons.rs. The remaining controls come from
+the app’s marks.rs via neon.mjs.
+
+## Embedded Rune application
+
+The workstation creates a same-origin blob iframe for sudo-touch-app.
+Popping the phone out and reattaching it keeps the same session alive.
+Reset phone reloads the iframe. Restart Linux also replaces the guest.
+
+The normal site build runs build-phone.sh with the workspace Cargo.lock,
+the wasm32-unknown-unknown target and matching wasm-bindgen CLI. On macOS
+it uses Homebrew LLVM for ring. For a phone-only rebuild from site/ run
+`bash build-phone.sh "$PWD/dist/phone"`. The default Cargo cache for
+this target is site/target/app-cargo. The site build passes --cfg site_preview
+only to the final app crate. Production scripts/build-web.sh never passes this
+option and remains the installed PWA build.
+
+The website runs the application's actual ui::view, state and poll loop
+against the offline fixture in crates/app/src/showcase.rs. The app's iroh
+client, web bridge, enrollment, browser storage and service worker startup
+are compiled out of the phone build. The guest helper handles iroh pairing.
+The frame and parent exchange scan pixels, decoded results, decisions,
+notifications, shell commands and output, and Live Peek frames.
+Keep credentials and private data out of this disposable guest.

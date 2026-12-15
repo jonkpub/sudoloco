@@ -9,6 +9,7 @@ export default defineConfig({
     workersDev: true,
     previewUrls: true,
     assets: {
+      notFoundHandling: "404-page",
       runWorkerFirst: [
         "/pair/*",
         "/noir.mp4",

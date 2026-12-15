@@ -63,16 +63,28 @@ const NIGHT: Palette = Palette {
     hairline:"#36373E", accent:"#F1C876", success:"#55DB98",
 };
 pub fn appearance() -> String {
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     return crate::bridge::appearance();
-    #[cfg(not(target_arch="wasm32"))]
+    #[cfg(all(target_arch = "wasm32", site_preview))]
+    return crate::showcase::APPEARANCE.get().into();
+    #[cfg(not(target_arch = "wasm32"))]
     std::env::var("SUDOLOCO_THEME").unwrap_or_else(|_| "system".into())
 }
+// Rune reports UIKit trait changes per view. Refresh before resolving any tokens.
+#[cfg(any(not(target_arch = "wasm32"), site_preview))]
+thread_local! {
+    pub(crate) static SYSTEM_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn dark() -> bool {
-    #[cfg(target_arch="wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     return crate::bridge::dark_mode();
-    #[cfg(not(target_arch="wasm32"))]
-    { appearance() == "dark" }
+    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+    match appearance().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => SYSTEM_DARK.get(),
+    }
 }
 pub fn palette() -> &'static Palette { if dark() { &NIGHT } else { &DAY } }
 

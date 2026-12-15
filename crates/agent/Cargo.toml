@@ -11,7 +11,7 @@ sudo-touch-policy = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-std"] }
 base64 = { workspace = true }
 
 # Passive session-bus mirroring via BecomeMonitor. The tokio runtime feature

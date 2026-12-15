@@ -93,6 +93,7 @@ fn build_signed_webauthn_approve(
     let sig: P256Sig = p256_key.sign(&signed);
     IrohMessage::ApproveWebAuthn {
         request_id: request_id.to_string(),
+        message: None,
         credential_id: "bench-cred-1".to_string(),
         authenticator_data_b64: B64.encode(&auth_data),
         client_data_json_b64: B64.encode(client_json.as_bytes()),
@@ -152,7 +153,7 @@ async fn bench_iroh_quic() -> anyhow::Result<()> {
                                 credential_id,
                                 authenticator_data_b64,
                                 client_data_json_b64,
-                                signature_b64,
+                                signature_b64, ..
                             } => {
                                 let auth_data = B64.decode(&authenticator_data_b64)?;
                                 let client_json = B64.decode(&client_data_json_b64)?;

@@ -39,10 +39,12 @@ function send(command){
   if(!ready){queued=command;return}
   vm.serial0_send(command+'\n')
 }
-function settle(yes) {
+function settle({approved, reply, octets=""}) {
   if(!waiting)return
   waiting=false
-  send(yes?'y':'n')
+  // Never write viewer-provided shell text to the serial input.
+  if(!/^(?:\\[0-3][0-7]{2}){0,840}$/.test(octets))return send('n:')
+  send((reply?'q':approved?'y':'n')+':'+octets)
 }
 function edit(command) {
   if(checking || !ready){nextEdit=command;return}
@@ -70,7 +72,7 @@ window.addEventListener('message',e=>{
   if(e.data?.type==='sl-check')edit('c')
   if(e.data?.type==='sl-diff')send('d')
   if(e.data?.type==='sl-start' && !waiting)send('r')
-  if(e.data?.type==='sl-decision' && typeof e.data.approved==='boolean')settle(e.data.approved)
+  if(e.data?.type==='sl-decision' && typeof e.data.approved==='boolean')settle(e.data)
 })
 terminalButton.onclick=()=>{send('t');display.focus()}
 breakButton.onclick=()=>{edit('b');display.focus()}
@@ -95,7 +97,18 @@ function marker(line) {
 async function load(file){
   const r=await fetch(file)
   if(!r.ok)throw Error('Missing asset: '+file)
-  return r.arrayBuffer()
+  if(file!=="TinyCore-11.0.iso" || !r.body) return r.arrayBuffer()
+  const total=Number(r.headers.get("content-length"))
+  const reader=r.body.getReader(), chunks=[]
+  let bytes=0
+  while(true){
+    const {done,value}=await reader.read()
+    if(done)break
+    chunks.push(value)
+    bytes+=value.byteLength
+    statusText.textContent=total?"Loading Linux · "+Math.min(100,Math.round(bytes*100/total))+"%":"Loading Linux · "+(bytes/1048576).toFixed(1)+" MB"
+  }
+  return new Blob(chunks).arrayBuffer()
 }
 async function boot(){
   const [iso,bios,vga,addon,command,demo]=await Promise.all(

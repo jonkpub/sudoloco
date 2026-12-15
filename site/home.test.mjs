@@ -1,6 +1,6 @@
 import { chromium, webkit } from "playwright";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 const url = new URL(process.argv[2] || "http://127.0.0.1:4418/");
 const engine = process.argv[3] === "chromium" ? chromium : webkit;
 const browser = await engine.launch(
@@ -28,7 +28,7 @@ try {
     await page.goto(url.href);
     await page.evaluate(() => document.fonts.ready);
     assert.ok(
-      await page.locator(".art > img").evaluate((i) => i.naturalWidth > 0),
+      await page.locator("#computer > img").evaluate((i) => i.naturalWidth > 0),
     );
     assert.equal(
       await page.evaluate(
@@ -36,17 +36,20 @@ try {
       ),
       true,
     );
-    await page.locator(".mobile img").evaluate((img) => img.decode());
+    await page.locator("#nativeGlass iframe").waitFor();
     const features = page.locator("#features li a");
     assert.deepEqual(
       await features.evaluateAll((links) => links.map((link) => link.hash)),
       ["#activity", "#peek", "#shell", "#approvals"],
     );
-    assert.ok(
-      await features
-        .last()
-        .evaluate((link) => link.getBoundingClientRect().bottom < innerHeight),
-    );
+    if (!phone)
+      assert.ok(
+        await features
+          .last()
+          .evaluate(
+            (link) => link.getBoundingClientRect().bottom < innerHeight,
+          ),
+      );
     assert.equal(
       await page.locator("#architecture figure svg[role=img]").count(),
       2,
@@ -64,40 +67,13 @@ try {
         .evaluate((el) => el.getBoundingClientRect().top < innerHeight),
     );
     await page.evaluate(() => window.scrollTo(0, 0));
-    const screen = page.locator(".mobile img");
-    const capture = page.locator("#capture");
-    const original = await page.request.get(
-      await screen.evaluate((i) => i.src),
+    assert.equal(await page.locator("#computer canvas").count(), 1);
+    assert.match(
+      await page.locator("#nativeGlass iframe").getAttribute("src"),
+      /^blob:/,
     );
-    assert.ok(
-      (await original.body()).equals(readFileSync("public/activity.png")),
-    );
-    assert.deepEqual(
-      await screen.evaluate((i) => [i.naturalWidth, i.naturalHeight]),
-      [786, 1704],
-    );
-    await page.click(".mobile");
-    await capture.waitFor();
-    assert.equal(
-      await capture.locator("img").getAttribute("src"),
-      await screen.getAttribute("src"),
-    );
-    if (phone) {
-      await page.setViewportSize({ width: 568, height: 320 });
-      const zoom = await capture.locator("img").boundingBox();
-      const close = await capture.locator("button").boundingBox();
-      assert.ok(zoom.width >= 320 && close.x >= zoom.x + zoom.width);
-      await capture.locator(".btn").scrollIntoViewIfNeeded();
-      assert.ok(
-        await capture
-          .locator(".btn")
-          .evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight),
-      );
-      await page.setViewportSize({ width, height });
-    }
-    await page.keyboard.press("Escape");
-    await capture.waitFor({ state: "hidden" });
-    await page.click('a[href="/docs#peek"]');
+    assert.equal(await page.locator("#scenes,#guidedPhone,.last").count(), 0);
+    await page.click('#features a[href="/docs#peek"]');
     await page.locator("#peek h1").waitFor();
     await page.locator("#results[data-rune=ready]").waitFor();
     assert.ok(await page.locator("#peek").isVisible());
@@ -124,7 +100,7 @@ try {
     }
     assert.equal(runtime, false);
     await page.click("header .logo");
-    await page.click(".portal");
+    await page.click('.nightlinks a[href="/after-hours"]');
     await page.locator('#missions[data-rune="ready"][data-step="1"]').waitFor();
     assert.equal(
       await page.locator("#night").getAttribute("data-mode"),

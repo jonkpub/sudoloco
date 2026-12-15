@@ -6,7 +6,7 @@
     <title>Sudoloco — Your Linux desktop, in your pocket</title>
     <meta
       name="description"
-      content="Follow builds, inspect diffs, see your active Linux window and answer requests on your phone. Read the guides or pair with a disposable desktop."
+      content="See shared Linux windows and approve sudo from your phone. Explore disposable Linux environments, file sharing and environment secrets in a temporary Linux desktop."
     />
     <meta name="theme-color" content="#f9f8f3" />
     <link rel="icon" href="/favicon-32x32.png" sizes="32x32" />
@@ -22,9 +22,16 @@
       addEventListener("hashchange", routeDemo);
     </script>
     <link rel="stylesheet" href="/home.css" />
+    <link rel="stylesheet" href="/studio.css" />
+    <link rel="stylesheet" href="/neon.css" />
+    <link rel="stylesheet" href="/machine.css" />
+    <meta property="og:image" content="/postcard.png" />
+    <meta property="og:title" content="Sudoloco · Your desktop, in your pocket." />
+    <meta name="twitter:card" content="summary_large_image" />
     <script defer src="/home.js"></script>
   </head>
   <body>
+          <div id="terminalLanding" hidden>Sudolo.co | Your desktop, in your pocket. Scan the QR code to open sudolo.co in Safari. Share &gt; Add to Home Screen &gt; Add. Copy agent instructions. Paste into OpenCode. Open SudoLoco and scan the iroh link.</div>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="handset" viewBox="0 0 40 70">
         <rect x="2" y="2" width="36" height="66" rx="7"/>
@@ -73,7 +80,7 @@
           Menu ☰
         </button>
         <nav id="nav">
-          <a href="/#features">Features</a><a href="/#architecture">Architecture</a><a href="/docs">Documentation</a
+          <a href="/#showcase">Features</a><a href="/#architecture">Architecture</a><a href="/docs">Documentation</a
           ><a href="/docs#faq">FAQ</a
           ><a class="night" href="/after-hours"
             ><svg><use href="#moon" /></svg>After Hours</a
@@ -91,48 +98,68 @@
             <span></span> Open source &nbsp; / &nbsp; Linux + Mobile
           </div>
           <h1>Your desktop,<br /><em>in your pocket.</em></h1>
+          <p class="summary">Manage sudo and secrets across devices with your own PsychoScript rules.</p>
           <ul id="features" aria-label="Product features">
-            <li><a href="/docs#activity"><svg aria-hidden="true"><use href="#feed"/></svg><span><strong>Activity</strong> Track builds and mute noisy apps.</span></a></li>
-            <li><a href="/docs#peek"><svg aria-hidden="true"><use href="#eye"/></svg><span><strong>Live Peek</strong> Watch the active Linux window.</span></a></li>
-            <li><a href="/docs#shell"><svg aria-hidden="true"><use href="#term"/></svg><span><strong>Quick Shell</strong> Inspect branches and diffs.</span></a></li>
-            <li><a href="/docs#approvals"><svg aria-hidden="true"><use href="#shield"/></svg><span><strong>Approvals</strong> Approve sudo with a passkey.</span></a></li>
+            <li><button type="button" aria-label="Preview activity"><svg aria-hidden="true"><use href="#arrow"/></svg></button><a href="/docs#activity"><svg aria-hidden="true"><use href="#feed"/></svg><span><strong>Activity</strong> See alerts from every host.</span></a></li>
+            <li><button type="button" aria-label="Preview peek"><svg aria-hidden="true"><use href="#arrow"/></svg></button><a href="/docs#peek"><svg aria-hidden="true"><use href="#eye"/></svg><span><strong>Live Peek</strong> Switch shared windows.</span></a></li>
+            <li><button type="button" aria-label="Preview shell"><svg aria-hidden="true"><use href="#arrow"/></svg></button><a href="/docs#shell"><svg aria-hidden="true"><use href="#term"/></svg><span><strong>Quick Shell</strong> Preview disposable Linux.</span></a></li>
+            <li><button type="button" aria-label="Preview approvals"><svg aria-hidden="true"><use href="#arrow"/></svg></button><a href="/docs#approvals"><svg aria-hidden="true"><use href="#shield"/></svg><span><strong>Approvals</strong> Answer sudo requests.</span></a></li>
           </ul>
           <div class="buttons">
-            <a class="btn" href="/after-hours#desk"
-              >Try live demo <svg><use href="#arrow" /></svg></a
+            <a class="btn" id="bootDesktop" href="/?app=1#showcase"
+              >Run the app <svg><use href="#arrow" /></svg></a
             ><a class="btn line" href="/docs"
               ><svg><use href="#book" /></svg>Read the docs</a
             >
           </div>
+          <button id="watch" aria-haspopup="dialog">▶ Watch the 60-second tour</button>
+          <dialog id="tour" aria-label="Sudoloco feature tour">
+            <form method="dialog"><button>Close ×</button></form>
+            <video controls playsinline preload="none" aria-label="Sudoloco product tour with on-screen text and instrumental music"></video>
+            <div id="chapters" role="group" aria-label="Jump to a chapter">
+              <button>Pair</button><button>sudo</button><button>Inbox</button><button>Pour</button>
+              <button>Peek</button><button>Curtains</button><button>Windows</button><button>Linux</button>
+              <button>Sharing</button><button>Secrets</button><button>Rules</button><button>Audit</button>
+            </div>
+            <p>Sample data throughout. Environment and sharing controls are design previews.</p>
+          </dialog>
         </div>
-        <div class="art">
-          <img
-            src="/workstation.svg"
-            alt="A moonlit street on a desktop computer screen."
-            width="690"
-            height="535"
-          />
-          <a
-            class="portal"
-            href="/after-hours?play=1"
-            aria-label="Dive into the screen and play After Hours"
-          ></a>
-          <a class="mobile" href="/activity.png" aria-label="Enlarge the Sudoloco Activity screenshot" aria-haspopup="dialog">
-            <img src="/activity.png" width="786" height="1704" alt="Sudoloco Activity showing Studio and Build server notifications" />
-          </a>
-          <a class="scribble" href="/after-hours?play=1">Click the screen</a>
+      <section id="showcase" class="inApp art" aria-label="Live Linux workstation">
+        <div class="appModes"><button id="openPhone" aria-pressed="true">Show phone</button><button id="maximize">Expand desktop</button><button id="floatPhone">Pop out phone</button><button id="resetPhone">Reset phone</button></div>
+        <div class="spread">
+          <button id="lamp" aria-label="Toggle midnight lighting" aria-pressed="false"></button>
+          <div id="computer">
+            <img src="/workstation.webp" width="1500" height="1200" alt="">
+            <div id="crt"><canvas id="framebuffer" tabindex="0" width="640" height="480" aria-label="Interactive Alpine Linux desktop"></canvas><div id="loading">Starting Unkernel…</div><span class="display" aria-hidden="true"></span></div>
+          </div>
+          <div class="device">
+            <div id="grabPhone"><span>⠿　Phone</span><button id="dockPhone">Reattach ↘</button></div>
+            <button id="returnKey" hidden></button><div id="nativeGlass"><span class="display" aria-hidden="true"></span><span id="nativeStatus">Opening SudoLoco…</span></div>
+            <template id="barTemplate"><div class="statusbar"><span id="clock">09:12</span>
+                  <svg viewBox="0 0 66 15" aria-hidden="true"><path d="M2 11v1m4-4v4m4-7v7m4-10v10" stroke-width="3"/><path d="M20 5q8-7 16 0M23 8q5-4 10 0M26 11q2-2 4 0M28 13h.1" stroke-width="2.2"/><rect x="42" y="2" width="21" height="11" rx="3" stroke-width="1" opacity=".6"/><rect x="44" y="4" width="16" height="7" rx="1.4" fill="currentColor" stroke="none"/><path d="M65 6v3"/></svg>
+                </div>
+</template>
+          </div>
         </div>
-        <dialog id="capture" aria-label="Sudoloco Activity screenshot">
-          <button aria-label="Close screenshot" autofocus>×</button>
-          <img src="/activity.png" width="786" height="1704" alt="Sudoloco Activity on iPhone with sample notifications from Studio and Build server" />
-          <a class="btn" href="/after-hours#desk">Try live demo <svg><use href="#arrow" /></svg></a>
-        </dialog>
+        <input id="keyboard" aria-label="Type into the focused Linux terminal" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="send" placeholder="Type in Terminal and press Enter"><div id="guestFoot"><span id="status" role="status">Starting Alpine Linux…</span><button id="retry" hidden>Scan again</button><button id="physical" hidden>Use my phone</button><button id="restartVM">Restart Linux</button></div>
+        <div class="agentControls"><button id="copyAgent">Copy agent instructions</button><button id="pasteAgent" hidden>Paste in OpenCode</button><button id="quickInstall" hidden>Use quick install</button><button id="playTour" hidden>Play tour</button>
+          <label id="captureRule" hidden>Guest screenshots
+            <select id="captureMode"><option value="off">Off</option><option value="window">Active window</option><option value="display">Full desktop</option></select>
+          </label></div>
+          <div class="toybar"><div class="fxkeys" role="group" aria-label="Play linked animations">
+              <button data-fx="0"><kbd>1</kbd>Pour</button><button data-fx="1"><kbd>2</kbd>Sip</button>
+              <button data-fx="2"><kbd>3</kbd>Serve</button><button data-fx="3"><kbd>4</kbd>Vault</button>
+            </div><span class="fxmessage" role="status">Try a key ↑</span></div>
       </section>
-      <section id="architecture" aria-labelledby="arch-title">
+      </section>
+        <script type="module" src="/preview.js"></script>
+        <section id="architecture" aria-labelledby="arch-title">
         <div class="arch-heading">
           <h2 id="arch-title">How it connects</h2>
           <a href="/docs#pair">Pair a device <svg><use href="#arrow"/></svg></a>
         </div>
+        <div class="choices" id="routes" role="group" aria-label="Trace a connection"><button>Build alert</button><button>Live Peek</button><button>Approval</button></div>
+        <p id="trace" aria-live="polite">Select an event to trace its path.</p>
         <div class="paths">
           <figure>
             <h3>Direct connection</h3>
@@ -202,12 +229,13 @@
           </li>
         </ol>
       </section>
-      <a class="last" href="/after-hours?play=1"
-        ><span class="kicker">02:13 AM &nbsp; / &nbsp; Barrio Root</span
-        ><strong>One last build.</strong
-        ><span
-          >Play After Hours <svg><use href="#arrow" /></svg></span
-      ></a>
+      <section class="lower open">
+          <div><div class="kicker">Open source / MIT</div><h2>Built in the open.</h2>
+          <p>Rust, Rune and PsychoScript. This is a development build. Physical phone verification is pending. Use an isolated Linux test host.</p>
+          <a class="textlink" href="/docs#project">Project notes &amp; contributing ↗</a></div>
+          <ol><li><a href="/docs#requirements">Check compatibility ↗</a></li><li><a href="/docs#architecture">What runs where? ↗</a></li><li><a href="/docs#quick">Print the quick start ↗</a></li></ol>
+        </section>
+    <div class="nightlinks"><a href="#showcase">Try Linux ↗</a><a href="/after-hours?manual">Play After Hours ↗</a><a href="/after-hours">Watch the film ↗</a><a href="/chapters">Read the chapters ↗</a></div>
     </main>
     <footer class="wrap">
       <a class="logo" href="/"><img src="/icon-192x192.png" alt="" />sudoloco</a

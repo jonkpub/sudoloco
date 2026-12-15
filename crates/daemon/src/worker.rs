@@ -57,6 +57,7 @@ pub fn decision_label(method: DecisionMethod) -> &'static str {
     match method {
         DecisionMethod::FaceIdIroh | DecisionMethod::LocalFingerprint => "approved",
         DecisionMethod::DeniedByUser => "denied",
+        DecisionMethod::Replied => "replied",
         DecisionMethod::Timeout => "timeout",
         DecisionMethod::OfflineFailFast => "offline_fail_fast",
         DecisionMethod::Disarmed => "disarmed",

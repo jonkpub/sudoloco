@@ -24,3 +24,34 @@ SUDOLOCO_THEME=dark cargo run -p sudo-touch-app --features design-lab --bin head
 
 The developer controls are session-only. Enable them in private browser builds
 with SUDOLOCO_DESIGN_LAB=1. Standard web builds omit the controls.
+
+## Device and simulator build
+
+For an unsigned link check on both ARM64 destinations, install full Xcode,
+complete first launch, and run
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 ./ios/build-preview.sh --target all
+```
+
+The default remains simulator only. The script checks the XCFramework manifest
+and library paths before building. A simulator runtime is required to launch.
+To run on hardware, open the generated project, select a local signing team,
+set a unique bundle identifier, and select a trusted development device.
+Regeneration replaces project-local settings. Keep signing details out of Git.
+The device build still shows sample data.
+
+## Headless checks
+
+```sh
+cargo test --locked -p sudoloco-ios-preview
+cargo test --locked -p sudo-touch-app --features design-lab --lib
+SUDOLOCO_THEME=light cargo run --locked -p sudo-touch-app --features design-lab --bin headless_preview -- --iphone --landscape activity devices device_detail live_peek_start
+```
+
+Landscape uses 852 × 393 points with 59-point side insets and a 21-point
+bottom inset. Images and element trees go to
+`target/preview/iphone-light-landscape`. Omit the scene names for all samples.
+Use `SUDOLOCO_THEME=dark` for night mode. With no override the native view
+uses Rune's current system appearance.

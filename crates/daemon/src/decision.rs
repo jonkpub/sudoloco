@@ -38,7 +38,8 @@ const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerVerdict {
     LocalFingerprint,
-    Approve,
+    Approve { message: Option<String> },
+    Reply(String),
     Deny { reason: Option<String> },
 }
 
@@ -330,9 +331,17 @@ pub async fn decide_sudo(
     };
     ctx.pending.lock().unwrap().remove(&request.id);
 
+    use sudo_touch_protocol::AgentFeedback;
+    let feedback = match &verdict {
+        Ok(Ok(PeerVerdict::Approve { message: Some(text) })) => Some(AgentFeedback::Approve(text.clone())),
+        Ok(Ok(PeerVerdict::Reply(text))) => Some(AgentFeedback::Reply(text.clone())),
+        Ok(Ok(PeerVerdict::Deny { reason: Some(text) })) => Some(AgentFeedback::Decline(text.clone())),
+        _ => None,
+    };
     let (approved, reason, method) = match verdict {
         Ok(Ok(PeerVerdict::LocalFingerprint)) => (true, "approved".to_string(), DecisionMethod::LocalFingerprint),
-        Ok(Ok(PeerVerdict::Approve)) => (true, "approved".to_string(), DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::Approve { message })) => (true, message.unwrap_or_else(|| "approved".into()), DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::Reply(text))) => (false, text, DecisionMethod::Replied),
         Ok(Ok(PeerVerdict::Deny { reason })) => (
             false,
             reason.unwrap_or_else(|| "denied_by_user".to_string()),
@@ -350,9 +359,10 @@ pub async fn decide_sudo(
         decided_at: crate::unix_now(),
     };
     let record = finalize(ctx, request, decision, started).await;
-    info!(request = %request_id, approved, reason = %reason, "sudo decision complete");
+    info!(request = %request_id, approved, ?method, "sudo decision complete");
     (
         PamSocketResponse {
+            feedback,
             approved,
             reason: reason.to_string(),
         },
@@ -379,6 +389,7 @@ async fn immediate_decision(
     let record = finalize(ctx, request, decision, started).await;
     (
         PamSocketResponse {
+            feedback: None,
             approved: false,
             reason: reason.to_string(),
         },
@@ -642,7 +653,7 @@ pub fn apply_peer_verdict(
 ) -> anyhow::Result<(bool, String)> {
     let request_id = match msg {
         IrohMessage::ApproveWebAuthn { request_id, .. } => request_id,
-        IrohMessage::DenyRequest { request_id, .. } => request_id,
+        IrohMessage::ReplyRequest { request_id, .. } | IrohMessage::DenyRequest { request_id, .. } => request_id,
         other => bail!("not a verdict message: {other:?}"),
     };
 
@@ -672,6 +683,14 @@ pub fn apply_peer_verdict(
     };
 
     match msg {
+        IrohMessage::ReplyRequest { message, .. } => {
+            let text = sudo_touch_protocol::sanitize_deny_reason(Some(message))
+                .ok_or_else(|| anyhow::anyhow!("a reply requires a message"))?;
+            let tx = tx_slot.lock().unwrap().take()
+                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
+            tx.send(PeerVerdict::Reply(text)).map_err(|_| anyhow::anyhow!("request expired"))?;
+            Ok((true, "Replied without approval".into()))
+        }
         IrohMessage::DenyRequest { reason, .. } => {
             let clean_reason = sudo_touch_protocol::sanitize_deny_reason(reason.as_deref());
             let reply_msg = match &clean_reason {
@@ -684,7 +703,7 @@ pub fn apply_peer_verdict(
                 .map_err(|_| anyhow::anyhow!("request expired"))?;
             Ok((true, reply_msg))
         }
-        IrohMessage::ApproveWebAuthn { .. } => {
+        IrohMessage::ApproveWebAuthn { message, .. } => {
             let (credential_id, auth_data, client_data, signature) =
                 crate::webauthn::decode_assertion_fields(msg)?;
 
@@ -714,7 +733,7 @@ pub fn apply_peer_verdict(
             if ctx.disarmed() { bail!("remote approvals paused"); }
             let tx = tx_slot.lock().unwrap().take()
                 .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
-            tx.send(PeerVerdict::Approve).map_err(|_| anyhow::anyhow!("request expired"))?;
+            tx.send(PeerVerdict::Approve { message: sudo_touch_protocol::sanitize_deny_reason(message.as_deref()) }).map_err(|_| anyhow::anyhow!("request expired"))?;
             Ok((true, "approved".to_string()))
         }
         _ => unreachable!("checked above"),
@@ -1168,6 +1187,7 @@ mod tests {
 
         let (auth, client, sig) = sign_assertion(&passkey, &challenge, &rp_id());
         let msg = IrohMessage::ApproveWebAuthn {
+            message: Some("  Run tests next ".into()),
             request_id: ctx
                 .pending
                 .lock()
@@ -1189,7 +1209,7 @@ mod tests {
 
         let (resp, record) = decide.await.unwrap();
         assert!(resp.approved);
-        assert_eq!(resp.reason, "approved");
+        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Approve("Run tests next".into())));
         assert_eq!(record.decision.method, DecisionMethod::FaceIdIroh);
         assert!(ctx.pending.lock().unwrap().is_empty());
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
@@ -1253,6 +1273,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reply_requires_text_and_never_approves() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        let request_id = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.request.id.clone())
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        let send = |message: &str| apply_peer_verdict(&ctx, &"ab".repeat(32), &IrohMessage::ReplyRequest {
+            request_id: request_id.clone(), message: message.into(),
+        });
+        assert!(send(" \n\x1b[31m ").is_err());
+        assert!(send("Show the diff first").unwrap().0);
+        assert!(send("duplicate").is_err());
+        let (response, record) = decide.await.unwrap();
+        assert!(!response.approved);
+        assert_eq!(record.decision.method, DecisionMethod::Replied);
+        assert_eq!(response.feedback, Some(sudo_touch_protocol::AgentFeedback::Reply("Show the diff first".into())));
+    }
+
+    #[tokio::test]
     async fn decide_sanitizes_and_propagates_optional_deny_reason() {
         let passkey = make_passkey();
         let ctx = paired_ctx_with_passkey(&passkey, false);
@@ -1284,6 +1337,7 @@ mod tests {
         let (resp, record) = decide.await.unwrap();
         assert!(!resp.approved);
         assert_eq!(resp.reason, "use sandbox instead");
+        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Decline("use sandbox instead".into())));
         assert_eq!(record.decision.reason, "use sandbox instead");
         assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
     }
@@ -1350,6 +1404,7 @@ mod tests {
             .id
             .clone();
         let msg = IrohMessage::ApproveWebAuthn {
+            message: None,
             request_id,
             credential_id: passkey.cred_id.clone(),
             authenticator_data_b64: auth,

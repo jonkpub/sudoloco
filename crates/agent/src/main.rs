@@ -38,7 +38,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sudo_touch_protocol::{AgentIpcMessage, NotificationRules};
 use tokio::sync::{mpsc, RwLock};
 
+#[cfg(not(target_os = "macos"))]
 mod dbus_monitor;
+#[cfg(not(target_os = "macos"))]
+use dbus_monitor as desktop_monitor;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as desktop_monitor;
 mod deadbolt;
 mod hyprland;
 mod ipc;
@@ -111,6 +118,8 @@ pub fn log_warn(msg: &str) {
 #[tokio::main]
 async fn main() {
     let state = Arc::new(AgentState::new());
+    #[cfg(target_os = "macos")]
+    { state.rules.write().await.forward_enabled = false; }
 
     // One channel, one writer: everything the agent sends to sudo-touchd
     // (forwarded notifications, context responses, vault bridge results) goes
@@ -121,7 +130,7 @@ async fn main() {
     tokio::spawn(ipc::run_session_loop(state.clone(), out_tx.clone(), out_rx));
 
     // Passive notification mirroring; runs until the process is stopped.
-    if let Err(err) = dbus_monitor::run(state, out_tx).await {
+    if let Err(err) = desktop_monitor::run(state, out_tx).await {
         log_warn(&format!("notification monitor exited: {err}"));
     }
 }

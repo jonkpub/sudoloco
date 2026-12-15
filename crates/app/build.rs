@@ -8,6 +8,7 @@ use std::{
 };
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(site_preview)");
     let path = "src/ui/sip-strip.png";
     println!("cargo:rerun-if-changed={path}");
     println!("cargo:rerun-if-changed=build.rs");

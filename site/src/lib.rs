@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod dispatch;
 mod manual;
+mod studio;
 use anomaly_rune_ui::{Button, DensityProfile, Paint, Segmented};
 use rune::{Current, Cx, El, Env, Runtime, col, row};
 use wasm_bindgen::prelude::*;

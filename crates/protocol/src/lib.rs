@@ -50,7 +50,7 @@ impl Default for PeerCapabilities {
     }
 }
 
-/// Sanitize an optional human-entered deny reason before returning it to a
+/// Sanitize an optional human-entered decision message before returning it to a
 /// terminal (`stderr`) or recording it in the signed audit chain: strips ANSI
 /// escape sequences (CSI/OSC) and control characters, collapses whitespace, and
 /// caps at [`MAX_DENY_REASON_CHARS`] characters.
@@ -161,6 +161,7 @@ pub enum DecisionMethod {
     FaceIdIroh,
     LocalFingerprint,
     DeniedByUser,
+    Replied,
     Timeout,
     OfflineFailFast,
     Disarmed,
@@ -373,8 +374,11 @@ pub enum IrohMessage {
     PendingRequests {
         requests: Vec<SudoRequestPayload>,
     },
+    ReplyRequest { request_id: String, message: String },
     ApproveWebAuthn {
         request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         credential_id: String,
         authenticator_data_b64: String,
         client_data_json_b64: String,
@@ -471,6 +475,8 @@ pub enum IrohMessage {
         snapshot_b64: String,
         metadata_json: String,
     },
+    /// Return a message to the caller without resuming the suspended program.
+    VmReply { vm_id: String, message: String },
     VmResume {
         vm_id: String,
         snapshot_b64: String,
@@ -540,8 +546,19 @@ pub struct PamSocketRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PamSocketResponse {
+    /// Human feedback, separate from the machine-readable authorization result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<AgentFeedback>,
     pub approved: bool,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "decision", content = "message", rename_all = "snake_case")]
+pub enum AgentFeedback {
+    Approve(String),
+    Reply(String),
+    Decline(String),
 }
 
 /// User agent IPC (`sudo-touchd` <-> `sudo-touch-agent`)

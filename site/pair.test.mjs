@@ -75,24 +75,31 @@ try {
 
   for (const [choice, expected] of [
     ["approve", /approved/i],
-    ["deny", /denied/i],
+    ["reply", /replied without approval/i],
+    ["deny", /declined/i],
   ]) {
     step = "send a fresh request for " + choice;
     await desktop.locator("#request").click();
     await status(phone, "#phoneStatus", /approve this demo/i);
     step = "answer on the paired phone with " + choice;
+    const field = phone.locator("#message");
+    assert.equal(await field.inputValue(), "");
+    assert.equal(await phone.locator("#reply").isDisabled(), true);
+    const note = "Review " + choice + " $(echo literal)";
+    await field.fill(note);
     await phone.locator("#" + choice).click();
     step = "show the " + choice + " result on the desktop";
     await status(desktop, "#pairStatus", expected);
     step = "print the " + choice + " result inside Linux";
     await status(desktop.frameLocator("dialog iframe"), "#tty", expected);
+    await status(desktop.frameLocator("dialog iframe"), "#tty", note);
   }
 
   step = "check for uncaught client errors";
   assert.equal(errors.length, 0);
   console.log(
     engine.name(),
-    "PASS — paired separate devices, rejected a used invitation and saw both decisions in Linux.",
+    "PASS — paired separate devices, rejected a used invitation and saw all three decisions and their messages in Linux.",
   );
 } catch {
   // Navigation errors and traces can contain private invitation URLs.

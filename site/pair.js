@@ -1,3 +1,9 @@
+import {
+  compose,
+  guestDecision,
+  messageLimit,
+  readDecision,
+} from "./decision.js";
 import QRCode from "qrcode";
 
 const styles = `<style>
@@ -12,6 +18,7 @@ const styles = `<style>
 #sheet .pair-ui canvas{width:clamp(135px,25svh,210px)!important;height:auto!important}
 #sheet .pair-ui [role=status]{color:var(--paper);font-size:15px}
 #sheet .phone-view{max-width:450px;margin:auto;padding:24px 0}
+#sheet .phone-view textarea{font:16px system-ui;border:1px solid #777;border-radius:8px;background:#121212;color:white;padding:10px;resize:vertical}
 #sheet .phone-view code{display:block;color:var(--paper);font-size:18px}
 @media(max-width:720px){
   #sheet .pair-grid{grid-template-columns:1fr;gap:10px}
@@ -32,7 +39,7 @@ export function mount(sheet) {
   sheet.innerHTML =
     styles +
     `<h3>Linux sandbox</h3>
-  <p>A temporary Linux VM runs in this tab. Only demo signals cross devices. Closing erases the VM.</p>
+  <p>A temporary Linux VM runs in this tab. Only demo signals and decision messages cross devices. Closing erases the VM.</p>
   <div class="pair-grid">
     <iframe title="Linux terminal" src="/linux/index.html" sandbox="allow-scripts allow-same-origin"></iframe>
     <div class="pair-ui">
@@ -141,11 +148,21 @@ export function mount(sheet) {
         invite.removeAttribute("href");
         status.textContent = "Phone paired. Send a demo request.";
         refresh();
-      } else if (pending && (data === "approve" || data === "deny")) {
-        post("sl-decision", data === "approve");
+      } else if (pending) {
+        const answer = readDecision(data);
+        if (!answer) return;
+        frame.contentWindow?.postMessage(
+          guestDecision(answer),
+          location.origin,
+        );
         pending = false;
+        const label = answer.reply
+          ? "Replied without approval"
+          : answer.approved
+            ? "Approved"
+            : "Declined";
         status.textContent =
-          data === "approve" ? "Approved in the demo." : "Denied in the demo.";
+          label + (answer.message ? " · " + answer.message : " in the demo.");
         refresh();
       }
     };
@@ -166,13 +183,17 @@ export function phone(sheet) {
     <h3>Back room</h3>
     <div id="phoneStatus" role="status">Connecting…</div>
     <code hidden>sudoloco request</code>
-    <button id="approve" disabled class="main">Approve demo</button>
-    <button id="deny" disabled>Deny</button>
-    <span>Your choice only updates the temporary Linux demo.</span>
+    <textarea id="message" disabled rows="2" maxlength="${messageLimit}" aria-label="Message to agent" placeholder="Message to agent…"></textarea>
+    <button id="approve" disabled class="main">Approve</button>
+    <button id="reply" disabled>Reply</button>
+    <button id="deny" disabled>Decline</button>
+    <span>Reply sends a message without approval. Use demo data only.</span>
   </div>`;
   const status = sheet.querySelector("#phoneStatus"),
     command = sheet.querySelector("code");
-  const approve = sheet.querySelector("#approve"),
+  const message = sheet.querySelector("#message"),
+    reply = sheet.querySelector("#reply"),
+    approve = sheet.querySelector("#approve"),
     deny = sheet.querySelector("#deny");
   const unavailable = () => {
     status.textContent =
@@ -184,7 +205,13 @@ export function phone(sheet) {
   }
   const ws = connect(id);
   function lock() {
-    approve.disabled = deny.disabled = command.hidden = true;
+    message.value = "";
+    message.disabled =
+      reply.disabled =
+      approve.disabled =
+      deny.disabled =
+      command.hidden =
+        true;
   }
   ws.onmessage = ({ data }) => {
     if (data === "paired")
@@ -192,7 +219,11 @@ export function phone(sheet) {
     if (data === "unavailable") unavailable();
     if (data === "request") {
       status.textContent = "Approve this demo request on sudoloco?";
-      approve.disabled = deny.disabled = command.hidden = false;
+      message.disabled =
+        approve.disabled =
+        deny.disabled =
+        command.hidden =
+          false;
     }
   };
   ws.onclose = () => {
@@ -200,15 +231,22 @@ export function phone(sheet) {
     unavailable();
   };
   function respond(choice) {
+    const data = compose(choice, message.value);
+    if (message.disabled || !data) return;
     lock();
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(choice);
+      ws.send(data);
       status.textContent =
-        (choice === "approve" ? "Approved." : "Denied.") +
-        " Waiting for another request…";
+        {
+          approve: "Approved.",
+          reply: "Replied without approval.",
+          deny: "Declined.",
+        }[choice] + " Waiting for another request…";
     }
   }
+  message.oninput = () => (reply.disabled = !compose("reply", message.value));
   approve.onclick = () => respond("approve");
+  reply.onclick = () => respond("reply");
   deny.onclick = () => respond("deny");
   return () => ws.close();
 }

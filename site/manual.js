@@ -1,3 +1,14 @@
+import icons from "./target/controls.js";
+for (const [topic, key] of Object.entries({
+  shell: "TERMINAL_ICON",
+  peek: "EYES",
+  pair: "KINGS",
+  approvals: "FACE_ID",
+  activity: "SAUCE",
+})) {
+  const glyph = document.querySelector("article#" + topic + " .kicker svg");
+  if (glyph) glyph.outerHTML = icons[key];
+}
 import init, { Manual } from "./target/js/reader.js";
 let manual;
 const find = document.querySelector("#search"),
@@ -31,6 +42,7 @@ function read() {
     if (i === index) items[i].setAttribute("aria-current", "page");
     else items[i].removeAttribute("aria-current");
   });
+  document.querySelector("progress").value = index + 1;
   document.title = items[index].textContent + " · Sudoloco Docs";
   document.querySelector("#results").scrollLeft = items[index].offsetLeft - 32;
   window.scrollTo(0, 0);
@@ -38,7 +50,11 @@ function read() {
 addEventListener("hashchange", read);
 find.oninput = filter;
 addEventListener("keydown", (event) => {
-  if (event.key === "/" && document.activeElement !== find) {
+  if (
+    (event.key === "/" ||
+      ((event.ctrlKey || event.metaKey) && event.key === "k")) &&
+    document.activeElement !== find
+  ) {
     event.preventDefault();
     find.focus();
   } else if (document.activeElement === find) {
@@ -90,3 +106,36 @@ init()
   .catch(() => {
     /* Native search remains available offline. */
   });
+
+document.getElementById("print").onclick = () => window.print();
+const theme = document.getElementById("theme");
+function setTheme(dark) {
+  document.documentElement.classList.toggle("dark", dark);
+  theme.textContent = dark ? "Light mode" : "Dark mode";
+}
+try {
+  setTheme(localStorage.getItem("reading") === "dark");
+} catch {}
+theme.onclick = () => {
+  const dark = !document.documentElement.classList.contains("dark");
+  setTheme(dark);
+  try {
+    localStorage.setItem("reading", dark ? "dark" : "light");
+  } catch {}
+};
+
+for (const item of document.querySelectorAll("#checklist input")) {
+  const key = "studio.setup." + item.value;
+  try {
+    item.checked = localStorage.getItem(key) === "done";
+  } catch {}
+  item.onchange = () => {
+    try {
+      if (item.checked) localStorage.setItem(key, "done");
+      else localStorage.removeItem(key);
+    } catch {
+      document.querySelector("#checklist legend").textContent =
+        "For this visit";
+    }
+  };
+}

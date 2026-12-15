@@ -1,7 +1,7 @@
 //! `headless_preview` — native only.
 //!
 //! Render each registered scene and its element tree. Use --iphone to include
-//! 59 pt top and 34 pt bottom safe areas at 393 × 852 pt. Optional scene names
+//! 59 pt top and 34 pt bottom safe areas at 393 × 852 pt. Add --landscape for 852 × 393 pt. Optional scene names
 //! restrict the render to those screens.
 //!
 //! ```sh
@@ -39,15 +39,25 @@ mod native {
     pub fn run() {
         let mut args: Vec<_> = std::env::args().skip(1).collect();
         let phone = args.iter().any(|a| a == "--iphone");
-        args.retain(|a| a != "--iphone");
+        let landscape = args.iter().any(|a| a == "--landscape");
+        assert!(!landscape || phone, "--landscape requires --iphone");
+        args.retain(|a| a != "--iphone" && a != "--landscape");
         for name in &args {
             assert!(SCENES.iter().any(|(n, _)| name == n), "Unknown scene {name}");
         }
-        let (w, h) = if phone { (393., 852.) } else { (W, H) };
+        let (w, h) = if landscape {
+            (852., 393.)
+        } else if phone {
+            (393., 852.)
+        } else {
+            (W, H)
+        };
         let dark = sudo_touch_app::theme::dark();
         let mut out = std::path::PathBuf::from("target/preview");
         if phone {
-            out.push(if dark { "iphone-dark" } else { "iphone-light" });
+            let theme = if dark { "dark" } else { "light" };
+            let suffix = if landscape { "-landscape" } else { "" };
+            out.push(format!("iphone-{theme}{suffix}"));
         }
         std::fs::create_dir_all(&out).expect("create target/preview");
 
@@ -64,7 +74,11 @@ mod native {
 
             let mut rt = Runtime::new(s, ui::view, (w, h), Env::new(dark, SCALE as f32));
             if phone {
-                rt.set_safe_area([59., 0., 34., 0.]);
+                rt.set_safe_area(if landscape {
+                    [0., 59., 21., 59.]
+                } else {
+                    [59., 0., 34., 0.]
+                });
             }
             rt.frame(0.0);
             for _ in 0..SETTLE_FRAMES {

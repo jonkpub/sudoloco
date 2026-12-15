@@ -1,5 +1,6 @@
+import { readDecision } from "./decision.js";
 import { videoResponse } from "./media.js";
-// Rooms carry fixed demo events. A paired viewer in Live Peek can also
+// Rooms carry fixed demo events and short decision notes. A paired viewer in Live Peek can also
 // receive opt-in, low-rate grayscale frames of the disposable VM.
 import { DurableObject } from "cloudflare:workers";
 
@@ -138,13 +139,15 @@ export class DemoRoom extends DurableObject {
           "editor",
           "approved",
           "denied",
+          "replied",
           "build-failed",
           "build-passed",
           "build-checking",
           "booting",
         ].includes(data)
       ) {
-        if (data === "approved" || data === "denied") this.pending = false;
+        if (["approved", "replied", "denied"].includes(data))
+          this.pending = false;
         if (data === "booting") this.stopSharing();
         this.phone.send(data);
       } else if (
@@ -173,11 +176,7 @@ export class DemoRoom extends DurableObject {
         this.stopSharing();
         this.pending = true;
         this.phone.send("request");
-      } else if (
-        !desktop &&
-        this.pending &&
-        (data === "approve" || data === "deny")
-      ) {
+      } else if (!desktop && this.pending && readDecision(data)) {
         this.pending = false;
         this.desktop.send(data);
       }

@@ -111,3 +111,30 @@ test('Live Peek spans the long edge and preserves the picture across tray and or
   bridge.streamHide();
   assert.ok(removed);
 });
+
+test('ES256 enrollment with WebKit authenticator data or none attestation', async () => {
+  const pair = await crypto.subtle.generateKey({name:'ECDSA', namedCurve:'P-256'}, true, ['sign','verify']);
+  const point = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)));
+  const rawId = Uint8Array.of(7,8,9);
+  const auth = Uint8Array.of(...hash, 0xc5, ...new Uint8Array(20), 0, 3, ...rawId,
+    0xa5, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32, ...point.slice(1,33),
+    0x22, 0x58, 32, ...point.slice(33), 0xa0);
+  const enc = s => new TextEncoder().encode(s);
+  const attestationObject = Uint8Array.of(0xa3, 0x63,...enc('fmt'), 0x64,...enc('none'),
+    0x67,...enc('attStmt'),0xa0, 0x68,...enc('authData'),0x58,auth.length,...auth).buffer;
+  const enroll = response => {
+    navigator.credentials = {create: async () => ({rawId:rawId.buffer,response})};
+    return bridge.enrollPasskey(location.hostname);
+  };
+  for (const response of [{getPublicKey:()=>null,getAuthenticatorData:()=>auth.buffer}, {attestationObject}]) {
+    const reg = JSON.parse(await enroll(response));
+    assert.deepEqual(Buffer.from(reg.publicKeyB64,'base64'), Buffer.from(point.slice(1)));
+  }
+  for (const offset of [0,32,55,62,65]) {
+    const bad = auth.slice();
+    bad[offset] ^= offset === 32 ? 4 : 1;
+    await assert.rejects(enroll({getAuthenticatorData:()=>bad.buffer}));
+  }
+  await assert.rejects(enroll({attestationObject:attestationObject.slice(0,50)}));
+});

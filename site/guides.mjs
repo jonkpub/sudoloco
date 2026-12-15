@@ -7,6 +7,9 @@ const code = (s) =>
   '<div class="code"><pre>' +
   s +
   '</pre><button type="button">Copy</button></div>';
+const version = readFileSync("../Cargo.toml", "utf8").match(
+  /^version = "([^"]+)"/m,
+)[1];
 const guides = [
   [
     "Start here",
@@ -25,11 +28,35 @@ const guides = [
   ],
   [
     "Start here",
+    "requirements",
+    "Requirements",
+    "Choose the environment that fits your test.",
+    `<table><thead><tr><th>Experience</th><th>Requirements</th></tr></thead><tbody>
+  <tr><td>Sample scenes</td><td>Current browser with WebAssembly on HTTPS or localhost</td></tr>
+  <tr><td>Linux demo</td><td>Browser with room for the disposable Linux guest. Use the virtual phone or a second device.</td></tr>
+  <tr><td>Host installation</td><td>Linux with systemd, PAM and an independent fallback login</td></tr>
+  <tr><td>Live Peek</td><td>Hyprland, hyprctl and grim for the documented capture path</td></tr>
+  <tr><td>Phone</td><td>HTTPS and passkeys. Physical device verification is pending.</td></tr></tbody></table>`,
+  ],
+  [
+    "Start here",
+    "quick",
+    "Quick start",
+    "Follow a failed build without installing anything.",
+    `<ol><li>Open the <a href="/after-hours#desk">interactive desk</a> and choose Use virtual iPhone.</li><li>Wait for Tiny Core · X11. Open Activity and find the failed build.</li><li>Inspect Changes to see the tab bar arguments.</li><li>Select Fix sample. Check the result on the phone.</li></ol><p>For a separate phone, choose Pair and scan the one-use code. Use test data only.</p><button class="btn" id="print">Print this guide</button>`,
+  ],
+  [
+    "Start here",
     "setup",
     "Linux setup",
     "Prepare an isolated test host for the development build.",
     `
- <h2>Before you begin</h2><p>Start in a checkout of the Sudoloco project. Use a Linux test machine with systemd, PAM, a desktop session, and a second way to log in. The installer changes authentication and system services.</p>
+ <h2>Setup checklist</h2><fieldset id="checklist"><legend>Saved on this browser</legend>
+<label><input type="checkbox" value="host"> Prepare an isolated host and verify fallback login</label>
+<label><input type="checkbox" value="app"> Build and serve the phone app</label>
+<label><input type="checkbox" value="plan"> Review the proposed changes</label>
+<label><input type="checkbox" value="pair"> Pair and test the phone</label>
+</fieldset><h2>Before you begin</h2><p>Start in a checkout of the Sudoloco project. Use a Linux test machine with systemd, PAM, a desktop session, and a second way to log in. The installer changes authentication and system services.</p>
  <p>Install Rust with edition 2024 support, Node.js 22 or later, qrencode and jq. For window capture use Hyprland with hyprctl and grim.</p>
  <h2>Build the phone app</h2>
  ${code("rustup target add wasm32-unknown-unknown\ncargo install wasm-bindgen-cli --version 0.2.130 --locked\n./scripts/build-web.sh")}
@@ -77,8 +104,10 @@ const guides = [
     "Phone tools",
     "shell",
     "Quick Shell",
-    "Inspect a working tree without pulling your laptop out of your bag.",
+    "Explore disposable Linux environments and inspect changes from your phone.",
     `
+ <h2>Preview environment access</h2><p>In the <a href="/?scene=2#showcase">Quick Shell preview</a>, choose <strong>New shell</strong> for each task. Share a read-only file or grant access to a masked environment variable. Switch shells to compare their permissions. Discarding a shell removes its grants.</p>
+ <p>In Vault, turn the dial and choose which devices can use the sample variable. In <a href="/?scene=3#showcase">Approvals</a>, try a PsychoScript rule against different devices and request types. These controls simulate decisions locally. They never provision machines or read real files or secrets.</p>
  <h2>Check the branch</h2><p>On a paired test host, open Quick Shell and choose the project directory. See which files changed, then narrow the diff to a single file.</p>
  ${code("git status -sb\ngit diff -- crates/app/src/ui.rs")}
  <h2>Read the diff</h2><p>Lines prefixed with a minus sign show the old code. Lines with a plus sign show the proposed change. In the desk exercise, compare the expected bottom inset to the new four-element array.</p>
@@ -94,6 +123,27 @@ const guides = [
  <h2>Review the context</h2><p>Read the host, user, command and working directory together. Check the parent processes and the requesting window when available. If you don’t recognize the action, deny it.</p>
  <h2>Test a decision</h2><p>In the demo terminal, run the command below. Answer on the paired phone, then check the terminal and the Audit tab.</p>
  ${code("sudoloco request")}<p>This demo records a yes or no in the temporary guest. It grants no system privileges. The full application uses passkeys for real approvals and the host records signed decisions.</p>`,
+  ],
+  [
+    "Reference",
+    "architecture",
+    "Architecture",
+    "Three components share the work.",
+    `<h2>Linux host</h2><p>The desktop agent observes the session. The host service handles decisions and talks to the phone over iroh.</p><h2>Phone</h2><p>The web app displays activity, window previews and requests. Use the approval screen to review each request.</p><h2>Optional Worker</h2><p>Background alerts and encrypted history help you catch up after reconnecting. <a href="/#architecture">Trace an event</a>.</p>`,
+  ],
+  [
+    "Reference",
+    "trouble",
+    "Troubleshooting",
+    "Start with what you see.",
+    `<h2>The code has expired</h2><p>Leave both screens open. Select Pair again and scan the new code once.</p><h2>The laptop is still starting</h2><p>Allow time for the Linux image to download. Try the <a href="/#showcase">sample scenes</a> on a slower device.</p><h2>The phone shows no window</h2><p>In the demo, choose Share Linux on the laptop. Sharing stops after one minute. On a test host, check the <a href="#requirements">capture requirements</a>.</p>`,
+  ],
+  [
+    "Reference",
+    "project",
+    "Project notes",
+    "Sudoloco " + version + " · Development build · MIT",
+    `<h2>In this preview</h2><p>Explore four linked sample scenes, trace three connection paths and follow the interactive desk walkthrough. The website uses Rune controls and PsychoScript for the simulations.</p><h2>Next verification</h2><p>Physical phone enrollment and end-to-end approval on a Linux test host remain verification priorities. See docs/DEVICE-CHECK.md in the checkout.</p><h2>Contributing</h2><p>Start with CONTRIBUTING.md. The phone interface lives in crates/app, the host service in crates/daemon and the website in site. Include the browser, device, reproduction steps and expected result with a bug report. Remove private data from screenshots.</p><a href="#about">License and credits →</a>`,
   ],
   [
     "Reference",
@@ -129,7 +179,7 @@ const list = guides
 const pages = guides
   .map(
     ([group, id, title, desc, body], i) =>
-      `<article id="${id}"><div class="kicker">Docs &nbsp; / &nbsp; ${group}</div><h1>${title}</h1><p class="lead">${desc}</p>${body}<div class="next">${i ? anchor(guides[i - 1]) : '<a href="/">Home</a>'}${guides[i + 1] ? anchor(guides[i + 1]) : '<a href="/">Home</a>'}</div></article>`,
+      `<article id="${id}"><div class="kicker"><svg aria-hidden="true"><use href="#${{ peek: "eye", approvals: "shield", activity: "feed", shell: "term", pair: "handset" }[id] || "book"}"/></svg> ${String(i + 1).padStart(2, "0")} / ${group}</div><h1>${title}</h1><p class="lead">${desc}</p>${id === "quick" ? '<div class="plates"><img src="/tiny-desktop.png" alt="Tiny Core Linux reporting the failed tab bar check"><img src="/activity.png" alt="Activity on the phone"></div>' : ""}${body}<div class="next">${i ? anchor(guides[i - 1]) : '<a href="/">Home</a>'}${guides[i + 1] ? anchor(guides[i + 1]) : '<a href="/">Home</a>'}</div></article>`,
   )
   .join("");
 writeFileSync(
@@ -141,6 +191,6 @@ writeFileSync(
       "</head>",
       '<link rel="stylesheet" href="/manual.css"><script type="module" src="/manual.js"></script></head>',
     ) +
-    `<main class="wrap manual"><aside><input type="search" id="search" aria-label="Search documentation" placeholder="Search docs   /"><div id="results">${list}</div><p id="missing" hidden>No matching guides.</p></aside><div class="articles">${pages}</div></main><footer` +
+    `<main class="wrap manual"><aside><div class="rail"><label for="search">Field manual</label><button id="theme">Dark mode</button></div><progress aria-label="Chapter position" max="${guides.length}" value="1"></progress><input type="search" id="search" aria-label="Search documentation" placeholder="Search docs   /"><div id="results">${list}</div><p id="missing" hidden>No matching guides.</p></aside><div class="articles">${pages}</div></main><footer` +
     template.split("<footer")[1],
 );

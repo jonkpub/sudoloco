@@ -18,6 +18,16 @@ await c.send('WebAuthn.enable');
 await c.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',ctap2Version:'ctap2_1',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,hasPrf:true,automaticPresenceSimulation:true}});
 await page.goto('http://localhost/'+(process.argv.includes('--legacy')?'#legacy':''));
 await page.waitForFunction(()=>window.started);
+if (process.argv.includes('--attestation-only')) {
+  await page.evaluate(() => {
+    // Reproduce WebKit versions exposing only the mandatory registration fields.
+    const original = navigator.credentials.create.bind(navigator.credentials);
+    navigator.credentials.create = async opts => {
+      const {rawId, response} = await original(opts);
+      return {rawId, response:{attestationObject:response.attestationObject}};
+    };
+  });
+}
 await page.evaluate(async()=>{
 
  if (location.hash === '#legacy') {

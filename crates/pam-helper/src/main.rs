@@ -32,6 +32,30 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(65);
 /// Cap on the response line so a misbehaving peer cannot exhaust memory.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
+fn feedback_line(response: &PamSocketResponse) -> Option<String> {
+    use sudo_touch_protocol::{AgentFeedback, sanitize_deny_reason};
+    let (label, text) = match response.feedback.as_ref()? {
+        AgentFeedback::Approve(text) if response.approved => ("approved", text),
+        AgentFeedback::Reply(text) if !response.approved => ("reply (not approved)", text),
+        AgentFeedback::Decline(text) if !response.approved => ("declined", text),
+        _ => return None,
+    };
+    let clean = sanitize_deny_reason(Some(text))?;
+    Some(format!("sudoLoco · {label} · {clean}"))
+}
+
+#[test]
+fn feedback_cannot_forge_a_second_terminal_line() {
+    use sudo_touch_protocol::AgentFeedback;
+    let mut response = PamSocketResponse {
+        approved: false, reason: String::new(),
+        feedback: Some(AgentFeedback::Reply("wait\n\x1b[31mplease".into())),
+    };
+    assert_eq!(feedback_line(&response).unwrap(), "sudoLoco · reply (not approved) · wait please");
+    response.approved = true;
+    assert_eq!(feedback_line(&response), None);
+}
+
 fn main() {
     std::process::exit(run());
 }
@@ -49,10 +73,21 @@ fn run() -> i32 {
 
     match send_request(socket, &request, REQUEST_TIMEOUT) {
         Ok(response) => {
+            // pam_exec may redirect stdout/stderr. Use the same controlling
+            // terminal as the initial prompt, never the command's stdin.
+            if let Some(line) = feedback_line(&response) {
+                if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+                    let _ = writeln!(tty, "{line}");
+                } else {
+                    eprintln!("{line}");
+                }
+            }
             if response.approved {
                 0
             } else {
-                eprintln!("sudo-touch: denied: {}", response.reason);
+                if response.feedback.is_none() {
+                    eprintln!("sudo-touch: denied: {}", response.reason);
+                }
                 1
             }
         }

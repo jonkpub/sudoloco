@@ -5,13 +5,15 @@ import RuneView
 struct SudoLocoPreview: App {
     var body: some Scene {
         WindowGroup {
-            RuneHostView(factory: { sudoloco_preview_create_view() })
-                .ignoresSafeArea()
-                .overlay(alignment: .top) {
-                    Text("Preview · Sample data")
-                        .font(.caption2.bold()).padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(.regularMaterial, in: Capsule()).allowsHitTesting(false)
-                }
+            VStack(spacing: 0) {
+                Text("Preview · Sample data")
+                    .font(.caption2.bold())
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity)
+                    .background(.regularMaterial)
+                RuneHostView(factory: { sudoloco_preview_create_view() })
+                    .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+            }
         }
     }
 }

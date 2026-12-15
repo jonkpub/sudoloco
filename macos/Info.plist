@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.sudoloco.desktop</string>
+<key>CFBundleName</key><string>SudoLoco</string>
+<key>CFBundleExecutable</key><string>SudoLoco</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAccessibilityUsageDescription</key><string>Forward visible notification banners to your paired devices when enabled.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Share allowed windows or the display with paired devices on request.</string>
+</dict></plist>
