@@ -65,6 +65,8 @@ const VIEW_W: f32 = 390.0;
 const VIEW_H: f32 = 844.0;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    theme::SYSTEM_DARK.set(cx.system_dark());
     let k = theme::kit();
     let [top, right, bottom, left] = cx.safe_area();
 
@@ -110,7 +112,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
 
     let header = header(s, k, space[0]);
-    let tab_bar = tab_bar(s, k, bottom);
+    let tab_bar = tab_bar(s, k, [top, right, bottom, left]);
 
     // The tab pill is pinned out of flow over the panel, so the panel fills
     // the remaining height edge to edge and its content scrolls under glass.
@@ -171,9 +173,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         glass.c.border_strong = theme::c("#E7AC39");
     }
     let deal = if cx.is_reduced_motion() { App::DEAL_END } else { s.deal_time };
-    let mut content = pair_sheet_body(s,k,deal,bottom);
+    let available = vh - cx.keyboard_inset();
+    let mut content = pair_sheet_body(s, k, deal, bottom, available, vw);
     if !pairing { content = content.px(16.).pb(14.); }
-    Sheet::new("pair-sheet",&pair).label(if pairing {"Connect a device"} else {"Setup"})
+    Sheet::new("pair-sheet",&pair).label(if pairing {"Pair this device"} else {"Setup"})
         .grabber(true).padding(0.).motion(motion).child(measure(content,1))
         .bind(|s: &mut App| &mut s.pair_sheet)
         .on_close_tx(|s: &mut App, tx: &mut Tx| {
@@ -511,12 +514,16 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
 /// Rex-inspired, native iOS **one-step-at-a-time** onboarding sheet.
 /// Only the single next incomplete step is presented — once a step is done,
 /// it disappears completely so it never clogs the interface.
-fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
+fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available: f32, width: f32) -> El {
+    let compact = available < 540.;
     let mut body = col().key("pair-sheet-body").w_full().gap(10.).py(6.0).items_center();
 
     if s.dealing_pair() {
-        body = body.px(16.).pb(16.)
-            .child(text("Connect a device").font(k.ty.body_medium).color(k.c.text_base));
+        if compact {
+            body = body.gap(4.).py(0.);
+        }
+        body = body.px(16.).pb(if compact { 6. } else { 16. })
+            .child(text("Pair this device").font(k.ty.body_medium).color(k.c.text_base));
     }
     if let Some(t) = &s.toast && !t.text.starts_with("Reconnecting") {
         body = body.child(text(t.text.clone()).font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap());
@@ -588,14 +595,35 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
         let paste = TextInput::new(&s.pair_input)
             .placeholder("Or paste the pairing link")
             .on_edit(|s: &mut App| &mut s.pair_input)
+            .on_submit(|_: &mut App, tx: &mut Tx| tx.blur())
             .width(None)
             .build(k)
             .h(44.).radius(14.).max_w(294.).self_center().key("pair-url-input")
             .w_full();
+        let submit = Button::new("Connect with link")
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .expanded(true)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.pair_from_input();
+                tx.instant();
+            })
+            .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+            .key("pair-submit-btn");
+        // The landscape software keyboard can leave less than 160 pt visible.
+        if available < 365. && width >= 540. {
+            return col().w_full().px(16.).py(4.).child(
+                col().key("pair-sheet-body").w_full().child(
+                    row().key("pair-host-step").w_full().gap(8.).center_y()
+                        .child(paste.w(1.).grow(1.))
+                        .child(submit.w(166.))
+                )
+            );
+        }
         let step = col()
             .key("pair-host-step")
             .w_full()
-            .gap(9.).items_center()
+            .gap(if compact { 5. } else { 9. }).items_center()
             .child(
                 text("Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr.")
                     .font(k.ty.small)
@@ -616,22 +644,11 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32) -> El {
                     .key("pair-scan-btn"),
             )
             .child(paste)
-            .child(
-                Button::new("Connect with link")
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Regular)
-                    .expanded(true)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.pair_from_input();
-                        tx.instant();
-                    })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("pair-submit-btn"),
-            );
+            .child(submit);
         return col().w_full().gap(4.)
             .child(el().pin(Some(0.), Some(0.), Some(0.), Some(-bottom))
                 .fill(theme::tint(theme::palette().card,0.86)).inert().a11y_hidden())
-            .child(marks::pocket(deal))
+            .child(marks::pocket(deal).h(if compact { 86. } else { 101. }))
             .child(body.child(step));
     }
 
@@ -879,14 +896,14 @@ fn nav_lift(s: &App, safe_bottom: f32) -> f32 {
     (safe_bottom * 0.6).clamp(8., 22.) + s.knobs.get(&theme::NAV_LIFT)
 }
 
-fn tab_bar(s: &App, k: &rune_kit::Kit, safe_bottom: f32) -> El {
+fn tab_bar(s: &App, k: &rune_kit::Kit, [_, right, safe_bottom, left]: [f32; 4]) -> El {
     let tabs = sliding_bar(s,k,"tab-bar","Primary",s.tab.index(),&[
         ("nav-0","Activity",Some(&marks::SAUCE)), ("nav-1","Audit",Some(&marks::RECEIPT)),
         ("nav-2","Vault",Some(if s.vault_unlocked && s.link.is_direct() { &marks::SAFE_OPEN } else { &marks::SAFE })), ("nav-3","Settings",Some(&marks::MIXER))
     ], |s,i,_| {s.devices_open=false;s.tab=Tab::from_index(i);});
     // The glass can overlap the upper safe inset. Leave the home gesture clear.
     let lift = nav_lift(s, safe_bottom);
-    col().pin(Some(12.),None,Some(12.),Some(lift))
+    col().pin(Some(left + 12.), None, Some(right + 12.), Some(lift))
         .child(theme::glass(s,col().w_full().px(5.).py(5.),32.).child(tabs))
 }
 
@@ -3298,6 +3315,39 @@ mod tests {
             assert!((y+h-852.).abs()<1. && h<=640.);
             if count==1 { assert!(h<340. && rect("pair-qr-cta")[3]>=44.); }
             else { assert!((h-639.).abs()<1.); }
+        }
+    }
+
+    #[test]
+    fn pairing_link_fits_when_the_keyboard_resizes_the_window() {
+        for (w, h) in [(402., 464.), (874., 157.)] {
+            let mut s = sample();
+            SCENES.iter().find(|(name, _)| *name == "setup").unwrap().1(&mut s);
+            let mut rt = Runtime::new(s, view, (w, h), Env::new(false, 2.));
+            for _ in 0..90 { rt.frame(1. / 60.); }
+            let rect = |key: &str| rt.elements().into_iter()
+                .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            let [x, y, width, height] = rect("pair-url-input");
+            let [bx, by, bw, bh] = rect("pair-submit-btn");
+            assert!(width >= 120. && height >= 44. && bw >= 120. && bh >= 44.);
+            assert!(x >= 0. && y >= 0. && bx + bw <= w && by + bh <= h, "{w}: {}", by + bh);
+            assert!(x + width <= bx || y + height <= by);
+        }
+    }
+
+    #[test]
+    fn landscape_pairing_actions_fit_inside_dialog() {
+        let mut s = sample();
+        SCENES.iter().find(|(name, _)| *name == "setup").unwrap().1(&mut s);
+        let mut rt = Runtime::new(s, view, (852., 393.), Env::new(false, 2.));
+        rt.set_safe_area([0., 59., 21., 59.]);
+        for _ in 0..90 { rt.frame(1. / 60.); }
+        let rect = |key: &str| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let [_, top, _, height] = rect("pair-sheet-dialog");
+        for key in ["pair-scan-btn", "pair-url-input", "pair-submit-btn"] {
+            let [_, y, _, h] = rect(key);
+            assert!(h >= 44. && y >= top && y + h <= top + height, "{key}: {}", y + h);
         }
     }
 

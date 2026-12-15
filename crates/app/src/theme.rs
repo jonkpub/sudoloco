@@ -68,11 +68,21 @@ pub fn appearance() -> String {
     #[cfg(not(target_arch="wasm32"))]
     std::env::var("SUDOLOCO_THEME").unwrap_or_else(|_| "system".into())
 }
+// Rune reports UIKit trait changes per view. Refresh before resolving any tokens.
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    pub(crate) static SYSTEM_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn dark() -> bool {
     #[cfg(target_arch="wasm32")]
     return crate::bridge::dark_mode();
     #[cfg(not(target_arch="wasm32"))]
-    { appearance() == "dark" }
+    match appearance().as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => SYSTEM_DARK.get(),
+    }
 }
 pub fn palette() -> &'static Palette { if dark() { &NIGHT } else { &DAY } }
 

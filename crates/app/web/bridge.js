@@ -547,6 +547,77 @@
     } catch { /* ignore */ }
   }
 
+  // WebAuthn attested credential data. Some WebKit responses omit getPublicKey().
+  // Decode only the bounded, definite-length CBOR used by none attestation
+  // and the public COSE key. Extensions can follow the key in authData.
+  function publicKeyMap(bytes) {
+    const invalid = () => { throw new Error('Invalid passkey registration data'); };
+    if (bytes.length > 65536) invalid();
+    let pos = 0;
+    function take(n) {
+      if (pos + n > bytes.length) invalid();
+      const start = pos;
+      pos += n;
+      return bytes.subarray(start, pos);
+    }
+    function read(depth) {
+      if (depth > 5) invalid();
+      const head = take(1)[0], type = head >> 5, info = head & 31;
+      if (info > 26) invalid();
+      const n = info < 24 ? info : take(1 << (info - 24)).reduce((a,b) => a * 256 + b, 0);
+      if (type === 0) return n;
+      if (type === 1) return -1 - n;
+      if (type === 2) return take(n);
+      if (type === 3) return new TextDecoder('utf-8', {fatal:true}).decode(take(n));
+      if (type === 5 && n <= 32) {
+        const map = new Map();
+        for (let i = 0; i < n; i++) {
+          const key = read(depth + 1);
+          if (!(typeof key === 'string' || Number.isInteger(key)) || map.has(key)) invalid();
+          map.set(key, read(depth + 1));
+        }
+        return map;
+      }
+      invalid();
+    }
+    const map = read(0);
+    if (!(map instanceof Map)) invalid();
+    return map;
+  }
+
+  async function registrationPoint(credential, rpId) {
+    const response = credential.response;
+    const algorithm = {name:'ECDSA', namedCurve:'P-256'};
+    const spki = response.getPublicKey?.();
+    if (spki) {
+      const key = await crypto.subtle.importKey('spki', spki, algorithm, true, ['verify']);
+      return new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    }
+    const raw = response.getAuthenticatorData?.() ??
+      publicKeyMap(new Uint8Array(response.attestationObject)).get('authData');
+    if (!(raw instanceof ArrayBuffer || raw instanceof Uint8Array)) throw new Error('Missing authenticator data');
+    const auth = new Uint8Array(raw);
+    const id = new Uint8Array(credential.rawId);
+    const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(rpId)));
+    // 32-byte RP hash, flags, counter, AAGUID, big-endian ID length, ID, COSE.
+    if (auth.length < 55 || (auth[32] & 0x45) !== 0x45 || !rpHash.every((b,i) => b === auth[i])) {
+      throw new Error('Passkey verification or domain check failed');
+    }
+    const size = auth[53] * 256 + auth[54];
+    if (!size || size !== id.length || !id.every((b,i) => b === auth[55+i])) {
+      throw new Error('Mismatched passkey identifier');
+    }
+    const cose = publicKeyMap(auth.subarray(55 + size));
+    const x = cose.get(-2), y = cose.get(-3);
+    if (cose.get(1) !== 2 || cose.get(3) !== -7 || cose.get(-1) !== 1 ||
+        !(x instanceof Uint8Array && x.length === 32 && y instanceof Uint8Array && y.length === 32)) {
+      throw new Error('Expected an ES256 passkey');
+    }
+    const point = new Uint8Array([4, ...x, ...y]);
+    await crypto.subtle.importKey('raw', point, algorithm, false, ['verify']);
+    return point;
+  }
+
   async function enrollPasskey(rpId) {
     const host = rpId;
     if (host !== location.hostname && !location.hostname.endsWith('.' + host)) {
@@ -572,11 +643,7 @@
         attestation: 'none',
       },
     });
-    const spki = credential.response?.getPublicKey?.();
-    if (!spki) throw new Error('This browser cannot export the passkey public key');
-    const key = await crypto.subtle.importKey('spki', spki,
-      {name: 'ECDSA', namedCurve: 'P-256'}, true, ['verify']);
-    const point = new Uint8Array(await crypto.subtle.exportKey('raw', key));
+    const point = await registrationPoint(credential, host);
     if (point.length !== 65 || point[0] !== 4) throw new Error('Expected an ES256 passkey');
     return JSON.stringify({
       credentialId: b64.raw(credential.rawId),

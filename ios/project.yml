@@ -10,6 +10,9 @@ targets:
     sources: [Preview]
     dependencies:
       - package: RuneView
+      # Rune's static library references AVAudioSession and AudioUnit symbols.
+      - sdk: AVFoundation.framework
+      - sdk: AudioToolbox.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.sudoloco.preview
@@ -17,3 +20,11 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         SWIFT_OBJC_BRIDGING_HEADER: Preview/Bridge.h
         SWIFT_VERSION: "5.0"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+      configs:
+        Debug:
+          # The unoptimized Rust shader compiler exceeds the iPhone main
+          # thread's 1 MiB stack. Apply the stack size to the executable.
+          "ENABLE_DEBUG_DYLIB[sdk=iphoneos*]": NO
+          "OTHER_LDFLAGS[sdk=iphoneos*]": "$(inherited) -Wl,-stack_size,0x800000"

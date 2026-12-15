@@ -54,6 +54,23 @@ if ! command -v wasm-bindgen >/dev/null || [[ $(wasm-bindgen --version) != "wasm
     exit 2
 fi
 
+# Apple ar/ranlib can silently discard wasm objects from ring's archive.
+# Keep native builds on Xcode and respect explicit cross-tool overrides.
+if [[ $(uname -s) == Darwin && -z ${AR_wasm32_unknown_unknown:-} && -z ${TARGET_AR:-} ]]; then
+    llvm_ar=$(command -v llvm-ar || true)
+    if [[ -z $llvm_ar ]] && command -v brew >/dev/null; then
+        llvm_ar="$(brew --prefix llvm)/bin/llvm-ar"
+    fi
+    if [[ ! -x $llvm_ar ]]; then
+        echo 'Install LLVM with brew install llvm or set AR_wasm32_unknown_unknown to llvm-ar.' >&2
+        exit 2
+    fi
+    export AR_wasm32_unknown_unknown="$llvm_ar"
+    if [[ -z ${CC_wasm32_unknown_unknown:-} && -z ${TARGET_CC:-} && -x $(dirname "$llvm_ar")/clang ]]; then
+        export CC_wasm32_unknown_unknown="$(dirname "$llvm_ar")/clang"
+    fi
+fi
+
 profile=release
 build=(--release)
 if $dev; then
@@ -149,5 +166,5 @@ echo "PWA written to $out (serve it over HTTPS, or localhost for development)"
 
 if $serve; then
     echo "serving http://localhost:8000 — WebGPU needs localhost or HTTPS"
-    exec python3 -m http.server 8000 -d "$out"
+    exec python3 -m http.server 8000 --bind 127.0.0.1 -d "$out"
 fi
