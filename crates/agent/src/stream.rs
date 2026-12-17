@@ -186,6 +186,55 @@ pub enum FrameGate {
     Capture(Option<String>),
 }
 
+/// Snapshot of the compositor's current window state used by the per-frame
+/// privacy gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowSnapshot {
+    /// Currently focused window, if any.
+    pub active: Option<WindowContext>,
+    /// All windows currently visible on enabled monitors (active workspaces,
+    /// open special workspaces, and pinned windows), or `None` when the
+    /// compositor could not be queried.
+    pub visible: Option<Vec<WindowContext>>,
+}
+
+/// Query Hyprland for both the focused window and every currently visible
+/// window on enabled monitors.
+pub async fn query_window_snapshot() -> anyhow::Result<WindowSnapshot> {
+    let active = hyprland::query_activewindow().await?;
+    let visible = hyprland::query_visible_windows().await?;
+    Ok(WindowSnapshot { active, visible })
+}
+
+/// True when `blocklist` contains at least one non-empty exclusion pattern.
+pub fn has_effective_blocklist(blocklist: &[String]) -> bool {
+    blocklist.iter().any(|pattern| !pattern.trim().is_empty())
+}
+
+/// Axis-aligned rectangle overlap check using widening `i64` arithmetic.
+fn rects_overlap(a_at: [i32; 2], a_size: [i32; 2], b_at: [i32; 2], b_size: [i32; 2]) -> bool {
+    let (ax1, ay1) = (i64::from(a_at[0]), i64::from(a_at[1]));
+    let (ax2, ay2) = (ax1 + i64::from(a_size[0]), ay1 + i64::from(a_size[1]));
+    let (bx1, by1) = (i64::from(b_at[0]), i64::from(b_at[1]));
+    let (bx2, by2) = (bx1 + i64::from(b_size[0]), by1 + i64::from(b_size[1]));
+    ax1 < bx2 && bx1 < ax2 && ay1 < by2 && by1 < ay2
+}
+
+/// True when `blocked` visually overlaps `active` (or lacks geometry so
+/// overlap cannot be ruled out).
+fn window_overlaps(active: &WindowContext, other: &WindowContext) -> bool {
+    let (Some(a_at), Some(a_size)) = (active.at, active.size) else {
+        return true;
+    };
+    let (Some(b_at), Some(b_size)) = (other.at, other.size) else {
+        return true;
+    };
+    if a_size[0] <= 0 || a_size[1] <= 0 || b_size[0] <= 0 || b_size[1] <= 0 {
+        return true;
+    }
+    rects_overlap(a_at, a_size, b_at, b_size)
+}
+
 /// Case-insensitive substring match of class/title against a blocklist,
 /// with the same semantics as `NotificationRules::is_window_blocked`.
 pub fn window_matches_blocklist(win: Option<&WindowContext>, blocklist: &[String]) -> bool {
@@ -200,22 +249,75 @@ pub fn window_matches_blocklist(win: Option<&WindowContext>, blocklist: &[String
     })
 }
 
-/// The per-frame privacy decision, checked *before* any capture. Pure.
+/// Per-frame privacy decision using both active and visible window context,
+/// checked *before* any capture. Pure.
+///
+/// * In [`StreamMode::FullDisplay`], every currently visible window on active
+///   workspaces is checked against `blocklist`. If any visible window matches
+///   (even when unfocused), or if visible windows could not be enumerated while
+///   exclusions are active, capture fails closed (`FrameGate::Blocked`). A
+///   blocked app sitting on a hidden workspace does not falsely block capture.
+/// * In [`StreamMode::ActiveWindow`], capture is blocked if the active window
+///   matches or if any visible blocked window overlaps the active window's
+///   geometry.
+pub fn gate_frame_snapshot(
+    snapshot: &WindowSnapshot,
+    blocklist: &[String],
+    mode: StreamMode,
+) -> FrameGate {
+    if window_matches_blocklist(snapshot.active.as_ref(), blocklist) {
+        return FrameGate::Blocked;
+    }
+    let enforce_exclusions = has_effective_blocklist(blocklist);
+    match mode {
+        StreamMode::FullDisplay => {
+            if enforce_exclusions {
+                match snapshot.visible.as_deref() {
+                    Some(visible) => {
+                        if visible
+                            .iter()
+                            .any(|w| window_matches_blocklist(Some(w), blocklist))
+                        {
+                            return FrameGate::Blocked;
+                        }
+                    }
+                    None => return FrameGate::Blocked,
+                }
+            }
+            FrameGate::Capture(None)
+        }
+        StreamMode::ActiveWindow => {
+            let Some(geo) = geometry_arg(snapshot.active.as_ref()) else {
+                return FrameGate::Skip;
+            };
+            if enforce_exclusions {
+                if let (Some(active), Some(visible)) =
+                    (snapshot.active.as_ref(), snapshot.visible.as_deref())
+                {
+                    if visible.iter().any(|w| {
+                        window_matches_blocklist(Some(w), blocklist) && window_overlaps(active, w)
+                    }) {
+                        return FrameGate::Blocked;
+                    }
+                }
+            }
+            FrameGate::Capture(Some(geo))
+        }
+    }
+}
+
+/// The per-frame privacy decision when only active-window context is available.
+/// Pure.
 pub fn gate_frame(
     win: Option<&WindowContext>,
     blocklist: &[String],
     mode: StreamMode,
 ) -> FrameGate {
-    if window_matches_blocklist(win, blocklist) {
-        return FrameGate::Blocked;
-    }
-    match mode {
-        StreamMode::ActiveWindow => match geometry_arg(win) {
-            Some(geo) => FrameGate::Capture(Some(geo)),
-            None => FrameGate::Skip,
-        },
-        StreamMode::FullDisplay => FrameGate::Capture(None),
-    }
+    let snapshot = WindowSnapshot {
+        active: win.cloned(),
+        visible: Some(win.cloned().into_iter().collect()),
+    };
+    gate_frame_snapshot(&snapshot, blocklist, mode)
 }
 
 /// The `StreamBlocked` message. Deliberately generic: the blocked window's
@@ -495,18 +597,17 @@ async fn capture_frame_message(
 // Native pump
 // ---------------------------------------------------------------------------
 
-/// The native Wayland/Hyprland capture loop: query the active window, gate it
-/// against the blocklist, capture, encode, and pace to the configured fps.
-/// Exits — taking its CPU use to exactly zero — when the stop channel fires,
-/// the IPC channel closes, or the privacy gate trips.
-pub async fn pump_native_with_provider<P, F>(
+/// The native Wayland/Hyprland capture loop using a full window snapshot
+/// (active + all visible windows). Exits — taking its CPU use to exactly zero —
+/// when the stop channel fires, the IPC channel closes, or the privacy gate trips.
+pub async fn pump_native_with_snapshot_provider<P, F>(
     cfg: EffectiveConfig,
     out_tx: mpsc::Sender<AgentIpcMessage>,
     mut running: watch::Receiver<bool>,
     provider: P,
 ) where
     P: Fn() -> F + Send + 'static,
-    F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+    F: Future<Output = anyhow::Result<WindowSnapshot>> + Send + 'static,
 {
     let mut encoder = EncoderPipe::from_env().await;
     let mut seq: u64 = 0;
@@ -520,19 +621,20 @@ pub async fn pump_native_with_provider<P, F>(
         }
         let tick_start = Instant::now();
 
-        // Privacy gate before EVERY frame: a blocked active window stops the
-        // stream without ever invoking grim.
-        let win = match provider().await {
-            Ok(win) => win,
+        // Privacy gate before EVERY frame: a blocked active or visible window
+        // (or unreadable visibility state in FullDisplay) stops the stream
+        // without ever invoking grim.
+        let snapshot = match provider().await {
+            Ok(snapshot) => snapshot,
             Err(err) => {
-                log_warn(&format!("active window query failed: {err}"));
-                None
+                log_warn(&format!("window visibility query failed: {err}"));
+                WindowSnapshot::default()
             }
         };
-        match gate_frame(win.as_ref(), &cfg.blocklist, cfg.mode) {
+        match gate_frame_snapshot(&snapshot, &cfg.blocklist, cfg.mode) {
             FrameGate::Blocked => {
                 log_info(
-                    "live peek: active window matches the privacy blocklist; stopping the stream",
+                    "live peek: visible window matches the privacy blocklist (or visibility unavailable); stopping the stream",
                 );
                 let _ = out_tx.send(blocked_stream_message()).await;
                 break;
@@ -574,6 +676,28 @@ pub async fn pump_native_with_provider<P, F>(
     }
     drop(encoder); // kill any external encoder child
     log_info("live peek stream ended");
+}
+
+/// Compatibility wrapper around [`pump_native_with_snapshot_provider`] for
+/// callers/tests that only supply an active-window provider.
+pub async fn pump_native_with_provider<P, F>(
+    cfg: EffectiveConfig,
+    out_tx: mpsc::Sender<AgentIpcMessage>,
+    running: watch::Receiver<bool>,
+    provider: P,
+) where
+    P: Fn() -> F + Send + 'static,
+    F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+{
+    pump_native_with_snapshot_provider(cfg, out_tx, running, move || {
+        let fut = provider();
+        async move {
+            let active = fut.await?;
+            let visible = Some(active.clone().into_iter().collect());
+            Ok(WindowSnapshot { active, visible })
+        }
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------
@@ -840,11 +964,11 @@ async fn read_http_response_head(
     }
 }
 
-/// The voxl loopback bridge loop: connect out to the local voxl server,
-/// then relay each binary H.264 chunk as a `StreamFrame` — after the same
-/// per-chunk privacy gate as the native pump. Never listens; never opens
-/// anything but a loopback connection.
-pub async fn pump_voxl_with_provider<P, F>(
+/// The voxl loopback bridge loop using a full window snapshot: connect out to
+/// the local voxl server, then relay each binary H.264 chunk as a
+/// `StreamFrame` after checking every currently visible window against the
+/// privacy blocklist (since voxl chunks are unscoped full-display captures).
+pub async fn pump_voxl_with_snapshot_provider<P, F>(
     cfg: EffectiveConfig,
     target: VoxlTarget,
     out_tx: mpsc::Sender<AgentIpcMessage>,
@@ -852,7 +976,7 @@ pub async fn pump_voxl_with_provider<P, F>(
     provider: P,
 ) where
     P: Fn() -> F + Send + 'static,
-    F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+    F: Future<Output = anyhow::Result<WindowSnapshot>> + Send + 'static,
 {
     log_info(&format!(
         "live peek: bridging voxl-server at ws://{}:{}{} (loopback only, zero exposed ports)",
@@ -905,17 +1029,20 @@ pub async fn pump_voxl_with_provider<P, F>(
             acc.drain(..consumed);
             match frame.opcode {
                 0x2 => {
-                    // Privacy gate before relaying ANY chunk.
-                    let win = match provider().await {
-                        Ok(win) => win,
+                    // Privacy gate before relaying ANY unscoped voxl chunk.
+                    let snapshot = match provider().await {
+                        Ok(snapshot) => snapshot,
                         Err(err) => {
-                            log_warn(&format!("active window query failed: {err}"));
-                            None
+                            log_warn(&format!("window visibility query failed: {err}"));
+                            WindowSnapshot::default()
                         }
                     };
-                    if window_matches_blocklist(win.as_ref(), &cfg.blocklist) {
+                    if matches!(
+                        gate_frame_snapshot(&snapshot, &cfg.blocklist, StreamMode::FullDisplay),
+                        FrameGate::Blocked
+                    ) {
                         log_info(
-                            "voxl bridge: active window matches the privacy blocklist; stopping the stream",
+                            "voxl bridge: visible window matches the privacy blocklist (or visibility unavailable); stopping the stream",
                         );
                         let _ = out_tx.send(blocked_stream_message()).await;
                         break 'stream;
@@ -973,6 +1100,29 @@ pub async fn pump_voxl_with_provider<P, F>(
     log_info("voxl loopback bridge ended");
 }
 
+/// Compatibility wrapper around [`pump_voxl_with_snapshot_provider`] for
+/// callers/tests that only supply an active-window provider.
+pub async fn pump_voxl_with_provider<P, F>(
+    cfg: EffectiveConfig,
+    target: VoxlTarget,
+    out_tx: mpsc::Sender<AgentIpcMessage>,
+    running: watch::Receiver<bool>,
+    provider: P,
+) where
+    P: Fn() -> F + Send + 'static,
+    F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+{
+    pump_voxl_with_snapshot_provider(cfg, target, out_tx, running, move || {
+        let fut = provider();
+        async move {
+            let active = fut.await?;
+            let visible = Some(active.clone().into_iter().collect());
+            Ok(WindowSnapshot { active, visible })
+        }
+    })
+    .await;
+}
+
 // ---------------------------------------------------------------------------
 // Stream lifecycle manager
 // ---------------------------------------------------------------------------
@@ -1003,21 +1153,22 @@ impl StreamManager {
         self.active.is_some()
     }
 
-    /// Start a stream with the production Hyprland active-window provider.
+    /// Start a stream with the production Hyprland window-snapshot provider
+    /// (active window + all currently visible windows).
     pub fn start(&mut self, cfg: EffectiveConfig, out_tx: mpsc::Sender<AgentIpcMessage>) {
-        self.start_with_provider(cfg, hyprland::query_activewindow, out_tx);
+        self.start_with_snapshot_provider(cfg, query_window_snapshot, out_tx);
     }
 
-    /// Start a stream against an injectable window provider (test seam).
+    /// Start a stream against an injectable window-snapshot provider (test seam).
     /// Replaces any stream that is already running.
-    pub fn start_with_provider<P, F>(
+    pub fn start_with_snapshot_provider<P, F>(
         &mut self,
         cfg: EffectiveConfig,
         provider: P,
         out_tx: mpsc::Sender<AgentIpcMessage>,
     ) where
         P: Fn() -> F + Send + 'static,
-        F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+        F: Future<Output = anyhow::Result<WindowSnapshot>> + Send + 'static,
     {
         if let Some(mut old) = self.active.take() {
             log_info("live peek: stopping the previous stream before starting a new one");
@@ -1031,12 +1182,39 @@ impl StreamManager {
         }
         let (stop_tx, stop_rx) = watch::channel(true);
         let join = match voxl_target_from_env() {
-            Some(target) => {
-                tokio::spawn(pump_voxl_with_provider(cfg, target, out_tx, stop_rx, provider))
-            }
-            None => tokio::spawn(pump_native_with_provider(cfg, out_tx, stop_rx, provider)),
+            Some(target) => tokio::spawn(pump_voxl_with_snapshot_provider(
+                cfg, target, out_tx, stop_rx, provider,
+            )),
+            None => tokio::spawn(pump_native_with_snapshot_provider(
+                cfg, out_tx, stop_rx, provider,
+            )),
         };
         self.active = Some(ActiveStream { stop: stop_tx, join });
+    }
+
+    /// Start a stream against an injectable active-window provider (test seam).
+    /// Replaces any stream that is already running.
+    pub fn start_with_provider<P, F>(
+        &mut self,
+        cfg: EffectiveConfig,
+        provider: P,
+        out_tx: mpsc::Sender<AgentIpcMessage>,
+    ) where
+        P: Fn() -> F + Send + 'static,
+        F: Future<Output = anyhow::Result<Option<WindowContext>>> + Send + 'static,
+    {
+        self.start_with_snapshot_provider(
+            cfg,
+            move || {
+                let fut = provider();
+                async move {
+                    let active = fut.await?;
+                    let visible = Some(active.clone().into_iter().collect());
+                    Ok(WindowSnapshot { active, visible })
+                }
+            },
+            out_tx,
+        );
     }
 
     /// Signal stop and reap the pump in the background (the fast path used
@@ -2294,5 +2472,117 @@ mod tests {
         } else {
             panic!("expected a ydotool plan");
         }
+    }
+
+    #[test]
+    fn full_display_blocks_when_unfocused_visible_window_matches_blocklist() {
+        let bl = vec!["1password".to_string()];
+        let terminal = WindowContext {
+            class_name: "ghostty".into(),
+            title: "cargo test".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1280, 1440]),
+        };
+        let vault = WindowContext {
+            class_name: "1Password".into(),
+            title: "Secrets".into(),
+            workspace: Some("1".into()),
+            at: Some([1280, 0]),
+            size: Some([1280, 1440]),
+        };
+        let snapshot = WindowSnapshot {
+            active: Some(terminal),
+            visible: Some(vec![vault]),
+        };
+        assert_eq!(
+            gate_frame_snapshot(&snapshot, &bl, StreamMode::FullDisplay),
+            FrameGate::Blocked
+        );
+    }
+
+    #[test]
+    fn full_display_allows_when_no_visible_window_matches_blocklist() {
+        let bl = vec!["1password".to_string()];
+        let terminal = WindowContext {
+            class_name: "ghostty".into(),
+            title: "cargo test".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1280, 1440]),
+        };
+        let browser = WindowContext {
+            class_name: "firefox".into(),
+            title: "Docs".into(),
+            workspace: Some("1".into()),
+            at: Some([1280, 0]),
+            size: Some([1280, 1440]),
+        };
+        // A blocked app on a hidden workspace is absent from `visible`, so
+        // full-display capture remains usable.
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, browser]),
+        };
+        assert_eq!(
+            gate_frame_snapshot(&snapshot, &bl, StreamMode::FullDisplay),
+            FrameGate::Capture(None)
+        );
+    }
+
+    #[test]
+    fn full_display_fails_closed_when_visible_windows_cannot_be_enumerated() {
+        let bl = vec!["1password".to_string()];
+        let snapshot = WindowSnapshot {
+            active: Some(win("ghostty", "cargo test")),
+            visible: None,
+        };
+        assert_eq!(
+            gate_frame_snapshot(&snapshot, &bl, StreamMode::FullDisplay),
+            FrameGate::Blocked
+        );
+    }
+
+    #[test]
+    fn active_window_allows_non_overlapping_blocked_window_and_blocks_overlapping_one() {
+        let bl = vec!["1password".to_string()];
+        let terminal = WindowContext {
+            class_name: "ghostty".into(),
+            title: "cargo test".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1000, 1000]),
+        };
+        let side_by_side_vault = WindowContext {
+            class_name: "1Password".into(),
+            title: "Secrets".into(),
+            workspace: Some("1".into()),
+            at: Some([1000, 0]),
+            size: Some([1000, 1000]),
+        };
+        let non_overlapping = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal.clone(), side_by_side_vault]),
+        };
+        assert_eq!(
+            gate_frame_snapshot(&non_overlapping, &bl, StreamMode::ActiveWindow),
+            FrameGate::Capture(Some("0,0 1000x1000".into()))
+        );
+
+        let floating_vault = WindowContext {
+            class_name: "1Password".into(),
+            title: "Quick Access".into(),
+            workspace: Some("1".into()),
+            at: Some([400, 300]),
+            size: Some([500, 300]),
+        };
+        let overlapping = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, floating_vault]),
+        };
+        assert_eq!(
+            gate_frame_snapshot(&overlapping, &bl, StreamMode::ActiveWindow),
+            FrameGate::Blocked
+        );
     }
 }
