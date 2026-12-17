@@ -595,11 +595,11 @@ async fn handle_lane_message(
         }
         // ---- Phase 2: Skip-R2 direct context + P2P transfers (Auth lane) ----
         IrohMessage::ContextFetch { request_id } => {
-            if lane != IrohLane::Auth || !is_paired(ctx, peer_hex) {
+            if lane != IrohLane::Auth {
                 debug!(?lane, peer = %peer_hex, "context fetch rejected");
                 return Ok(());
             }
-            serve_context_fetch(ctx, sink, &request_id).await
+            serve_context_fetch(ctx, peer_hex, sink, &request_id).await
         }
         IrohMessage::PeerTransferOffer {
             transfer_id,
@@ -940,19 +940,25 @@ fn is_paired(ctx: &std::sync::Arc<Ctx>, peer_hex: &str) -> bool {
     state.find_peer(peer_hex).is_some()
 }
 
-/// Serve `IrohMessage::ContextFetch`: stream the cached live screenshot for
-/// a sudo request back over this same iroh stream as 64 KiB `ContextBlob`
-/// chunks. Nothing ever touches the Worker/R2 on this path.
+/// Serve `IrohMessage::ContextFetch` only to a peer with sudo authority:
+/// stream the cached live screenshot bound to the supplied sudo request back
+/// over this same iroh stream as 64 KiB `ContextBlob` chunks. Direct cache IDs
+/// are deliberately not accepted. Nothing touches the Worker/R2 on this path.
 async fn serve_context_fetch(
     ctx: &std::sync::Arc<Ctx>,
+    peer_hex: &str,
     sink: &mut ReplySink<'_>,
     request_id: &str,
 ) -> anyhow::Result<()> {
-    let Some(shot) = ctx
-        .screens
-        .get_by_request(request_id)
-        .or_else(|| ctx.screens.get(request_id))
-    else {
+    if !crate::decision::peer_can_read_sudo_requests(ctx, peer_hex) {
+        debug!(
+            peer = %peer_hex,
+            request = %request_id,
+            "context fetch rejected: peer lacks can_sudo"
+        );
+        return Ok(());
+    }
+    let Some(shot) = ctx.screens.get_by_request(request_id) else {
         debug!(request = %request_id, "context fetch miss: no cached screenshot");
         return Ok(());
     };
@@ -1395,6 +1401,110 @@ mod tests {
             |_| panic!("consumed token must not request confirmation"),
         )
         .is_none());
+    }
+
+    #[tokio::test]
+    async fn context_fetch_requires_sudo_capability_and_request_binding() {
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-context-caps-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cases = [
+            ("10".repeat(32), false, false),
+            ("20".repeat(32), false, true),
+            ("30".repeat(32), true, false),
+            ("40".repeat(32), true, true),
+        ];
+        let mut state = crate::state::State::new("workstation").unwrap();
+        for (peer_node_id, can_sudo, can_stream) in &cases {
+            state.upsert_peer(PairedPeer {
+                peer_node_id: peer_node_id.clone(),
+                device_name: format!("sudo-{can_sudo}-stream-{can_stream}"),
+                webauthn_cred_id: None,
+                webauthn_pubkey_b64: None,
+                capabilities: PeerCapabilities {
+                    can_sudo: *can_sudo,
+                    can_stream: *can_stream,
+                    can_terminal: false,
+                    can_vault: false,
+                },
+            });
+        }
+        let cfg = crate::Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir,
+            worker_url: None,
+            webauthn_rp_id: "localhost".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let ctx = crate::Ctx::new(&cfg, state).unwrap();
+        ctx.screens
+            .insert(Some("req-1"), "shot-1", "image/jpeg", vec![1, 2, 3]);
+        ctx.screens
+            .insert(None, "stream-shot", "image/jpeg", vec![4, 5, 6]);
+
+        for (peer_hex, can_sudo, _) in &cases {
+            let mut out = Vec::new();
+            handle_lane_message(
+                &ctx,
+                IrohLane::Auth,
+                peer_hex,
+                &mut ReplySink::Buffer(&mut out),
+                IrohMessage::ContextFetch {
+                    request_id: "req-1".into(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                !out.is_empty(),
+                *can_sudo,
+                "context visibility must depend only on can_sudo"
+            );
+            if *can_sudo {
+                assert!(matches!(
+                    out.as_slice(),
+                    [IrohMessage::ContextBlob { request_id, data_b64, .. }]
+                        if request_id == "req-1" && data_b64 == &B64.encode([1, 2, 3])
+                ));
+            }
+        }
+
+        let mut out = Vec::new();
+        handle_lane_message(
+            &ctx,
+            IrohLane::Auth,
+            &"40".repeat(32),
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::ContextFetch {
+                request_id: "stream-shot".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.is_empty(),
+            "direct cache IDs must not bypass request binding"
+        );
+
+        handle_lane_message(
+            &ctx,
+            IrohLane::Auth,
+            &"ff".repeat(32),
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::ContextFetch {
+                request_id: "req-1".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(out.is_empty(), "unpaired peers must not receive context");
     }
 
     #[tokio::test]
