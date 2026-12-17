@@ -12,6 +12,7 @@ export default defineConfig({
         // (workers-sdk#16012): points the binding at this Worker's own
         // UserHubDO class with SQLite-backed storage in the test pool.
         durableObjects: {
+          PUSH_RATE_LIMIT: { className: "PushRateLimitDO", useSQLite: true },
           USER_HUB: { className: "UserHubDO", useSQLite: true },
         },
       },

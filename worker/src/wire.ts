@@ -46,8 +46,8 @@ export interface PushWakeStats {
   sent: number;
   removed: number;
   failed: number;
-  /** Set when push was skipped entirely (no subscriptions / VAPID unset). */
-  skipped?: "vapid_not_configured" | "no_subscriptions";
+  /** Set when push was skipped entirely (no subscriptions, VAPID unset, or rate budget exhausted). */
+  skipped?: "vapid_not_configured" | "no_subscriptions" | "rate_limited";
 }
 
 /** Web Push subscription (browser keys; opaque to the server). */

@@ -15,6 +15,17 @@
 
 const textEncoder = new TextEncoder();
 
+/** Push-service origins issued by the major browser Web Push implementations. */
+const PUSH_SERVICE_HOSTS = new Set([
+  "android.googleapis.com",
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+]);
+const WINDOWS_PUSH_HOST_SUFFIX = ".notify.windows.com";
+const MAX_PUSH_ENDPOINT_LENGTH = 2048;
+export const WEB_PUSH_REQUEST_TIMEOUT_MS = 5_000;
+
 export interface VapidKeys {
   /** base64url of the 65-byte raw uncompressed EC P-256 public key. */
   publicKeyB64url: string;
@@ -29,6 +40,52 @@ export interface SubscriptionKeys {
   p256dh: string;
   /** base64url of the subscription's 16-byte auth secret. */
   auth: string;
+}
+
+/**
+ * Parse an endpoint only when it names a recognized browser push service.
+ * Returning the canonical URL lets validation and fetch use one URL parser.
+ */
+export function parseWebPushEndpoint(endpoint: string): URL | null {
+  if (endpoint.length === 0 || endpoint.length > MAX_PUSH_ENDPOINT_LENGTH) return null;
+
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return null;
+  }
+
+  const hostname = url.hostname.toLowerCase();
+  const recognizedHost =
+    PUSH_SERVICE_HOSTS.has(hostname) ||
+    (hostname.length > WINDOWS_PUSH_HOST_SUFFIX.length &&
+      hostname.endsWith(WINDOWS_PUSH_HOST_SUFFIX));
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.port !== "" ||
+    url.hash !== "" ||
+    !recognizedHost
+  ) {
+    return null;
+  }
+  return url;
+}
+
+/** Browser subscriptions use a 65-byte uncompressed P-256 key and 16-byte secret. */
+export function isValidSubscriptionKeys(keys: SubscriptionKeys): boolean {
+  if (!/^[A-Za-z0-9_-]+$/.test(keys.p256dh) || !/^[A-Za-z0-9_-]+$/.test(keys.auth)) {
+    return false;
+  }
+  try {
+    const p256dh = b64urlToBytes(keys.p256dh);
+    const auth = b64urlToBytes(keys.auth);
+    return p256dh.length === 65 && p256dh[0] === 4 && auth.length === 16;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -242,23 +299,33 @@ export async function sendWebPush(
   vapid: VapidKeys,
   options: { ttlSeconds?: number; urgency?: "very-low" | "low" | "normal" | "high" } = {},
 ): Promise<SendWebPushResult> {
-  const url = new URL(endpoint);
+  const url = parseWebPushEndpoint(endpoint);
+  if (!url) throw new Error("unsupported_push_endpoint");
   const { ciphertext, salt, ephemeralPublicKey } = await encryptPushPayload(payload, keys);
   const authorization = await createVapidAuthHeader(url.origin, vapid);
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      TTL: String(options.ttlSeconds ?? 30),
-      Urgency: options.urgency ?? "high",
-      "Content-Encoding": "aes128gcm",
-      "Content-Type": "application/octet-stream",
-      Encryption: `salt=${bytesToB64url(salt)}`,
-      "Crypto-Key": `dh=${bytesToB64url(ephemeralPublicKey)}`,
-      Authorization: authorization,
-    },
-    body: ciphertext as unknown as ArrayBuffer,
-  });
-  // Drain the body so the connection can be reused.
-  await response.arrayBuffer().catch(() => undefined);
-  return { status: response.status };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), WEB_PUSH_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(url.href, {
+      method: "POST",
+      headers: {
+        TTL: String(options.ttlSeconds ?? 30),
+        Urgency: options.urgency ?? "high",
+        "Content-Encoding": "aes128gcm",
+        "Content-Type": "application/octet-stream",
+        Encryption: `salt=${bytesToB64url(salt)}`,
+        "Crypto-Key": `dh=${bytesToB64url(ephemeralPublicKey)}`,
+        Authorization: authorization,
+      },
+      body: ciphertext as unknown as ArrayBuffer,
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    // Push services do not return useful bodies. Cancel without buffering any
+    // attacker-influenced bytes while retaining the status used for pruning.
+    await response.body?.cancel().catch(() => undefined);
+    return { status: response.status };
+  } finally {
+    clearTimeout(timeout);
+  }
 }

@@ -72,7 +72,8 @@
     const registration = await navigator.serviceWorker.ready;
     const keyRes = await fetch('/api/push/vapid');
     if (!keyRes.ok) throw new Error(`vapid: ${keyRes.status}`);
-    const { publicKey } = await keyRes.json();
+    const { public_key: publicKey } = await keyRes.json();
+    if (!publicKey) throw new Error('vapid: missing public key');
     const applicationServerKey = b64.dec(publicKey);
     let subscription = await registration.pushManager.getSubscription();
     if (!subscription) {
@@ -81,10 +82,18 @@
         applicationServerKey,
       });
     }
+    const serialized = subscription.toJSON();
+    if (!serialized.endpoint || !serialized.keys?.p256dh || !serialized.keys?.auth) {
+      throw new Error('subscribe: browser returned incomplete keys');
+    }
     const res = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ subscription: subscription.toJSON() }),
+      body: JSON.stringify({
+        endpoint: serialized.endpoint,
+        p256dh: serialized.keys.p256dh,
+        auth: serialized.keys.auth,
+      }),
     });
     if (!res.ok) throw new Error(`subscribe: ${res.status}`);
     return `endpoint ${new URL(subscription.endpoint).host}`;
@@ -95,7 +104,7 @@
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // The whole payload: nothing here names a command, a user, or a secret.
-      body: JSON.stringify({ type: 'wake', kind: 'notification', id: 'test' }),
+      body: JSON.stringify({ kind: 'notification', id: 'test' }),
     });
     if (!res.ok) throw new Error(`wake: ${res.status}`);
     return 'blind wake queued';

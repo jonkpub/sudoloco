@@ -25,6 +25,12 @@ export default defineConfig({
         exportName: "UserHubDO",
       }),
 
+      // One global budget bounds push work across attacker-selected hub names.
+      PUSH_RATE_LIMIT: bindings.durableObject({
+        worker: WORKER_NAME,
+        exportName: "PushRateLimitDO",
+      }),
+
       // Opaque E2EE screenshot blobs: screenshots/<host_id>/<id>.enc
       SCREENSHOTS_R2: bindings.r2({ name: "sudo-touch-screenshots" }),
 
@@ -40,6 +46,7 @@ export default defineConfig({
     },
 
     exports: {
+      PushRateLimitDO: exports.durableObject({ storage: "sqlite" }),
       UserHubDO: exports.durableObject({ storage: "sqlite" }),
     },
   },

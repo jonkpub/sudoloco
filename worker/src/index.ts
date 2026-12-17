@@ -1,7 +1,9 @@
 import type { Env } from "./env.ts";
 import { UserHubDO } from "./hub_do.ts";
+import { PushRateLimitDO } from "./push_rate_limit_do.ts";
 import { handleSandboxCheck } from "./sandbox.ts";
 import type { PushSubscriptionInput } from "./wire.ts";
+import { isValidSubscriptionKeys, parseWebPushEndpoint } from "./webpush.ts";
 import {
   isDecisionLabel,
   isOpaqueId,
@@ -27,7 +29,7 @@ import {
  *   • fans out blind Web Push wakeups.
  */
 
-export { UserHubDO };
+export { PushRateLimitDO, UserHubDO };
 
 const DEFAULT_HUB = "primary";
 const MAX_JSON_BODY = 256 * 1024; // 256 KiB for envelope-carrying JSON
@@ -316,18 +318,13 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const check = strictFields(body.value, { endpoint: "string", p256dh: "string", auth: "string" });
     if (!check.ok) return check.response;
     const { endpoint, p256dh, auth } = check.value;
-    let parsed: URL;
-    try {
-      parsed = new URL(endpoint);
-    } catch {
-      return jsonError(400, "invalid_endpoint");
-    }
-    if (parsed.protocol !== "https:" || endpoint.length > 2048) {
-      return jsonError(400, "invalid_endpoint");
-    }
-    if (p256dh.length > 512 || auth.length > 512) return jsonError(400, "invalid_keys");
-    const subscription: PushSubscriptionInput = { endpoint, p256dh, auth };
-    await stub.savePushSubscription(subscription);
+    const parsed = parseWebPushEndpoint(endpoint);
+    if (!parsed) return jsonError(400, "invalid_endpoint");
+    if (!isValidSubscriptionKeys({ p256dh, auth })) return jsonError(400, "invalid_keys");
+    const subscription: PushSubscriptionInput = { endpoint: parsed.href, p256dh, auth };
+    const saved = await stub.savePushSubscription(subscription);
+    if (saved === "limit_reached") return jsonError(429, "subscription_limit_reached");
+    if (saved === "invalid_subscription") return jsonError(400, "invalid_subscription");
     return json({ ok: true });
   }
 
@@ -340,7 +337,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     if (kind !== "sudo" && kind !== "notification") return jsonError(400, "invalid_kind");
     if (id.length > 128) return jsonError(400, "invalid_id");
     const stats = await stub.pushWake(kind, id);
-    return json(stats);
+    return json(stats, stats.skipped === "rate_limited" ? 429 : 200);
   }
 
   if (pathname === "/api/push/vapid" && method === "GET") {
