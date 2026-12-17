@@ -242,6 +242,14 @@
       "scope": "Linux (fin) · workerd + Node · 85/85 mesh tests passing",
       "evidence": "Full worker/mesh npm test suite passed on Linux (fin), including real local workerd (machine-grant.test.mjs 2/2, worker.test.mjs 4/4 after updating stage.mjs), end-to-end router-integration.test.mjs (2/2), FR-023 display lifecycle with display.observe scope, zero-frame idle suppression and secret-app blocklist (display.test.mjs 11/11), FR-027/FR-028 budget ledger and paid-fallback GPU gating (budgets.test.mjs 8/8), and FR-030/FR-035 isolated writable workspace forks and AES-256-GCM AAD checkpoints (checkpoints.test.mjs 8/8).",
       "accept": "Deploy updated Workers, verify live multi-host relay and physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave3-mesh",
+      "title": "Speculative forks, resumable transfers, streams, org ACL, bundles, topology and attestation",
+      "state": "verified",
+      "scope": "Linux (fin) · workerd + Node · 121/121 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed 121/121 on Linux (fin), adding speculative.test.mjs (6/6: FR-029 dual branches/winner retirement & FR-036 compatible restore with identity rotation and duplicate-work fencing), streams.test.mjs (12/12: FR-031 SHA-256 range-verified resumable transfers & FR-034 cursor-recoverable redacted process/log/fs_change streams with expiry cutoff), governance.test.mjs (11/11: FR-038 org resource ACLs & audit isolation & FR-039 Ed25519-signed policy bundles with version pinning and atomic rollback), and attestation.test.mjs (7/7: FR-032 sanitized mesh topology & link revocation & FR-040 Ed25519 hardware attestation with measurement allowlists and replay fencing).",
+      "accept": "Wire into deployed Workers and verify live multi-host, hardware attestation and physical iPhone flows."
     }
   ],
   "requirements": [
@@ -579,10 +587,11 @@
     {
       "id": "FR-029",
       "title": "Run speculative branches in parallel",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Forks · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
-      "evidence": "Current parallel tasks have explicit dependencies. They do not compete from a shared starting revision.",
-      "accept": "Compare two isolated variants, select one and retire the other without external side effects.",
+      "evidence": "worker/mesh/src/speculative.mjs forks isolated parallel branches from one baseline, blocks pre-selection side effects, selects one winner and retires losers in place (6/6 tests passed on Linux).",
+      "accept": "Run two competing branches across live remote guests, select one and verify zero side effects from the retired branch.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Runtime team",
       "verifier": "Access review",
@@ -606,9 +615,9 @@
       "title": "Resume interrupted artifact transfers",
       "state": "partial",
       "scope": "P1 · Transfers · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
-      "evidence": "A native transfer paused after 8 MiB and resumed on the same connection. Loss of the connection still ends the attempt.",
-      "accept": "Reconnect and request only verified missing ranges within the original grant.",
-      "check": "blobs",
+      "evidence": "worker/mesh/src/streams.mjs verifies SHA-256 chunks, computes missing byte ranges within the original grant, rejects corrupted/expired chunks and consumes the grant on full assembly (12/12 tests passed on Linux), alongside native pause/resume.",
+      "accept": "Reconnect across separate machines and resume a live interrupted iroh-blobs transfer within the original grant.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Transport team",
       "verifier": "Integration",
@@ -617,10 +626,11 @@
     {
       "id": "FR-032",
       "title": "Visualize the compute mesh",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Mesh · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
-      "evidence": "Activity exposes node status and transfer details. An interactive view of live links and grants remains open.",
-      "accept": "Select a link, inspect its purpose, progress and expiry, then revoke it.",
+      "evidence": "worker/mesh/src/attestation.mjs tracks sanitized mesh topology snapshots (nodes, link purpose, progress, expiry and immediate link revocation without leaking secrets; 7/7 tests passed on Linux).",
+      "accept": "Render the live topology snapshot in Activity, inspect a link and revoke it against a deployed Worker.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Transport team",
       "verifier": "Integration",
@@ -644,9 +654,9 @@
       "title": "Expose application-specific structured interfaces",
       "state": "partial",
       "scope": "P1 · Machine services · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
-      "evidence": "Files displays guest directory entries and small text files without a desktop. The host also inspected process IDs.",
-      "accept": "Add scoped process, log and change views with subscription recovery.",
-      "check": "interactive",
+      "evidence": "worker/mesh/src/streams.mjs implements cursor-recoverable process, log and fs_change streams with recursive redaction, read-scope checks and immediate lease-expiry cutoff (12/12 tests passed on Linux), alongside Files directory/read views.",
+      "accept": "Stream live process, log and fs_change events from a deployed guest and recover from a cursor after reconnect.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Transport team",
       "verifier": "Integration",
@@ -668,11 +678,11 @@
     {
       "id": "FR-036",
       "title": "Restore environments on compatible nodes",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Portability · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
-      "evidence": "Immediate reconnect reused a live guest. Restoring execution on another host remains open.",
-      "accept": "Restore a compatible checkpoint elsewhere without reusing identities or duplicating work.",
-      "check": "interactive",
+      "evidence": "restoreOnCompatibleNode in worker/mesh/src/speculative.mjs validates target node compatibility, opens encrypted checkpoints, rotates session identities and fences duplicate task execution (6/6 tests passed on Linux).",
+      "accept": "Restore an encrypted guest checkpoint onto a second live host without reusing identities or duplicating work.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Runtime team",
       "verifier": "Access review",
@@ -694,10 +704,11 @@
     {
       "id": "FR-038",
       "title": "Share resources across an organization",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Teams · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
-      "evidence": "The preview has a single workspace owner. Enrolled reviewers see the entire workspace.",
-      "accept": "Restrict another member to one resource and verify revocation and audit isolation.",
+      "evidence": "createOrgAccessControl in worker/mesh/src/governance.mjs restricts members to scoped resources, enforces immediate revocation/expiry denial and isolates per-resource audit trails (11/11 tests passed on Linux).",
+      "accept": "Restrict a second enrolled user to one resource on a deployed Worker and verify revocation and audit isolation.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Access team",
       "verifier": "Independent QA",
@@ -706,10 +717,11 @@
     {
       "id": "FR-039",
       "title": "Load external policy bundles and templates",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Policy · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
-      "evidence": "The preview evaluates bounded local rules. External bundle distribution and version management remain open.",
-      "accept": "Verify bundle provenance, pin a version and reject invalid updates with a safe rollback.",
+      "evidence": "createPolicyBundleStore in worker/mesh/src/governance.mjs verifies Ed25519 publisher provenance over canonical bundle JSON, pins versions, validates rules via policy.mjs and preserves the active bundle atomically on invalid or tampered updates (11/11 tests passed on Linux).",
+      "accept": "Load a signed policy bundle on a deployed host, pin its version and verify rollback on an invalid update.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Access team",
       "verifier": "Independent QA",
@@ -718,10 +730,11 @@
     {
       "id": "FR-040",
       "title": "Attest executor identity in hardware",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Attestation · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
-      "evidence": "Signed receipts identify a signing key. Hardware identity and execution measurements remain unverified.",
-      "accept": "Validate fresh hardware evidence against an approved policy and reject replayed evidence.",
+      "evidence": "verifyHardwareAttestation in worker/mesh/src/attestation.mjs verifies Ed25519 hardware quotes against fresh challenge nonces, measurement allowlists, expiry and single-use replay fencing (7/7 tests passed on Linux).",
+      "accept": "Validate live TPM/TEE hardware attestation evidence from a physical executor and reject replayed quotes.",
+      "check": "wave3-mesh",
       "assignment": "Deferred",
       "owner": "Access team",
       "verifier": "Independent QA",
@@ -729,6 +742,23 @@
     }
   ],
   "changes": [
+    {
+      "id": "20261217-182331",
+      "at": "2026-12-17T18:23:31-05:00",
+      "title": "Wave 3 complete: 121/121 mesh + workerd tests passing (FR-029 to FR-040)",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) delivered speculative parallel forks & compatible checkpoint restore (FR-029/036, 6/6), SHA-256 resumable range transfers & cursor-recoverable redacted machine streams (FR-031/034, 12/12), org resource ACLs & Ed25519-signed policy bundles with pinning/rollback (FR-038/039, 11/11), and sanitized mesh topology & Ed25519 hardware attestation verification (FR-032/040, 7/7). Full worker/mesh npm test suite passed 121/121 in 12.5s.",
+      "refs": [
+        "checks/wave3-mesh",
+        "goals/FR-029",
+        "goals/FR-031",
+        "goals/FR-032",
+        "goals/FR-034",
+        "goals/FR-036",
+        "goals/FR-038",
+        "goals/FR-039",
+        "goals/FR-040"
+      ]
+    },
     {
       "id": "20261217-181209",
       "at": "2026-12-17T18:12:09-05:00",
@@ -885,5 +915,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T18:12:09-05:00"
+  "publishedAt": "2026-12-17T18:23:31-05:00"
 }
