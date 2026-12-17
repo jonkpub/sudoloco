@@ -9,11 +9,12 @@
    - VAPID Web Push notifications are **blind wakes**: empty encrypted/contentless wake triggers containing no command text, host secrets, or tokens.
    - May serve the PWA bootstrap, but code from this plane has no first-trust enrollment authority: a pairing bearer cannot release the E2EE key or grant capabilities without exact local fingerprint confirmation.
 2. **Host Root Daemon (`crates/daemon`) — Authority Root on Host**
-   - Owns `/run/sudo-touch/pam.sock` (`0600`), `/run/sudo-touch/agent.sock` (`0660`), and `/var/lib/sudo-touch/state.json` (`0600`).
+   - Owns `/run/sudo-touch/pam.sock` (`0600`), advisory `/run/sudo-touch/agent.sock` (`0660`), dedicated `/run/sudo-touch/vault-agent.sock` (`0660`), and `/var/lib/sudo-touch/state.json` (`0600`).
    - Sole authority capable of answering `sudo-touch-pam` (`{ approved: true }`).
 3. **Unprivileged Desktop Agent (`crates/agent`) — Untrusted Advisory Producer**
    - Runs as the logged-in desktop user inside the graphical session so it can observe notifications (`org.freedesktop.Notifications`), Hyprland active windows, and Wayland frames.
-   - Communicates over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`, preventing unbounded-line OOM attacks against the root daemon.
+   - Communicates advisory traffic over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`, preventing unbounded-line OOM attacks against the root daemon.
+   - Uses `/run/sudo-touch/vault-agent.sock` only for vault requests and replies; the daemon validates `SO_PEERCRED` against `SUDO_TOUCH_AGENT_UID`, admits one broker, and binds each reply slot to that connection.
 4. **Phone Browser PWA (`crates/app`) — Untrusted Bootstrap, Confirmed P2P Verifier**
    - Runs `iroh` 1.7 WASM (`tls-ring`), Rune UI, and `sudo-touch-policy` inside the origin sandbox, authenticating approvals with platform WebAuthn (Face ID / Touch ID / Passkey ES256).
    - During first trust, its authenticated iroh NodeID and canonical P-256 passkey are fingerprinted together and must be compared and entered on the host's controlling terminal before enrollment.
@@ -40,6 +41,7 @@
 When compiled without `--features deadbolt-plugin` (the default for public builds), the Deadbolt CLI executor is compiled out. When enabled:
 
 - Invocations require a paired `iroh` `NodeID` with `can_vault: true`, arrive exclusively on `/sudo-touch/vault/1`, require an active WebAuthn `VaultUnlock` session (300s TTL), and are disabled automatically over the Worker control plane and on `/sudo-touch/auth/1` & `/sudo-touch/stream/1`.
+- Local vault requests use the dedicated, single-client `/run/sudo-touch/vault-agent.sock`; the general advisory agent bus never receives their passphrases or accepts their replies.
 - Secrets supplied via `VaultRpc` are passed to the local `deadbolt` binary exclusively over `stdin` — **never** on command-line arguments (`argv`) or environment variables.
 - Loopback `SUDO_TOUCH_VOXL_WS` URLs in `crates/agent/src/stream.rs` reject non-loopback hosts so captured video cannot accidentally target remote endpoints outside the `iroh` tunnel.
 

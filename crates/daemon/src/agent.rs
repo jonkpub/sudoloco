@@ -1,16 +1,22 @@
-//! `agent.sock` (mode 0660): the advisory bridge to the unprivileged
-//! desktop agent.
+//! Local IPC bridges to the unprivileged desktop agent.
 //!
-//! The agent connects TO the daemon. Three flows cross this socket and none
-//! of them can ever approve a sudo request:
+//! The agent connects TO the daemon. The general `agent.sock` bus carries
+//! advisory desktop traffic and can never approve a sudo request:
 //!
 //! - outbound: `ContextRequest` (window + screenshot for the current sudo
-//!   prompt, 1.5s budget), `RulesUpdated`, `VaultBridgeRequest`.
+//!   prompt, 1.5s budget), `RulesUpdated`.
 //! - inbound: `NotificationEvent` (forwarded, E2EE-sealed, rule-filtered to
-//!   the Worker), `ContextResponse`, `VaultBridgeResponse`.
+//!   the Worker), `ContextResponse`.
+//!
+//! Secret-bearing `VaultBridgeRequest` messages use the dedicated
+//! `vault-agent.sock` broker. That listener validates the kernel-reported peer
+//! UID, admits exactly one broker connection, and binds replies to that
+//! connection so general bus clients can neither observe nor satisfy calls.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -29,6 +35,37 @@ use crate::Ctx;
 /// Hard frame ceiling matching `sudo-touch-agent::ipc::MAX_FRAME_BYTES` (8 MiB),
 /// preventing an unprivileged agent from exhausting daemon memory.
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
+
+/// Dedicated socket for secret-bearing vault operations.
+pub const DEFAULT_VAULT_AGENT_SOCKET: &str = "/run/sudo-touch/vault-agent.sock";
+
+/// Resolve the dedicated vault socket path without coupling it to `Config`.
+pub fn vault_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
+    env_value
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_VAULT_AGENT_SOCKET))
+}
+
+pub fn vault_socket_path() -> PathBuf {
+    vault_socket_path_from_env(std::env::var_os("SUDO_TOUCH_VAULT_AGENT_SOCKET").as_deref())
+}
+
+/// The installer pins this to the desktop account running the broker.
+pub fn configured_agent_uid_from_env(env_value: Option<&OsStr>) -> anyhow::Result<u32> {
+    let value = env_value
+        .and_then(OsStr::to_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("SUDO_TOUCH_AGENT_UID is required for the vault broker"))?;
+    value
+        .parse::<u32>()
+        .map_err(|_| anyhow::anyhow!("SUDO_TOUCH_AGENT_UID must be a numeric UID"))
+}
+
+pub fn configured_agent_uid() -> anyhow::Result<u32> {
+    configured_agent_uid_from_env(std::env::var_os("SUDO_TOUCH_AGENT_UID").as_deref())
+}
 
 /// Encode one `AgentIpcMessage` as a 4-byte little-endian length prefix
 /// followed by JSON bytes (shared contract with `crates/agent/src/ipc.rs`).
@@ -91,7 +128,19 @@ struct BusInner {
     /// One sender per connected agent (each feeds a per-connection writer).
     writers: HashMap<u64, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     context_slots: HashMap<String, oneshot::Sender<ContextResponseData>>,
-    vault_slots: HashMap<String, oneshot::Sender<(bool, String)>>,
+    next_vault_id: u64,
+    vault_writer: Option<VaultWriter>,
+    vault_slots: HashMap<String, VaultSlot>,
+}
+
+struct VaultWriter {
+    connection_id: u64,
+    tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+}
+
+struct VaultSlot {
+    connection_id: u64,
+    tx: oneshot::Sender<(bool, String)>,
 }
 
 /// Multi-connection message bus for the agent socket.
@@ -127,6 +176,10 @@ impl AgentBus {
 
     /// Send a message to every connected agent (encoded once).
     pub fn broadcast(&self, msg: &AgentIpcMessage) {
+        if matches!(msg, AgentIpcMessage::VaultBridgeRequest { .. }) {
+            warn!("refusing to broadcast a vault request on the advisory agent bus");
+            return;
+        }
         let frame = match encode_frame(msg) {
             Ok(f) => f,
             Err(e) => {
@@ -152,6 +205,45 @@ impl AgentBus {
         }
     }
 
+    /// Reserve the sole authenticated vault-broker connection.
+    fn register_vault(
+        &self,
+    ) -> Option<(u64, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>)> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.vault_writer.is_some() {
+            return None;
+        }
+        inner.next_vault_id += 1;
+        let connection_id = inner.next_vault_id;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        inner.vault_writer = Some(VaultWriter { connection_id, tx });
+        Some((connection_id, rx))
+    }
+
+    fn unregister_vault(&self, connection_id: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner
+            .vault_writer
+            .as_ref()
+            .is_some_and(|writer| writer.connection_id == connection_id)
+        {
+            inner.vault_writer = None;
+        }
+
+        let call_ids: Vec<String> = inner
+            .vault_slots
+            .iter()
+            .filter(|(_, slot)| slot.connection_id == connection_id)
+            .map(|(call_id, _)| call_id.clone())
+            .collect();
+        let payload = serde_json::json!({ "error": "vault broker disconnected" }).to_string();
+        for call_id in call_ids {
+            if let Some(slot) = inner.vault_slots.remove(&call_id) {
+                let _ = slot.tx.send((false, payload.clone()));
+            }
+        }
+    }
+
     /// Forward a vault call to the agent and await its response.
     pub async fn request_vault_bridge(
         &self,
@@ -160,35 +252,90 @@ impl AgentBus {
         payload_json: &str,
         timeout: Duration,
     ) -> (bool, String) {
-        if !self.connected() {
-            return (
-                false,
-                serde_json::json!({ "error": "agent not connected" }).to_string(),
-            );
-        }
-        let rx = {
-            let mut inner = self.inner.lock().unwrap();
-            let (tx, rx) = oneshot::channel();
-            inner.vault_slots.insert(call_id.to_string(), tx);
-            rx
-        };
-        self.broadcast(&AgentIpcMessage::VaultBridgeRequest {
+        let frame = match encode_frame(&AgentIpcMessage::VaultBridgeRequest {
             call_id: call_id.to_string(),
             action: action.to_string(),
             payload_json: payload_json.to_string(),
-        });
+        }) {
+            Ok(frame) => frame,
+            Err(error) => {
+                return (
+                    false,
+                    serde_json::json!({ "error": format!("vault request encoding failed: {error}") })
+                        .to_string(),
+                );
+            }
+        };
+
+        let (connection_id, rx) = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(writer) = inner.vault_writer.as_ref() else {
+                return (
+                    false,
+                    serde_json::json!({ "error": "vault broker not connected" }).to_string(),
+                );
+            };
+            let connection_id = writer.connection_id;
+            let writer_tx = writer.tx.clone();
+            if inner.vault_slots.contains_key(call_id) {
+                return (
+                    false,
+                    serde_json::json!({ "error": "duplicate vault call_id" }).to_string(),
+                );
+            }
+            let (tx, rx) = oneshot::channel();
+            inner.vault_slots.insert(
+                call_id.to_string(),
+                VaultSlot {
+                    connection_id,
+                    tx,
+                },
+            );
+            if writer_tx.send(frame).is_err() {
+                inner.vault_slots.remove(call_id);
+                inner.vault_writer = None;
+                return (
+                    false,
+                    serde_json::json!({ "error": "vault broker not connected" }).to_string(),
+                );
+            }
+            (connection_id, rx)
+        };
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            _ => (
-                false,
-                serde_json::json!({ "error": "vault bridge timed out" }).to_string(),
-            ),
+            _ => {
+                let mut inner = self.inner.lock().unwrap();
+                if inner
+                    .vault_slots
+                    .get(call_id)
+                    .is_some_and(|slot| slot.connection_id == connection_id)
+                {
+                    inner.vault_slots.remove(call_id);
+                }
+                (
+                    false,
+                    serde_json::json!({ "error": "vault bridge timed out" }).to_string(),
+                )
+            }
         }
     }
 
-    pub fn fulfill_vault(&self, call_id: &str, ok: bool, payload_json: String) {
-        if let Some(tx) = self.inner.lock().unwrap().vault_slots.remove(call_id) {
-            let _ = tx.send((ok, payload_json));
+    fn fulfill_vault(
+        &self,
+        connection_id: u64,
+        call_id: &str,
+        ok: bool,
+        payload_json: String,
+    ) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner
+            .vault_slots
+            .get(call_id)
+            .is_some_and(|slot| slot.connection_id == connection_id)
+        {
+            if let Some(slot) = inner.vault_slots.remove(call_id) {
+                let _ = slot.tx.send((ok, payload_json));
+            }
         }
     }
 }
@@ -207,6 +354,50 @@ pub async fn serve(ctx: std::sync::Arc<Ctx>, path: &Path) -> anyhow::Result<()> 
             }
             Err(e) => {
                 warn!("agent accept failed: {e:#}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
+}
+
+/// Accept exactly one vault broker from the configured desktop UID.
+pub async fn serve_vault(
+    ctx: std::sync::Arc<Ctx>,
+    path: &Path,
+    expected_uid: u32,
+) -> anyhow::Result<()> {
+    let listener = crate::bind_unix_socket(path, 0o660)?;
+    info!(
+        "vault-agent socket listening at {} for uid {expected_uid}",
+        path.display()
+    );
+    loop {
+        match listener.accept().await {
+            Ok((stream, _addr)) => {
+                let peer_uid = match stream.peer_cred() {
+                    Ok(credentials) => credentials.uid(),
+                    Err(error) => {
+                        warn!("rejecting vault broker without peer credentials: {error:#}");
+                        continue;
+                    }
+                };
+                if peer_uid != expected_uid {
+                    warn!(
+                        "rejecting vault broker uid {peer_uid}; expected configured uid {expected_uid}"
+                    );
+                    continue;
+                }
+                let Some((connection_id, writer_rx)) = ctx.agent.register_vault() else {
+                    warn!("rejecting duplicate vault broker connection");
+                    continue;
+                };
+                let ctx = ctx.clone();
+                tokio::spawn(async move {
+                    handle_vault_conn(ctx, connection_id, writer_rx, stream).await;
+                });
+            }
+            Err(error) => {
+                warn!("vault broker accept failed: {error:#}");
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         }
@@ -259,8 +450,10 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
                     },
                 );
             }
-            AgentIpcMessage::VaultBridgeResponse { call_id, ok, payload_json } => {
-                ctx.agent.fulfill_vault(&call_id, ok, payload_json);
+            AgentIpcMessage::VaultBridgeResponse { call_id, .. } => {
+                warn!(
+                    "ignoring vault response for {call_id} received on the advisory agent socket"
+                );
             }
             // Phase 3: the agent captured a Live Peek frame — relay it out
             // over the iroh plane to every active viewer.
@@ -295,6 +488,51 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
     ctx.agent.unregister(conn_id);
     writer.abort();
     debug!("agent connection {conn_id} closed");
+}
+
+async fn handle_vault_conn(
+    ctx: std::sync::Arc<Ctx>,
+    connection_id: u64,
+    mut writer_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    stream: UnixStream,
+) {
+    let (mut read_half, mut write_half) = stream.into_split();
+    let writer = tokio::spawn(async move {
+        while let Some(frame) = writer_rx.recv().await {
+            if write_half.write_all(&frame).await.is_err() {
+                break;
+            }
+            let _ = write_half.flush().await;
+        }
+    });
+
+    loop {
+        let msg = match read_frame(&mut read_half).await {
+            Ok(Some(message)) => message,
+            Ok(None) => break,
+            Err(error) => {
+                debug!("closing malformed vault broker stream: {error:#}");
+                break;
+            }
+        };
+        match msg {
+            AgentIpcMessage::VaultBridgeResponse {
+                call_id,
+                ok,
+                payload_json,
+            } => ctx
+                .agent
+                .fulfill_vault(connection_id, &call_id, ok, payload_json),
+            _ => {
+                warn!("closing vault broker after unexpected message");
+                break;
+            }
+        }
+    }
+
+    ctx.agent.unregister_vault(connection_id);
+    writer.abort();
+    debug!("vault broker connection {connection_id} closed");
 }
 
 /// Decide a notification's fate and, when it survives, seal it E2EE and ship
@@ -384,6 +622,13 @@ impl Ctx {
         let dir = &self.state_path;
         dir.parent().unwrap().join("agent.sock")
     }
+
+    fn vault_socket_path_for_test(&self) -> std::path::PathBuf {
+        self.state_path
+            .parent()
+            .unwrap()
+            .join("vault-agent.sock")
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +642,90 @@ mod tests {
         let mut rules = NotificationRules::default();
         f(&mut rules);
         rules
+    }
+
+    fn current_uid() -> u32 {
+        use std::os::unix::fs::MetadataExt;
+
+        std::fs::metadata("/proc/self").unwrap().uid()
+    }
+
+    #[test]
+    fn configured_agent_uid_must_be_explicit_and_numeric() {
+        assert_eq!(
+            configured_agent_uid_from_env(Some(OsStr::new("1000"))).unwrap(),
+            1000
+        );
+        assert!(configured_agent_uid_from_env(None).is_err());
+        assert!(configured_agent_uid_from_env(Some(OsStr::new("desktop"))).is_err());
+    }
+
+    #[test]
+    fn vault_broker_allows_only_one_connection() {
+        let bus = AgentBus::new();
+        let (connection_id, _rx) = bus.register_vault().unwrap();
+        assert!(bus.register_vault().is_none());
+        bus.unregister_vault(connection_id);
+        assert!(bus.register_vault().is_some());
+    }
+
+    #[tokio::test]
+    async fn vault_requests_bypass_general_bus_and_bind_replies() {
+        let bus = std::sync::Arc::new(AgentBus::new());
+        let (_general_id, mut general_rx) = bus.register();
+        let (connection_id, mut vault_rx) = bus.register_vault().unwrap();
+
+        bus.broadcast(&AgentIpcMessage::VaultBridgeRequest {
+            call_id: "must-not-broadcast".into(),
+            action: "unlock".into(),
+            payload_json: r#"{"passphrase":"secret"}"#.into(),
+        });
+        assert!(matches!(
+            general_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        let requester = {
+            let bus = bus.clone();
+            tokio::spawn(async move {
+                bus.request_vault_bridge(
+                    "bound-call",
+                    "unlock",
+                    r#"{"passphrase":"secret"}"#,
+                    Duration::from_secs(2),
+                )
+                .await
+            })
+        };
+
+        let frame = vault_rx.recv().await.unwrap();
+        let request: AgentIpcMessage = serde_json::from_slice(&frame[4..]).unwrap();
+        assert!(matches!(
+            request,
+            AgentIpcMessage::VaultBridgeRequest { ref call_id, .. } if call_id == "bound-call"
+        ));
+        assert!(matches!(
+            general_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        // A reply carrying the right call id but coming from another session
+        // cannot consume the pending slot.
+        bus.fulfill_vault(
+            connection_id + 1,
+            "bound-call",
+            true,
+            r#"{"stolen":true}"#.into(),
+        );
+        bus.fulfill_vault(
+            connection_id,
+            "bound-call",
+            true,
+            r#"{"ok":true}"#.into(),
+        );
+        let (ok, payload) = requester.await.unwrap();
+        assert!(ok);
+        assert_eq!(payload, r#"{"ok":true}"#);
     }
 
     #[test]
@@ -556,19 +885,16 @@ mod tests {
     #[tokio::test]
     async fn vault_bridge_round_trips() {
         let ctx = test_ctx("vault");
-        let sock = ctx.agent_socket_path_for_test();
+        let sock = ctx.vault_socket_path_for_test();
         let serve_sock = sock.clone();
         let server = {
             let ctx = ctx.clone();
-            tokio::spawn(async move { serve(ctx, &serve_sock).await })
+            tokio::spawn(async move { serve_vault(ctx, &serve_sock, current_uid()).await })
         };
         wait_for_socket(&sock).await;
 
         let agent = tokio::net::UnixStream::connect(&sock).await.unwrap();
         let (mut reader, mut agent_writer) = agent.into_split();
-        // consume the initial RulesUpdated broadcast
-        let init = read_frame(&mut reader).await.unwrap().unwrap();
-        assert!(matches!(init, AgentIpcMessage::RulesUpdated(_)));
 
         let asker = {
             let ctx = ctx.clone();
@@ -612,7 +938,7 @@ mod tests {
             .request_vault_bridge("call-2", "deadbolt.read", "{}", Duration::from_millis(200))
             .await;
         assert!(!ok);
-        assert!(payload.contains("agent not connected"));
+        assert!(payload.contains("vault broker not connected"));
     }
 
     #[tokio::test]

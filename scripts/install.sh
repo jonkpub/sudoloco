@@ -46,6 +46,7 @@ run_step() {
 
 user_home=$(getent passwd "$target_user" 2>/dev/null | cut -d: -f6 || echo "/home/$target_user")
 target_group=$(id -gn "$target_user" 2>/dev/null || echo "$target_user")
+target_uid=$(id -u "$target_user")
 pam_file="/etc/pam.d/sudo"
 pam_line="auth       sufficient   pam_exec.so expose_authtok quiet ${prefix}/sudo-touch-pam"
 daemon_unit="/etc/systemd/system/sudo-touchd.service"
@@ -105,6 +106,7 @@ Type=simple
 User=root
 Group=${target_group}
 EnvironmentFile=-${env_file}
+Environment=SUDO_TOUCH_AGENT_UID=${target_uid}
 RuntimeDirectory=sudo-touch
 RuntimeDirectoryMode=0750
 StateDirectory=sudo-touch

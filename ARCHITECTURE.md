@@ -26,7 +26,7 @@
 
 - **`sudo-touch-pam` (`crates/pam-helper`)**: Tiny PAM `pam_exec` client. Reads `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, `/proc/<ppid>/cmdline` + ancestor chain (up to 5 parents), sends `PamRequest` over `/run/sudo-touch/pam.sock` (`0600`), exits `0` only if `{ approved: true }`.
 - **`sudo-touchd` (`crates/daemon`, runs as `root`)**:
-  - Owns `/run/sudo-touch/pam.sock` (`0600`) and `/run/sudo-touch/agent.sock` (`0660`).
+  - Owns `/run/sudo-touch/pam.sock` (`0600`), advisory `/run/sudo-touch/agent.sock` (`0660`), and dedicated `/run/sudo-touch/vault-agent.sock` (`0660`).
   - Owns `/var/lib/sudo-touch/state.json` (`0600`) with host Ed25519 keypair, E2EE shared key (`AES-256-GCM` key derived via X25519 / pairing secret, compatible with browser `crypto.subtle`), pinned iroh `NodeID`s, and WebAuthn credentials.
   - Verifies WebAuthn assertions / Ed25519 signatures locally.
   - **Fail-fast offline:** If no `iroh` peer is connected AND push wake fails (or host is offline/disarmed), immediately replies `{ approved: false, reason: "offline_fail_fast" }` so local Touch ID / password fallback happens immediately with no 60s hang.
@@ -35,7 +35,7 @@
   - Passively observes `org.freedesktop.Notifications` over D-Bus without replacing the desktop shell (e.g. Quickshell).
   - Applies `NotificationRules` locally: `Muted` apps are dropped on the host before encryption/upload.
   - On `ContextRequest` over `agent.sock`: queries `hyprctl activewindow -j`, enforces `screenshot_blocklist` (default: `deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`), and if permitted captures active window or display via `grim` -> compact WebP/JPEG bytes.
-  - Optional `deadbolt-plugin` feature (off by default in public builds) bridges verified `iroh` vault requests forwarded from `sudo-touchd` to the user's local `deadbolt` CLI with secrets passed over `stdin`.
+  - Optional `deadbolt-plugin` feature (off by default in public builds) bridges verified `iroh` vault requests over the single-client `vault-agent.sock` connection, which the daemon restricts to `SUDO_TOUCH_AGENT_UID` using `SO_PEERCRED`; the local `deadbolt` CLI receives secrets over `stdin`.
 
 ## Canonical Wire Contracts (`crates/protocol`)
 

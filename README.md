@@ -34,7 +34,7 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 | Cloudflare Worker + UserHubDO    |        | Linux Host (root)           |
 | - Static Rune WASM PWA           |        | sudo-touchd                 |
 | - WebSocket Hibernation fanout   |        | - Owns pam.sock (0600)      |
-| - E2EE Audit Chain & Feeds       |        | - Owns agent.sock (0660)    |
+| - E2EE Audit Chain & Feeds       |        | - Owns agent/vault sockets  |
 | - Synced Encrypted Rules         |        | - Verifies WebAuthn ES256   |
 | - Optional R2 Encrypted Archive  |        | - LRU Skip-R2 Cache         |
 | - NO /api/approve or /api/auth   |        | - Offline Fail-Fast (<1s)   |
@@ -59,7 +59,7 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 | Crate | Binary | Runs as | Responsibility |
 | --- | --- | --- | --- |
 | `crates/pam-helper` | `sudo-touch-pam` | `pam_exec` | Captures `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, and 5-ancestor `process_chain`; queries `/run/sudo-touch/pam.sock` (`0600`); exits `0` only on `{ approved: true }`. |
-| `crates/daemon` | `sudo-touchd` | `root` | Authority root owning `pam.sock`, `agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
+| `crates/daemon` | `sudo-touchd` | `root` | Authority root owning `pam.sock`, advisory `agent.sock`, dedicated `vault-agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
 | `crates/agent` | `sudo-touch-agent` | desktop user | Passively monitors `org.freedesktop.Notifications` via D-Bus, filters muted apps locally, captures Hyprland/`grim` frames with secret-manager blocking, and bridges optional `--features deadbolt-plugin`. |
 | `crates/policy` | library | daemon, agent, PWA | `#![forbid(unsafe_code)]` PsychoScript sandbox (`150ms` CPU, `4 MiB` heap, `32 KiB` output caps), `ForbiddenAutoAllow` guard, and `vm-gate` suspend/resume. |
 | `crates/app` | `app_bg.wasm` | Browser PWA | Single-codebase **Rune** UI + `iroh` 1.7 WASM (`tls-ring`) + native `headless_preview`. |
@@ -161,6 +161,8 @@ Configure `/etc/sudo-touch/env` (or systemd drop-ins) as needed:
 | `SUDO_TOUCH_DATA_DIR` | `sudo-touchd` | `/var/lib/sudo-touch` | Directory storing `state.json` (`0600`) |
 | `SUDO_TOUCH_SOCKET` | `sudo-touchd`, `sudo-touch-pam` | `/run/sudo-touch/pam.sock` | Root-owned PAM approval Unix socket (`0600`) |
 | `SUDO_TOUCH_AGENT_SOCKET` | `sudo-touchd`, `sudo-touch-agent` | `/run/sudo-touch/agent.sock` | Advisory context & notification Unix socket (`0660`) |
+| `SUDO_TOUCH_VAULT_AGENT_SOCKET` | `sudo-touchd`, `sudo-touch-agent` | `/run/sudo-touch/vault-agent.sock` | Dedicated single-client vault broker socket (`0660`) |
+| `SUDO_TOUCH_AGENT_UID` | `sudo-touchd` | unset | Exact desktop-agent UID accepted on the vault broker socket; set by the installer |
 | `SUDO_TOUCH_HOSTNAME` | `sudo-touchd` | system hostname | Override display hostname for audit & feed cards |
 | `SUDO_TOUCH_DISARMED` | `sudo-touchd` | `false` | Immediately fall back to local PAM auth without remote prompt |
 | `SUDO_TOUCH_VOXL_WS` | `sudo-touch-agent` | unset | Loopback WebSocket URL for optional local `voxl-server` capture |
