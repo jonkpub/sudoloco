@@ -11,7 +11,7 @@
      - `/sudo-touch/vault/1`: optional Deadbolt RPCs (requires `can_vault` and a 5-minute WebAuthn `VaultUnlock` session; refused on Auth/Stream lanes).
    - The browser/PWA (`crates/app` on `wasm32`) runs an `iroh` WASM endpoint (`default-features = false`) and dials each lane separately against the host's pinned `NodeID` via iroh relays (TLS 1.3 mutual authentication by `NodeID`).
    - **ALL** live `sudo` challenges, Face ID WebAuthn assertions, pairing completion handshakes, Live Peek streams, and optional Deadbolt vault RPCs transit **ONLY** over `iroh` between paired `NodeID`s with matching `PeerCapabilities`.
-   - **Zero auth tokens or secrets in Cloudflare:** The Cloudflare Worker/Durable Object NEVER issues, proxies, or touches WebAuthn assertions, auth tokens, or Deadbolt secrets.
+   - **No approval credentials in Cloudflare:** The Worker sees only the tenant bearer used to authorize opaque control-plane state; it never receives WebAuthn assertions, sudo verdict credentials, or Deadbolt secrets.
 
 2. **Control & History Plane (Cloudflare Worker + SQLite Durable Object `UserHubDO` + R2)**
    - Serves the static Rune PWA (`dist/web/`).
@@ -19,7 +19,7 @@
      - `audit_log`: Append-only, hash-chained (`seq`, `prev_hash`, `hash`, `host_sig`) encrypted records of every `sudo` attempt (`ApprovedFaceId`, `Denied`, `Timeout`, `OfflineFailFast`, `LocalFallback`).
      - `notifications`: Encrypted desktop notifications forwarded from `org.freedesktop.Notifications`, already filtered by mute rules on the host.
      - `rules`: Synced encrypted `NotificationRules` (mute/priority per app, quiet hours, screenshot mode/blocklist/TTL).
-     - `R2`: Encrypted screenshot blobs (`screenshots/<host_id>/<id>.enc`) with DO `alarm()` TTL cleanup.
+     - `R2`: Tenant-namespaced encrypted screenshot blobs (`tenants/<tenant>/screenshots/<host_id>/<id>.enc`) with DO `alarm()` TTL cleanup.
      - **Blind Web Push wakeups:** Pure WebCrypto VAPID push notifications containing only a blind wake payload (`{ type: "wake", kind: "sudo" | "notification", id }`)—zero plaintext commands or secrets in Apple/Google push payloads.
 
 ## Host Process Privilege Separation
@@ -44,6 +44,10 @@
 - `AuditRecord`: canonical hash `SHA-256(seq || prev_hash || canonical_json(request, decision, exit_code, duration_ms))` signed by host Ed25519 key (`host_sig`). `verify_chain(&[AuditRecord], &host_pubkey)` validates contiguous `seq`, `prev_hash`, `hash`, and `host_sig`.
 
 ### Worker HTTP & WebSocket Endpoints (`worker/src/index.ts`)
+Every `/api/*` request is authenticated before Durable Object selection. A
+valid HMAC-issued bearer binds the caller to one tenant hub; a `hub` query can
+only assert that same tenant and cannot allocate or address another hub.
+
 - `GET /` and static assets: serves `dist/web/` PWA assets (`.wasm` as `application/wasm`).
 - `GET /api/ws?role=host|client&hostId=...`: WebSocket Hibernation upgrade into `UserHubDO`. Relays opaque `EncryptedEnvelope` frames between host daemon and connected PWA clients.
 - `POST /api/host/audit`: Host posts encrypted `AuditRecord` metadata + `encrypted_blob` + `screenshot_key` -> stored in DO SQLite, broadcast to WS clients.

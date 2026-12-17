@@ -5,6 +5,8 @@
 //! The unencrypted fields below exist solely so the Worker's Durable Object
 //! can route, paginate and expire records; no secrets or approvals ever
 //! appear here, and no approval can be proxied through the Worker.
+//! Every HTTP request and WebSocket upgrade carries the tenant bearer issued
+//! during Worker provisioning; unauthenticated callers never reach a hub.
 //!
 //! Wire contracts, matching `worker/src/index.ts` EXACTLY (its
 //! `strictFields` rejects any extra key, so bodies must be precise):
@@ -17,8 +19,9 @@
 //!   screenshot_key, push }` where `encrypted_blob` is the serialized JSON
 //!   *string* of the `EncryptedEnvelope` sealing the `AuditRecord`,
 //!   `decision` is one of the worker's `isDecisionLabel` labels (see
-//!   [`decision_label`]), and `screenshot_key` is the R2 object key
-//!   `screenshots/<host_id>/<id>.enc` (or null).
+//!   [`decision_label`]), and `screenshot_key` is the logical reference
+//!   `screenshots/<host_id>/<id>.enc` (or null); the Worker adds its tenant
+//!   namespace before touching R2.
 //! - `POST /api/host/notifications` body:
 //!   `{ host_id, encrypted_blob, push }` sealing a `DesktopNotification`.
 //! - `PUT /api/screenshots/{host_id}/{id}?ttl={seconds}` body: the raw JSON
@@ -39,7 +42,11 @@ use anyhow::{anyhow, bail};
 use sudo_touch_protocol::{
     AuditRecord, DecisionMethod, EncryptedEnvelope, NotificationRules, open_json,
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{
+    Message,
+    client::IntoClientRequest,
+    http::{HeaderValue, Request, header::AUTHORIZATION},
+};
 use tracing::{debug, info, warn};
 
 use crate::Ctx;
@@ -65,7 +72,7 @@ pub fn decision_label(method: DecisionMethod) -> &'static str {
     }
 }
 
-/// R2 object key for a screenshot, matching the worker's `R2_KEY_PATTERN`
+/// Logical screenshot reference, matching the worker's `R2_KEY_PATTERN`
 /// (`screenshots/<host>/<id>.enc`).
 pub fn screenshot_key(host_id: &str, screenshot_id: &str) -> String {
     format!("screenshots/{host_id}/{screenshot_id}.enc")
@@ -152,10 +159,11 @@ pub struct WorkerClient {
     base: String,
     ws_base: String,
     host_id: String,
+    auth_token: String,
 }
 
 impl WorkerClient {
-    pub fn new(worker_url: &str, host_id: &str) -> anyhow::Result<WorkerClient> {
+    pub fn new(worker_url: &str, host_id: &str, auth_token: &str) -> anyhow::Result<WorkerClient> {
         let base = worker_url.trim().trim_end_matches('/').to_string();
         let (ws_base, valid) = match base.split_once("://") {
             Some(("https", rest)) => (format!("wss://{rest}"), true),
@@ -165,6 +173,11 @@ impl WorkerClient {
         if !valid || base.is_empty() {
             bail!("worker URL must be http(s): got {worker_url:?}");
         }
+        if auth_token.is_empty() || auth_token != auth_token.trim() {
+            bail!("worker auth token must be non-empty and contain no surrounding whitespace");
+        }
+        HeaderValue::from_str(&format!("Bearer {auth_token}"))
+            .map_err(|e| anyhow!("worker auth token is not a valid HTTP header value: {e}"))?;
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .build()
@@ -174,7 +187,12 @@ impl WorkerClient {
             base,
             ws_base,
             host_id: host_id.to_string(),
+            auth_token: auth_token.to_string(),
         })
+    }
+
+    pub fn auth_token(&self) -> &str {
+        &self.auth_token
     }
 
     /// `POST /api/host/register` — announce this host's identity (NodeID and
@@ -192,6 +210,7 @@ impl WorkerClient {
         let response = self
             .http
             .post(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .json(&body)
             .send()
@@ -213,6 +232,7 @@ impl WorkerClient {
         let response = self
             .http
             .post(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .json(&wake_body(kind, id))
             .send()
@@ -241,6 +261,7 @@ impl WorkerClient {
         let response = self
             .http
             .post(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .json(&body)
             .send()
@@ -267,6 +288,7 @@ impl WorkerClient {
         let response = self
             .http
             .post(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .json(&body)
             .send()
@@ -294,6 +316,7 @@ impl WorkerClient {
         let response = self
             .http
             .put(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .json(envelope)
             .send()
@@ -313,6 +336,7 @@ impl WorkerClient {
         let response = self
             .http
             .get(url)
+            .bearer_auth(&self.auth_token)
             .timeout(timeout)
             .send()
             .await
@@ -332,6 +356,17 @@ impl WorkerClient {
         format!("{}/api/ws?role=host&hostId={}", self.ws_base, self.host_id)
     }
 
+    fn ws_request(&self) -> anyhow::Result<Request<()>> {
+        let mut request = self
+            .ws_url()
+            .into_client_request()
+            .map_err(|e| anyhow!("worker websocket request: {e}"))?;
+        let authorization = HeaderValue::from_str(&format!("Bearer {}", self.auth_token))
+            .map_err(|e| anyhow!("worker websocket authorization: {e}"))?;
+        request.headers_mut().insert(AUTHORIZATION, authorization);
+        Ok(request)
+    }
+
     /// Maintain the WebSocket sync link forever: reconnect with backoff,
     /// pull rules on (re)connect and on every `rules_updated` nudge, answer
     /// pings.
@@ -339,7 +374,14 @@ impl WorkerClient {
         let mut backoff = Duration::from_secs(1);
         loop {
             let url = self.ws_url();
-            match tokio_tungstenite::connect_async(url.as_str()).await {
+            let request = match self.ws_request() {
+                Ok(request) => request,
+                Err(e) => {
+                    warn!("worker ws request failed: {e:#}");
+                    return;
+                }
+            };
+            match tokio_tungstenite::connect_async(request).await {
                 Ok((mut stream, _response)) => {
                     info!("worker ws connected ({url})");
                     backoff = Duration::from_secs(1);
@@ -458,6 +500,7 @@ mod tests {
             agent_socket: dir.join("agent.sock"),
             data_dir: dir.clone(),
             worker_url: None,
+            worker_token: None,
             webauthn_rp_id: "localhost".into(),
             hostname_override: None,
             disarmed: false,
@@ -513,15 +556,20 @@ mod tests {
 
     #[test]
     fn builds_urls_from_worker_base() {
-        let worker = WorkerClient::new("https://sudo-touch.example.workers.dev/", "abcd1234")
-            .unwrap();
+        let worker = WorkerClient::new(
+            "https://sudo-touch.example.workers.dev/",
+            "abcd1234",
+            "v1.primary.test-token",
+        )
+        .unwrap();
         assert_eq!(worker.base, "https://sudo-touch.example.workers.dev");
         assert_eq!(
             worker.ws_url(),
             "wss://sudo-touch.example.workers.dev/api/ws?role=host&hostId=abcd1234"
         );
 
-        let dev = WorkerClient::new("http://localhost:8787", "abcd1234").unwrap();
+        let dev = WorkerClient::new("http://localhost:8787", "abcd1234", "v1.primary.test-token")
+            .unwrap();
         assert_eq!(
             dev.ws_url(),
             "ws://localhost:8787/api/ws?role=host&hostId=abcd1234"
@@ -530,9 +578,21 @@ mod tests {
 
     #[test]
     fn rejects_non_http_worker_urls() {
-        assert!(WorkerClient::new("ftp://example.com", "h").is_err());
-        assert!(WorkerClient::new("example.com", "h").is_err());
-        assert!(WorkerClient::new("", "h").is_err());
+        assert!(WorkerClient::new("ftp://example.com", "h", "token").is_err());
+        assert!(WorkerClient::new("example.com", "h", "token").is_err());
+        assert!(WorkerClient::new("", "h", "token").is_err());
+        assert!(WorkerClient::new("https://example.com", "h", "").is_err());
+    }
+
+    #[test]
+    fn websocket_request_carries_bearer_auth() {
+        let worker = WorkerClient::new("https://worker.example", "host", "v1.primary.signed")
+            .unwrap();
+        let request = worker.ws_request().unwrap();
+        assert_eq!(
+            request.headers().get(AUTHORIZATION).unwrap(),
+            "Bearer v1.primary.signed"
+        );
     }
 
     // ---- exact wire bodies ---------------------------------------------
@@ -586,7 +646,7 @@ mod tests {
         let round: EncryptedEnvelope =
             serde_json::from_str(obj["encrypted_blob"].as_str().unwrap()).unwrap();
         assert_eq!(round, envelope);
-        // screenshot_key is the R2 object key, not the bare id.
+        // screenshot_key is the logical Worker reference, not the bare id.
         assert_eq!(obj["screenshot_key"], screenshot_key(&ctx.host_id(), "deadbeef"));
         assert_eq!(
             obj["screenshot_key"],

@@ -65,14 +65,18 @@ run_cmd "cd \"$root\" && ./scripts/build-web.sh"
 vars_file="$root/worker/.dev.vars"
 if [[ ! -f "$vars_file" ]]; then
     if $dry_run; then
-        echo "[dry-run] generate P-256 VAPID keypair in $vars_file"
+        echo "[dry-run] generate P-256 VAPID keys and a control-plane auth secret in $vars_file"
     else
-        node -e "const {generateKeyPairSync}=require('crypto');const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});console.log('VAPID_PRIVATE_KEY='+privateKey.export({type:'pkcs8',format:'der'}).toString('base64'));const spki=publicKey.export({type:'spki',format:'der'});console.log('VAPID_PUBLIC_KEY='+spki.subarray(spki.length-65).toString('base64url'));console.log('VAPID_SUBJECT=mailto:admin@localhost')" > "$vars_file"
+        node -e "const {generateKeyPairSync,randomBytes}=require('crypto');const {publicKey,privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});console.log('VAPID_PRIVATE_KEY='+privateKey.export({type:'pkcs8',format:'der'}).toString('base64'));const spki=publicKey.export({type:'spki',format:'der'});console.log('VAPID_PUBLIC_KEY='+spki.subarray(spki.length-65).toString('base64url'));console.log('VAPID_SUBJECT=mailto:admin@localhost');console.log('CONTROL_PLANE_AUTH_SECRET='+randomBytes(32).toString('base64url'))" > "$vars_file"
         chmod 0600 "$vars_file"
-        echo "    generated P-256 VAPID keys at worker/.dev.vars"
+        echo "    generated P-256 VAPID keys and control-plane auth secret at worker/.dev.vars"
     fi
 else
     echo "    reusing existing worker/.dev.vars"
+    if ! grep -q '^CONTROL_PLANE_AUTH_SECRET=.' "$vars_file"; then
+        echo "worker/.dev.vars is missing CONTROL_PLANE_AUTH_SECRET; add at least 32 random bytes" >&2
+        exit 1
+    fi
 fi
 
 echo "==> 3/4 Deploying Cloudflare Worker & PWA assets"
@@ -92,6 +96,10 @@ cat <<'EOF'
 
 ========================================================================
 sudoloco host setup complete. Next, set up your phone in 3 steps:
+
+  Before enabling Worker sync, issue a tenant token as documented in
+  worker/README.md and set SUDO_TOUCH_WORKER_URL plus
+  SUDO_TOUCH_WORKER_TOKEN in /etc/sudo-touch/env.
 
   1. Pair Host via QR Code:
        Run `sudo sudo-touchd pair` on this computer.

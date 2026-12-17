@@ -29,24 +29,87 @@ import {
 
 export { UserHubDO };
 
-const DEFAULT_HUB = "primary";
 const MAX_JSON_BODY = 256 * 1024; // 256 KiB for envelope-carrying JSON
 const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024; // 8 MiB encrypted WebP/JPEG
 const R2_KEY_PATTERN = /^screenshots\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\.enc$/;
+const AUTH_TOKEN_VERSION = "v1";
+const MIN_AUTH_SECRET_LENGTH = 32;
+const MAX_AUTH_TOKEN_LENGTH = 512;
+const textEncoder = new TextEncoder();
 
 export default {
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/api/ws") return handleWebSocketUpgrade(request, env, url);
-    if (url.pathname.startsWith("/api/")) return handleApi(request, env, url);
+    if (url.pathname.startsWith("/api/")) {
+      const auth = await authenticateTenant(request, env);
+      if (!auth.ok) return auth.response;
+
+      // `hub` remains a compatibility assertion only. It can never select a
+      // DO outside the tenant authenticated by the bearer token.
+      if (url.searchParams.getAll("hub").some((hub) => hub !== auth.tenant)) {
+        return jsonError(403, "tenant_mismatch");
+      }
+      if (url.pathname === "/api/ws") {
+        return handleWebSocketUpgrade(request, env, url, auth.tenant);
+      }
+      return handleApi(request, env, url, auth.tenant);
+    }
     // Everything else is the static PWA from ../dist/web.
     return env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler<Env>;
 
-function hubStub(env: Env, url: URL): DurableObjectStub<UserHubDO> {
-  const hub = url.searchParams.get("hub") ?? DEFAULT_HUB;
-  return env.USER_HUB.getByName(hub);
+type TenantAuthResult = { ok: true; tenant: string } | { ok: false; response: Response };
+
+function unauthorized(): TenantAuthResult {
+  return {
+    ok: false,
+    response: jsonError(401, "unauthorized", undefined, { "WWW-Authenticate": 'Bearer realm="sudo-touch"' }),
+  };
+}
+
+function decodeB64url(value: string): Uint8Array | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
+  try {
+    return Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+async function authenticateTenant(request: Request, env: Env): Promise<TenantAuthResult> {
+  const issuerSecret = env.CONTROL_PLANE_AUTH_SECRET?.trim();
+  if (!issuerSecret || issuerSecret.length < MIN_AUTH_SECRET_LENGTH) {
+    return { ok: false, response: jsonError(503, "auth_not_configured") };
+  }
+
+  const header = request.headers.get("Authorization") ?? "";
+  const match = /^Bearer[ \t]+([^\s]+)$/i.exec(header);
+  if (!match || match[1]!.length > MAX_AUTH_TOKEN_LENGTH) return unauthorized();
+
+  const parts = match[1]!.split(".");
+  if (parts.length !== 3 || parts[0] !== AUTH_TOKEN_VERSION || !isOpaqueId(parts[1]!, 64)) {
+    return unauthorized();
+  }
+  const [version, tenant, encodedSignature] = parts as [string, string, string];
+  const signature = decodeB64url(encodedSignature);
+  if (!signature || signature.byteLength !== 32) return unauthorized();
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(issuerSecret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const signed = textEncoder.encode(`sudo-touch-worker-auth:${version}:${tenant}`);
+  if (!(await crypto.subtle.verify("HMAC", key, signature, signed))) return unauthorized();
+  return { ok: true, tenant };
+}
+
+function hubStub(env: Env, tenant: string): DurableObjectStub<UserHubDO> {
+  return env.USER_HUB.getByName(tenant);
 }
 
 function intParam(url: URL, name: string, min: number, max: number, fallback: number): number {
@@ -61,7 +124,7 @@ function intParam(url: URL, name: string, min: number, max: number, fallback: nu
 // WebSocket upgrade (Hibernation API — the DO owns the sockets)
 // ---------------------------------------------------------------------------
 
-async function handleWebSocketUpgrade(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleWebSocketUpgrade(request: Request, env: Env, url: URL, tenant: string): Promise<Response> {
   const role = url.searchParams.get("role");
   if (role !== "host" && role !== "client") {
     return jsonError(400, "role must be 'host' or 'client'");
@@ -81,17 +144,17 @@ async function handleWebSocketUpgrade(request: Request, env: Env, url: URL): Pro
   // Sockets are not RPC-serializable: the DO completes the upgrade in its
   // own fetch() and returns the 101 carrying the client half. Hibernation
   // tags keep the role/host association out of memory entirely.
-  return hubStub(env, url).fetch(request);
+  return hubStub(env, tenant).fetch(request);
 }
 
 // ---------------------------------------------------------------------------
 // API router
 // ---------------------------------------------------------------------------
 
-async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+async function handleApi(request: Request, env: Env, url: URL, tenant: string): Promise<Response> {
   const { pathname } = url;
   const method = request.method;
-  const stub = hubStub(env, url);
+  const stub = hubStub(env, tenant);
 
   // -- Host plane ----------------------------------------------------------
   if (pathname === "/api/host/register" && method === "POST") {
@@ -295,11 +358,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       if (data.byteLength > MAX_SCREENSHOT_BYTES) return jsonError(413, "payload_too_large");
       if (data.byteLength === 0) return jsonError(400, "empty_body");
       const ttl = intParam(url, "ttl", 1, 3600, 300);
-      const result = await stub.putScreenshot({ host_id: hostId, id, data, ttl_seconds: ttl });
+      const result = await stub.putScreenshot({ tenant, host_id: hostId, id, data, ttl_seconds: ttl });
       return json(result);
     }
     if (method === "GET") {
-      const result = await stub.getScreenshot(hostId, id);
+      const result = await stub.getScreenshot(tenant, hostId, id);
       if (!result) return jsonError(404, "screenshot_not_found");
       return new Response(result.data, {
         status: 200,

@@ -19,7 +19,7 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 `sudoloco` separates **live authority** from **background reachability** so no cloud service can forge a `sudo` approval or inspect a secret:
 
 1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`sudo-touchd`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
-2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare.**
+2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, authenticates every API request with a tenant-scoped HMAC bearer, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero login routes, zero WebAuthn assertions, zero verdicts, and zero vault secrets touch Cloudflare.**
 
 ```text
 +-------------------------------------------------------------------------+
@@ -78,7 +78,7 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 
 - **Direct P2P Only (`./scripts/setup.sh --skip-deploy`)**: No Cloudflare account, no Worker deploy, and no `SUDO_TOUCH_WORKER_URL` required.
 - **Always-Live Control Plane (`./scripts/setup.sh`)**: Deploys to your own Cloudflare account under free-tier Workers/DO limits.
-- **Zero Trust in Either Mode**: Cloudflare never sees auth tokens, WebAuthn assertions, `sudo` verdicts, or Deadbolt secrets — only `AES-256-GCM` envelopes and blind wake triggers.
+- **Zero Trust in Either Mode**: Cloudflare sees a scoped control-plane bearer but never WebAuthn assertions, `sudo` verdict credentials, or Deadbolt secrets — persisted content remains `AES-256-GCM` envelopes and blind wake triggers.
 
 ---
 
@@ -154,6 +154,7 @@ Configure `/etc/sudo-touch/env` (or systemd drop-ins) as needed:
 | Variable | Component | Default | Purpose |
 | --- | --- | --- | --- |
 | `SUDO_TOUCH_WORKER_URL` | `sudo-touchd` | unset (direct-only) | Base HTTPS URL of your `sudo-touch-hub` Worker |
+| `SUDO_TOUCH_WORKER_TOKEN` | `sudo-touchd` | required with Worker URL | Signed tenant bearer issued using the Worker's control-plane auth secret |
 | `SUDO_TOUCH_RP_ID` | `sudo-touchd` | `localhost` | WebAuthn Relying Party ID (registrable PWA domain) |
 | `SUDO_TOUCH_DATA_DIR` | `sudo-touchd` | `/var/lib/sudo-touch` | Directory storing `state.json` (`0600`) |
 | `SUDO_TOUCH_SOCKET` | `sudo-touchd`, `sudo-touch-pam` | `/run/sudo-touch/pam.sock` | Root-owned PAM approval Unix socket (`0600`) |

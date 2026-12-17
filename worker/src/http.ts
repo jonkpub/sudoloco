@@ -12,8 +12,13 @@ export function json(data: unknown, status = 200, headers?: Record<string, strin
   return new Response(JSON.stringify(data), { status, headers: merged });
 }
 
-export function jsonError(status: number, error: string, extra?: Record<string, unknown>): Response {
-  return json({ error, ...extra }, status);
+export function jsonError(
+  status: number,
+  error: string,
+  extra?: Record<string, unknown>,
+  headers?: Record<string, string>,
+): Response {
+  return json({ error, ...extra }, status, headers);
 }
 
 /**

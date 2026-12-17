@@ -496,12 +496,13 @@ export class UserHubDO extends DurableObject<Env> {
   // -----------------------------------------------------------------------
 
   async putScreenshot(input: {
+    tenant: string;
     host_id: string;
     id: string;
     data: ArrayBuffer;
     ttl_seconds: number;
   }): Promise<{ object_key: string; expires_at: number }> {
-    const objectKey = `screenshots/${input.host_id}/${input.id}.enc`;
+    const objectKey = `tenants/${input.tenant}/screenshots/${input.host_id}/${input.id}.enc`;
     const now = Date.now();
     const expiresAt = now + input.ttl_seconds * 1000;
 
@@ -531,8 +532,8 @@ export class UserHubDO extends DurableObject<Env> {
     return { object_key: objectKey, expires_at: expiresAt };
   }
 
-  async getScreenshot(hostId: string, id: string): Promise<{ data: ArrayBuffer } | null> {
-    const objectKey = `screenshots/${hostId}/${id}.enc`;
+  async getScreenshot(tenant: string, hostId: string, id: string): Promise<{ data: ArrayBuffer } | null> {
+    const objectKey = `tenants/${tenant}/screenshots/${hostId}/${id}.enc`;
     const meta = this.ctx.storage.sql
       .exec<{ object_key: string; expires_at: number }>(
         "SELECT object_key, expires_at FROM screenshots_meta WHERE object_key = ?",

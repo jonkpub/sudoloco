@@ -14,6 +14,13 @@ commands, WebAuthn assertions, or Deadbolt secrets. Everything persisted is an
 opaque AES-256-GCM `EncryptedEnvelope` produced by the host. A test asserts
 both the 404s and the absence of the routes in source.
 
+Every `/api/*` HTTP request and WebSocket upgrade requires an
+`Authorization: Bearer v1.<tenant>.<signature>` credential. The signature is
+HMAC-SHA-256 under the Worker's `CONTROL_PLANE_AUTH_SECRET`; the authenticated
+tenant, never the caller's `hub` query, selects the `UserHubDO`. The daemon
+receives its tenant token during provisioning and sends it to a paired PWA only
+inside the authenticated iroh `PairAck`.
+
 P2P file transfers are coordinated here by **signaling only**: `POST
 /api/transfers/offer` broadcasts offer metadata (`transfer_id`, host ids,
 `from_iroh_node_id`, `filename` ≤ 256, `size_bytes`, `sha256`), and its
@@ -35,7 +42,9 @@ strict field allowlist rejects any byte-bearing field (`data`, `bytes`,
 
 ## HTTP & WebSocket API
 
-All routes accept `?hub=<name>` (default `primary`) to pick the user's hub DO.
+Routes may include `?hub=<tenant>` as a compatibility assertion. A missing or
+different tenant is never selected from the query: the signed bearer token is
+the sole source of the Durable Object name.
 
 | Route | Description |
 | --- | --- |
@@ -51,7 +60,7 @@ All routes accept `?hub=<name>` (default `primary`) to pick the user's hub DO.
 | `GET /api/notifications?limit=…&before_id=…` | paginated notifications |
 | `POST /api/notifications/:id/read` | mark one notification read |
 | `PUT /api/rules` / `GET /api/rules` | store / fetch the opaque E2EE `NotificationRules` blob; `PUT` nudges hosts over WS |
-| `PUT /api/screenshots/:hostId/:id?ttl=…` | store opaque encrypted bytes in R2 (`screenshots/<hostId>/<id>.enc`) |
+| `PUT /api/screenshots/:hostId/:id?ttl=…` | store opaque encrypted bytes in tenant-namespaced R2 (`tenants/<tenant>/screenshots/<hostId>/<id>.enc`) |
 | `GET /api/screenshots/:hostId/:id` | fetch screenshot bytes (404 once TTL-expired; `alarm()` purges R2 + SQLite) |
 | `POST /api/push/subscribe` | store a Web Push subscription |
 | `POST /api/push/wake` | fire a blind wake: `{ type: "wake", kind, id }` |
@@ -76,9 +85,23 @@ Local dev:
 npm run dev        # cf dev -> vite dev server (assets from ../dist/web)
 ```
 
-`.dev.vars` ships **synthetic throwaway** VAPID keys so dev and the test suite
-run with zero setup. Replace them for real deployments and keep real values out
-of git: set them as secrets instead.
+Copy `.dev.vars.example` to `.dev.vars`, replace the VAPID values, and generate
+at least 32 random bytes for `CONTROL_PLANE_AUTH_SECRET`. Keep real values out
+of git and deploy them as secrets.
+
+Issue a tenant token with the same secret, then configure the daemon with the
+result as `SUDO_TOUCH_WORKER_TOKEN` (the token is a credential; do not put it in
+the pairing URL):
+
+```sh
+CONTROL_PLANE_AUTH_SECRET='<same Worker secret>' TENANT='primary' node -e '
+const {createHmac}=require("crypto");
+const tenant=process.env.TENANT;
+if (!/^[A-Za-z0-9_-]{1,64}$/.test(tenant)) throw new Error("invalid tenant");
+const body=`sudo-touch-worker-auth:v1:${tenant}`;
+const sig=createHmac("sha256",process.env.CONTROL_PLANE_AUTH_SECRET).update(body).digest("base64url");
+console.log(`v1.${tenant}.${sig}`);'
+```
 
 Deploy:
 
@@ -89,7 +112,7 @@ npm run deploy     # cf deploy (reads cloudflare.config.ts)
 The Worker name is `sudo-touch-hub`; it expects the R2 bucket
 `sudo-touch-screenshots` (create it via `cf r2 bucket create …` or let your
 provisioning tool), and the declared secrets `VAPID_PUBLIC_KEY`,
-`VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
+`VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, and `CONTROL_PLANE_AUTH_SECRET`.
 
 Generate a VAPID keypair:
 

@@ -75,12 +75,13 @@ echo "==> 3/5 Preparing state directories & default environment file (${env_file
 run_step "sudo install -d -m 0700 /var/lib/sudo-touch"
 run_step "sudo install -d -m 0755 \"${env_dir}\""
 if $dry_run; then
-    echo "[dry-run] create ${env_file} (0600) if absent with SUDO_TOUCH_WORKER_URL / SUDO_TOUCH_RP_ID placeholders"
+    echo "[dry-run] create ${env_file} (0600) if absent with Worker URL, token, and RP ID placeholders"
 else
     if [[ ! -f "${env_file}" ]]; then
         sudo tee "${env_file}" >/dev/null <<'EOF'
 # Configure your deployed Cloudflare Worker origin & WebAuthn Relying Party ID:
 # SUDO_TOUCH_WORKER_URL=https://sudo-touch-hub.example.workers.dev
+# SUDO_TOUCH_WORKER_TOKEN=v1.primary.<HMAC-SHA-256 signature>
 # SUDO_TOUCH_RP_ID=sudo-touch-hub.example.workers.dev
 SUDO_TOUCH_DATA_DIR=/var/lib/sudo-touch
 EOF

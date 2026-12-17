@@ -199,6 +199,7 @@ mod tests {
             agent_socket: sock.clone(),
             data_dir: dir.clone(),
             worker_url: None,
+            worker_token: None,
             webauthn_rp_id: "localhost".into(),
             hostname_override: None,
             disarmed: false,

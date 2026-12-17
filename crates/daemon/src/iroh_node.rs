@@ -1155,6 +1155,10 @@ fn complete_pairing(
         host_id: state.host_id.clone(),
         hostname: state.hostname.clone(),
         e2ee_key_b64: state.e2ee_key_b64.clone(),
+        control_plane_token: ctx
+            .worker
+            .as_ref()
+            .map(|worker| worker.auth_token().to_string()),
     };
     if let Err(e) = state.save(&ctx.state_path) {
         warn!("persisting newly paired peer failed: {e:#}");
@@ -1198,7 +1202,8 @@ mod tests {
                 pam_socket: dir.join("pam.sock"),
                 agent_socket: dir.join("agent.sock"),
                 data_dir: dir.clone(),
-                worker_url: None,
+                worker_url: Some("https://worker.example".into()),
+                worker_token: Some("v1.primary.signed-token".into()),
                 webauthn_rp_id: "localhost".into(),
                 hostname_override: None,
                 disarmed: false,
@@ -1233,7 +1238,8 @@ mod tests {
         .is_none());
         assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
 
-        // Correct pairing -> PairAck carries host identity + E2EE key.
+        // Correct pairing -> PairAck carries host identity and control-plane
+        // secrets only after the direct iroh identity checks above pass.
         let ack = complete_pairing(
             &ctx,
             &peer_hex,
@@ -1244,13 +1250,19 @@ mod tests {
             Some("cHVia2V5".into()),
         )
         .expect("valid pairing must produce an ack");
-        let IrohMessage::PairAck { host_id, hostname, e2ee_key_b64 } = ack else {
+        let IrohMessage::PairAck {
+            host_id,
+            hostname,
+            e2ee_key_b64,
+            control_plane_token,
+        } = ack else {
             panic!("expected PairAck");
         };
         let state = ctx.state.lock().unwrap();
         assert_eq!(host_id, state.host_id);
         assert_eq!(hostname, "semac");
         assert_eq!(e2ee_key_b64, state.e2ee_key_b64.clone());
+        assert_eq!(control_plane_token.as_deref(), Some("v1.primary.signed-token"));
         let stored = state.find_peer(&peer_hex).unwrap();
         assert_eq!(stored.device_name, "Jons iPhone");
         assert_eq!(stored.webauthn_cred_id.as_deref(), Some("cred-9"));
@@ -1298,6 +1310,7 @@ mod tests {
             agent_socket: dir.join("agent.sock"),
             data_dir: dir.clone(),
             worker_url: None,
+            worker_token: None,
             webauthn_rp_id: "localhost".into(),
             hostname_override: None,
             disarmed: false,

@@ -31,6 +31,7 @@ const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 type TestRequestInit = RequestInit<IncomingRequestCfProperties>;
 const BASE = "https://hub.test";
 const GENESIS = "0".repeat(64);
+const textEncoder = new TextEncoder();
 const hex64 = (seed: string | number): string => {
   const out = String(seed).repeat(8);
   return out.slice(0, 64).padEnd(64, "0");
@@ -41,16 +42,46 @@ const nextHub = (): string => `t${++hubCounter}`;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function fetchWorker(path: string, init?: TestRequestInit): Promise<Response> {
-  const request = new IncomingRequest(BASE + path, init);
+async function tenantToken(tenant: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(env.CONTROL_PLANE_AUTH_SECRET),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    textEncoder.encode(`sudo-touch-worker-auth:v1:${tenant}`),
+  );
+  return `v1.${tenant}.${bytesToB64url(new Uint8Array(signature))}`;
+}
+
+async function fetchWorker(
+  path: string,
+  init?: TestRequestInit,
+  authTenant: string | null | undefined = undefined,
+): Promise<Response> {
+  const url = new URL(BASE + path);
+  const headers = new Headers(init?.headers);
+  if (authTenant !== null) {
+    const tenant = authTenant ?? url.searchParams.get("hub") ?? "primary";
+    headers.set("Authorization", `Bearer ${await tenantToken(tenant)}`);
+  }
+  const request = new IncomingRequest(url, { ...init, headers });
   const ctx = createExecutionContext();
   const response = await worker.fetch(request, env, ctx);
   await waitOnExecutionContext(ctx);
   return response;
 }
 
-async function api(path: string, init?: TestRequestInit): Promise<{ status: number; body: any }> {
-  const res = await fetchWorker(path, init);
+async function api(
+  path: string,
+  init?: TestRequestInit,
+  authTenant: string | null | undefined = undefined,
+): Promise<{ status: number; body: any }> {
+  const res = await fetchWorker(path, init, authTenant);
   const text = await res.text();
   let body: any = null;
   try {
@@ -124,7 +155,42 @@ describe("security invariant: zero-trust control plane", () => {
     }
   }
 
-  it("declares no forbidden routes or credential handling in source", () => {
+  it("rejects unauthenticated state access before selecting a tenant hub", async () => {
+    const hub = nextHub();
+    const denied = await api(`/api/host/audit?hub=${hub}`, {
+      method: "POST",
+      body: auditBody(1, "victim"),
+    }, null);
+    expect(denied.status).toBe(401);
+    expect(denied.body.error).toBe("unauthorized");
+
+    const audit = await api(`/api/audit?hub=${hub}&hostId=victim`);
+    expect(audit.body.rows).toEqual([]);
+
+    const socket = await fetchWorker(`/api/ws?hub=${hub}&role=client`, {
+      headers: { Upgrade: "websocket" },
+    }, null);
+    expect(socket.status).toBe(401);
+  });
+
+  it("rejects a forged tenant signature", async () => {
+    const hub = nextHub();
+    const forged = await api(`/api/hosts?hub=${hub}`, {
+      headers: { Authorization: `Bearer v1.${hub}.${"A".repeat(43)}` },
+    }, null);
+    expect(forged.status).toBe(401);
+    expect(forged.body.error).toBe("unauthorized");
+  });
+
+  it("binds hub selection to the authenticated tenant", async () => {
+    const tenant = nextHub();
+    const otherTenant = nextHub();
+    const denied = await api(`/api/hosts?hub=${otherTenant}`, undefined, tenant);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toBe("tenant_mismatch");
+  });
+
+  it("declares no approval or vault credential handling in source", () => {
     const code = stripComments(indexSource) + "\n" + stripComments(hubSource);
     // No quoted route literals for the forbidden planes.
     expect(/["'`]\/api\/(approve|deny|auth|vault)(\/)?["'`]/.test(code)).toBe(false);
@@ -540,7 +606,7 @@ describe("screenshot store", () => {
       body: bytes,
     });
     expect(put.status).toBe(200);
-    expect(put.body.object_key).toBe("screenshots/shotshot/pic-1.enc");
+    expect(put.body.object_key).toBe(`tenants/${hub}/screenshots/shotshot/pic-1.enc`);
     expect(put.body.expires_at).toBeGreaterThan(Date.now());
 
     const res = await fetchWorker(`/api/screenshots/shotshot/pic-1?hub=${hub}`);
@@ -550,6 +616,21 @@ describe("screenshot store", () => {
 
     const missing = await fetchWorker(`/api/screenshots/shotshot/pic-404?hub=${hub}`);
     expect(missing.status).toBe(404);
+  });
+
+  it("namespaces identical screenshot paths by authenticated tenant", async () => {
+    const tenantA = nextHub();
+    const tenantB = nextHub();
+    const bytesA = new Uint8Array([1, 2, 3]);
+    const bytesB = new Uint8Array([4, 5, 6]);
+
+    await api(`/api/screenshots/shared/same?hub=${tenantA}`, { method: "PUT", body: bytesA });
+    await api(`/api/screenshots/shared/same?hub=${tenantB}`, { method: "PUT", body: bytesB });
+
+    const resultA = await fetchWorker(`/api/screenshots/shared/same?hub=${tenantA}`);
+    const resultB = await fetchWorker(`/api/screenshots/shared/same?hub=${tenantB}`);
+    expect(new Uint8Array(await resultA.arrayBuffer())).toEqual(bytesA);
+    expect(new Uint8Array(await resultB.arrayBuffer())).toEqual(bytesB);
   });
 
   it("enforces the 8 MiB size cap and empty-body rules", async () => {
@@ -576,7 +657,7 @@ describe("screenshot store", () => {
       state.storage.sql.exec(
         "UPDATE screenshots_meta SET expires_at = ? WHERE object_key = ?",
         Date.now() - 1000,
-        "screenshots/ttlhost/expiring.enc",
+        `tenants/${hub}/screenshots/ttlhost/expiring.enc`,
       );
     });
 
@@ -584,7 +665,7 @@ describe("screenshot store", () => {
 
     const gone = await fetchWorker(`/api/screenshots/ttlhost/expiring?hub=${hub}`);
     expect(gone.status).toBe(404);
-    expect(await env.SCREENSHOTS_R2.head("screenshots/ttlhost/expiring.enc")).toBeNull();
+    expect(await env.SCREENSHOTS_R2.head(`tenants/${hub}/screenshots/ttlhost/expiring.enc`)).toBeNull();
 
     const remaining = await runInDurableObject(stub, async (_instance, state) => {
       const rows = state.storage.sql
@@ -592,7 +673,7 @@ describe("screenshot store", () => {
         .toArray();
       return rows.map((r) => r.object_key);
     });
-    expect(remaining).toEqual(["screenshots/ttlhost/alive.enc"]);
+    expect(remaining).toEqual([`tenants/${hub}/screenshots/ttlhost/alive.enc`]);
 
     const alive = await fetchWorker(`/api/screenshots/ttlhost/alive?hub=${hub}`);
     expect(alive.status).toBe(200);
@@ -610,7 +691,7 @@ describe("screenshot store", () => {
 
     const res = await fetchWorker(`/api/screenshots/stalehost/old?hub=${hub}`);
     expect(res.status).toBe(404);
-    expect(await env.SCREENSHOTS_R2.head("screenshots/stalehost/old.enc")).toBeNull();
+    expect(await env.SCREENSHOTS_R2.head(`tenants/${hub}/screenshots/stalehost/old.enc`)).toBeNull();
   });
 
   it("clears the alarm once nothing is left to sweep", async () => {

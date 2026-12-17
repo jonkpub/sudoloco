@@ -38,6 +38,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "readPairingHash")]
     fn read_pairing_hash_js() -> String;
 
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "setControlPlaneToken")]
+    fn set_control_plane_token_js(token: &str);
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = "scanQrCode")]
     fn scan_qr_code_js() -> js_sys::Promise;
 
@@ -135,6 +138,11 @@ pub fn set_app_badge(count: u32) {
 /// Reads and scrubs any `#/pair?...` hash from `window.location`.
 pub fn read_pairing_hash() -> String {
     read_pairing_hash_js()
+}
+
+/// Persist the tenant bearer delivered inside the authenticated iroh PairAck.
+pub fn set_control_plane_token(token: Option<&str>) {
+    set_control_plane_token_js(token.unwrap_or_default());
 }
 
 /// Opens the camera QR scanner if supported by the browser.

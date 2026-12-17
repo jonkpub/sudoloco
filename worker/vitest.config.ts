@@ -8,6 +8,9 @@ export default defineConfig({
       // secrets (via .dev.vars) straight from cloudflare.config.ts.
       config: true,
       miniflare: {
+        bindings: {
+          CONTROL_PLANE_AUTH_SECRET: "test-only-control-plane-auth-secret-32-bytes",
+        },
         // Explicit local binding for the self-referencing USER_HUB namespace
         // (workers-sdk#16012): points the binding at this Worker's own
         // UserHubDO class with SQLite-backed storage in the test pool.

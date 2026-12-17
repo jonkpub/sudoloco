@@ -4,14 +4,17 @@ import type { UserHubDO } from "./hub_do.ts";
  * Bindings for the sudo-touch control & history plane.
  *
  * SECURITY INVARIANT: nothing in this plane carries sudo approval commands,
- * WebAuthn assertions, auth tokens, or Deadbolt secrets. All persisted and
- * relayed payloads are opaque AES-256-GCM `EncryptedEnvelope`s produced by
- * the host; the Worker and `UserHubDO` never hold the key.
+ * WebAuthn assertions, or Deadbolt secrets. The Worker sees a tenant bearer
+ * solely to authorize access; all persisted and relayed payloads are opaque
+ * AES-256-GCM `EncryptedEnvelope`s produced by the host, and the Worker and
+ * `UserHubDO` never hold the E2EE key.
  */
 export interface Env {
+  /** HMAC issuer key for tenant-scoped control-plane bearer tokens. */
+  CONTROL_PLANE_AUTH_SECRET: string;
   /** Per-user hub: SQLite audit log, notifications, rules, push subs. */
   USER_HUB: DurableObjectNamespace<UserHubDO>;
-  /** Opaque encrypted screenshot blobs (`screenshots/<host_id>/<id>.enc`). */
+  /** Opaque encrypted screenshot blobs (`tenants/<tenant>/screenshots/<host_id>/<id>.enc`). */
   SCREENSHOTS_R2: R2Bucket;
   /** Static PWA assets served from ../dist/web. */
   ASSETS: Fetcher;

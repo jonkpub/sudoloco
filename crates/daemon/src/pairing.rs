@@ -3,9 +3,9 @@
 //!
 //! The QR payload deliberately contains ONLY public material: worker URL,
 //! host NodeID, host audit pubkey, the one-time pairing token and the
-//! WebAuthn rp id. The E2EE key is NEVER in the QR — it travels exclusively
-//! inside the TLS-encrypted iroh `PairAck` after the device proves itself
-//! with the pairing token.
+//! WebAuthn rp id. The E2EE key and Worker bearer are NEVER in the QR — they
+//! travel exclusively inside the TLS-encrypted iroh `PairAck` after the
+//! device proves itself with the pairing token.
 
 use anyhow::anyhow;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -228,6 +228,8 @@ mod tests {
         assert_eq!(json["rp_id"], "sudo-touch.example.workers.dev");
         // No secrets beyond the intended pairing token appear.
         assert!(json.get("e2ee_key_b64").is_none());
+        assert!(json.get("control_plane_token").is_none());
+        assert!(json.get("worker_token").is_none());
     }
 
     #[test]

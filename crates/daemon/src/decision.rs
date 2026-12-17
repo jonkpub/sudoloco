@@ -743,6 +743,7 @@ mod tests {
             agent_socket: dir.join("agent.sock"),
             data_dir: dir.clone(),
             worker_url: worker_url.map(|s| s.to_string()),
+            worker_token: worker_url.map(|_| "v1.primary.test-token".to_string()),
             webauthn_rp_id: "localhost".to_string(),
             hostname_override: None,
             disarmed: false,

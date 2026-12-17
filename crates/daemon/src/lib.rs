@@ -63,6 +63,7 @@ pub struct Config {
     pub agent_socket: PathBuf,
     pub data_dir: PathBuf,
     pub worker_url: Option<String>,
+    pub worker_token: Option<String>,
     pub webauthn_rp_id: String,
     pub hostname_override: Option<String>,
     pub disarmed: bool,
@@ -90,6 +91,10 @@ impl Config {
             worker_url: std::env::var("SUDO_TOUCH_WORKER_URL")
                 .ok()
                 .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty()),
+            worker_token: std::env::var("SUDO_TOUCH_WORKER_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             webauthn_rp_id: std::env::var("SUDO_TOUCH_RP_ID")
                 .ok()
@@ -157,12 +162,16 @@ impl Ctx {
                 .and_then(|rest| rest.split('/').next())
                 .map(|host| format!("{}://{host}", scheme_of(url)))
         });
-        let worker = match &cfg.worker_url {
-            Some(url) => Some(Arc::new(worker::WorkerClient::new(
+        let worker = match (&cfg.worker_url, &cfg.worker_token) {
+            (Some(url), Some(token)) => Some(Arc::new(worker::WorkerClient::new(
                 url,
                 &st.host_id,
+                token,
             )?)),
-            None => None,
+            (Some(_), None) => {
+                anyhow::bail!("SUDO_TOUCH_WORKER_TOKEN is required when SUDO_TOUCH_WORKER_URL is set")
+            }
+            (None, _) => None,
         };
         Ok(Arc::new(Ctx {
             state_path: cfg.state_path(),
@@ -501,6 +510,7 @@ mod cli_tests {
             agent_socket: dir.join("agent.sock"),
             data_dir: dir.clone(),
             worker_url: Some("https://hub.example.workers.dev".into()),
+            worker_token: Some("v1.primary.test-token".into()),
             webauthn_rp_id: "hub.example.workers.dev".into(),
             hostname_override: Some("semac-test".into()),
             disarmed: false,
@@ -543,6 +553,18 @@ mod cli_tests {
         assert_eq!(init.paired_peers.len(), 1);
         assert!(init.paired_peers[0].webauthn_enrolled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worker_url_requires_an_auth_token() {
+        let (_dir, mut cfg) = test_cfg("worker-auth");
+        cfg.worker_token = None;
+        let state = state::State::new("semac-test").unwrap();
+        let error = match Ctx::new(&cfg, state) {
+            Ok(_) => panic!("worker URL without a token must be rejected"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("SUDO_TOUCH_WORKER_TOKEN"));
     }
 
     #[test]

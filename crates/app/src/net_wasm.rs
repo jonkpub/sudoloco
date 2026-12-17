@@ -566,7 +566,12 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 tx.instant();
             });
         }
-        IrohMessage::PairAck { hostname, .. } => {
+        IrohMessage::PairAck {
+            hostname,
+            control_plane_token,
+            ..
+        } => {
+            bridge::set_control_plane_token(control_plane_token.as_deref());
             app.update(move |s, tx| {
                 s.host.hostname = hostname;
                 tx.instant();

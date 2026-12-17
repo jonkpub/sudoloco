@@ -473,6 +473,8 @@ pub enum IrohMessage {
         host_id: String,
         hostname: String,
         e2ee_key_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control_plane_token: Option<String>,
     },
     Ping {
         ts: u64,

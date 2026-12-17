@@ -21,6 +21,20 @@
   };
 
   const CRED_KEY = 'sudo-touch.webauthn.credId';
+  const CONTROL_PLANE_TOKEN_KEY = 'sudo-touch.controlPlane.token';
+
+  function setControlPlaneToken(token) {
+    if (token) localStorage.setItem(CONTROL_PLANE_TOKEN_KEY, token);
+    else localStorage.removeItem(CONTROL_PLANE_TOKEN_KEY);
+  }
+
+  async function apiFetch(input, init = {}) {
+    const token = localStorage.getItem(CONTROL_PLANE_TOKEN_KEY);
+    if (!token) throw new Error('control plane is unavailable until pairing completes');
+    const headers = new Headers(init.headers);
+    headers.set('authorization', `Bearer ${token}`);
+    return fetch(input, { ...init, headers });
+  }
 
   // # WebAuthn
   //
@@ -70,7 +84,7 @@
   // # Web Push (blind wakes only)
   async function pushSubscribe() {
     const registration = await navigator.serviceWorker.ready;
-    const keyRes = await fetch('/api/push/vapid');
+    const keyRes = await apiFetch('/api/push/vapid');
     if (!keyRes.ok) throw new Error(`vapid: ${keyRes.status}`);
     const { publicKey } = await keyRes.json();
     const applicationServerKey = b64.dec(publicKey);
@@ -81,7 +95,7 @@
         applicationServerKey,
       });
     }
-    const res = await fetch('/api/push/subscribe', {
+    const res = await apiFetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ subscription: subscription.toJSON() }),
@@ -91,7 +105,7 @@
   }
 
   async function pushWake() {
-    const res = await fetch('/api/push/wake', {
+    const res = await apiFetch('/api/push/wake', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // The whole payload: nothing here names a command, a user, or a secret.
@@ -258,7 +272,7 @@
   }
 
   async function sandboxCheck(command, boxId) {
-    const res = await fetch('/api/sandbox/check', {
+    const res = await apiFetch('/api/sandbox/check', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ command, box_id: boxId || 'edge-check' }),
@@ -393,6 +407,7 @@
     isStandalonePwa,
     setAppBadge,
     readPairingHash,
+    setControlPlaneToken,
     scanQrCode,
     sandboxCheck,
     decryptEnvelope,

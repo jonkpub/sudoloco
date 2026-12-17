@@ -502,6 +502,7 @@ async fn bench_offline_fail_fast() -> anyhow::Result<()> {
         agent_socket: dir.join("agent.sock"),
         data_dir: dir.clone(),
         worker_url: None,
+        worker_token: None,
         webauthn_rp_id: "localhost".into(),
         hostname_override: None,
         disarmed: false,

@@ -19,13 +19,19 @@ export default defineConfig({
     },
 
     env: {
+      // HMAC issuer key for `v1.<tenant>.<signature>` bearer tokens. The
+      // corresponding tenant token is provisioned to sudo-touchd and reaches
+      // a paired PWA only over the authenticated iroh pairing response.
+      CONTROL_PLANE_AUTH_SECRET: bindings.secret(),
+
       // Per-user control/history hub (SQLite-backed Durable Object).
       USER_HUB: bindings.durableObject({
         worker: WORKER_NAME,
         exportName: "UserHubDO",
       }),
 
-      // Opaque E2EE screenshot blobs: screenshots/<host_id>/<id>.enc
+      // Opaque E2EE screenshot blobs:
+      // tenants/<tenant>/screenshots/<host_id>/<id>.enc
       SCREENSHOTS_R2: bindings.r2({ name: "sudo-touch-screenshots" }),
 
       // Static PWA assets from ../dist/web (see vite.config.ts publicDir).
