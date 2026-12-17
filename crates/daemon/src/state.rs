@@ -50,7 +50,7 @@ pub struct State {
     pub version: u32,
     pub host_id: String,
     pub hostname: String,
-    /// Ed25519 seed (32 bytes, base64) used to sign audit hash-chain records.
+    /// Ed25519 seed (32 bytes, base64) used to sign audit records and rules updates.
     pub host_signing_key_b64: String,
     /// iroh endpoint secret (32 bytes, base64). Kept stable so the NodeID that
     /// paired devices pin never changes across restarts.
@@ -65,6 +65,9 @@ pub struct State {
     pub last_audit_hash: String,
     #[serde(default)]
     pub rules: NotificationRules,
+    /// Highest host-signed rules version accepted from the Worker relay.
+    #[serde(default)]
+    pub rules_version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_pairing_token: Option<String>,
     #[serde(default)]
@@ -100,6 +103,7 @@ impl State {
             audit_seq: 0,
             last_audit_hash: GENESIS_HASH.to_string(),
             rules: NotificationRules::default(),
+            rules_version: 0,
             active_pairing_token: None,
             disarmed: false,
         })
@@ -297,6 +301,7 @@ mod tests {
         assert!(st.paired_peers.is_empty());
         assert!(st.active_pairing_token.is_none());
         assert!(!st.disarmed);
+        assert_eq!(st.rules_version, 0);
 
         // host_id is a stable 16-char hex derived from the signing key.
         assert_eq!(st.host_id.len(), 16);
@@ -340,6 +345,7 @@ mod tests {
         });
         loaded.rules.forward_enabled = false;
         loaded.rules.screenshot_mode = sudo_touch_protocol::ScreenshotMode::Off;
+        loaded.rules_version = 7;
         loaded.audit_seq = 7;
         loaded.last_audit_hash = "abc123".into();
         loaded.new_pairing_token();
@@ -356,6 +362,7 @@ mod tests {
             Some("cred-1")
         );
         assert!(!again.rules.forward_enabled);
+        assert_eq!(again.rules_version, 7);
         assert_eq!(again.audit_seq, 7);
         assert_eq!(again.last_audit_hash, "abc123");
         assert!(again.pairing_token_matches(
@@ -363,6 +370,14 @@ mod tests {
         ));
         assert!(again.disarmed);
         assert_eq!(again.hostname, "renamed");
+    }
+
+    #[test]
+    fn legacy_state_defaults_rules_version_to_zero() {
+        let mut legacy = serde_json::to_value(State::new("semac").unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("rules_version");
+        let loaded: State = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.rules_version, 0);
     }
 
     #[test]

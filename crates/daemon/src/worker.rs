@@ -29,15 +29,17 @@
 //! - `GET /api/ws?role=host&hostId=<host_id>`: WebSocket sync. When the DO
 //!   broadcasts `{"type":"rules_updated", ...}` the host fetches
 //!   `GET /api/rules`, parses `{ encrypted_blob }`, decrypts the
-//!   `EncryptedEnvelope` into `NotificationRules`, persists them to state and
-//!   re-broadcasts them to the desktop agent.
+//!   `EncryptedEnvelope`, verifies its host-signed `SignedRulesUpdate`, then
+//!   persists newer rules to state and re-broadcasts them to the desktop agent.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail};
+use ed25519_dalek::VerifyingKey;
 use sudo_touch_protocol::{
-    AuditRecord, DecisionMethod, EncryptedEnvelope, NotificationRules, open_json,
+    AuditRecord, DecisionMethod, EncryptedEnvelope, NotificationRules, SignedRulesUpdate,
+    open_json, verify_rules_update,
 };
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
@@ -399,8 +401,12 @@ impl WorkerClient {
             }
         };
         match parse_rules_response(ctx, &text) {
-            Some(rules) => apply_rules_update(ctx, rules),
-            None => warn!("worker rules response did not decode into rules"),
+            Some(update) => {
+                if !apply_rules_update(ctx, update) {
+                    debug!("worker rules response was stale or could not be persisted");
+                }
+            }
+            None => warn!("worker rules response did not authenticate and decode into rules"),
         }
     }
 }
@@ -413,26 +419,54 @@ fn is_rules_update_event(text: &str) -> bool {
         .is_some_and(|t| t == "rules_updated")
 }
 
-/// Decode a `GET /api/rules` response body (`{ encrypted_blob }`) into rules.
-fn parse_rules_response(ctx: &Arc<Ctx>, text: &str) -> Option<NotificationRules> {
+struct VerifiedRulesUpdate {
+    version: u64,
+    rules: NotificationRules,
+}
+
+/// Decode and authenticate a `GET /api/rules` response body.
+fn parse_rules_response(ctx: &Arc<Ctx>, text: &str) -> Option<VerifiedRulesUpdate> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     let blob = value.get("encrypted_blob")?.as_str()?;
     let envelope: EncryptedEnvelope = serde_json::from_str(blob).ok()?;
-    open_json::<NotificationRules>(&ctx.e2ee_key(), &envelope).ok()
+    let update = open_json::<SignedRulesUpdate>(&ctx.e2ee_key(), &envelope).ok()?;
+
+    // The claimed envelope sender is attacker-editable metadata unless it is
+    // tied to the author inside the signed document.
+    if envelope.sender_pubkey_b64 != update.author_pubkey_b64 {
+        return None;
+    }
+    let host_pubkey = VerifyingKey::from_bytes(&ctx.host_pubkey_bytes()).ok()?;
+    verify_rules_update(&update, &ctx.host_id(), &host_pubkey).ok()?;
+    Some(VerifiedRulesUpdate {
+        version: update.version,
+        rules: update.rules,
+    })
 }
 
-fn apply_rules_update(ctx: &Arc<Ctx>, rules: NotificationRules) {
+fn apply_rules_update(ctx: &Arc<Ctx>, update: VerifiedRulesUpdate) -> bool {
+    let rules = update.rules;
     {
         let mut state = ctx.state.lock().unwrap();
+        if update.version <= state.rules_version {
+            return false;
+        }
+        let previous_rules = state.rules.clone();
+        let previous_version = state.rules_version;
         state.rules = rules.clone();
-    }
-    if let Err(e) = ctx.persist_state() {
-        warn!("persisting rules update failed: {e:#}");
+        state.rules_version = update.version;
+        if let Err(e) = state.save(&ctx.state_path) {
+            state.rules = previous_rules;
+            state.rules_version = previous_version;
+            warn!("persisting rules update failed: {e:#}");
+            return false;
+        }
     }
     use sudo_touch_protocol::AgentIpcMessage;
     ctx.agent
         .broadcast(&AgentIpcMessage::RulesUpdated(rules));
     info!("notification rules updated from worker plane");
+    true
 }
 
 #[cfg(test)]
@@ -441,7 +475,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use sudo_touch_protocol::{
         GENESIS_HASH, SudoDecision, SudoRequestPayload, WindowContext, seal_json,
-        sign_audit_record,
+        sign_audit_record, sign_rules_update,
     };
 
     fn test_ctx(tag: &str) -> Arc<Ctx> {
@@ -677,7 +711,14 @@ mod tests {
             forward_enabled: false,
             ..Default::default()
         };
-        let envelope = seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &rules).unwrap();
+        let signed = sign_rules_update(
+            &ctx.host_signing_key().unwrap(),
+            &ctx.host_id(),
+            1,
+            rules,
+        )
+        .unwrap();
+        let envelope = seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &signed).unwrap();
 
         // The GET /api/rules response carries the envelope as a STRING.
         let response = serde_json::json!({
@@ -687,22 +728,48 @@ mod tests {
         .to_string();
         let decoded = parse_rules_response(&ctx, &response)
             .expect("rules response must decode");
-        assert!(!decoded.forward_enabled);
+        assert!(!decoded.rules.forward_enabled);
 
         // Applying persists to state and notifies the agent bus.
-        apply_rules_update(&ctx, decoded);
+        assert!(apply_rules_update(&ctx, decoded));
         assert!(!ctx.rules().forward_enabled);
-        assert!(
-            !crate::state::State::load(&ctx.state_path)
-                .unwrap()
-                .rules
-                .forward_enabled
-        );
+        let persisted = crate::state::State::load(&ctx.state_path).unwrap();
+        assert!(!persisted.rules.forward_enabled);
+        assert_eq!(persisted.rules_version, 1);
 
-        // Garbage and non-rules envelopes decode to None.
+        // A different host-signed document at the same version is stale and
+        // cannot replace the rules that were already persisted.
+        let stale = sign_rules_update(
+            &ctx.host_signing_key().unwrap(),
+            &ctx.host_id(),
+            1,
+            NotificationRules::default(),
+        )
+        .unwrap();
+        assert!(!apply_rules_update(
+            &ctx,
+            VerifiedRulesUpdate {
+                version: stale.version,
+                rules: stale.rules,
+            }
+        ));
+        assert!(!ctx.rules().forward_enabled);
+
+        // Garbage, unsigned legacy rules, and non-rules envelopes decode to None.
         assert!(parse_rules_response(&ctx, "not json").is_none());
         let missing = serde_json::json!({ "updated_at": 1 }).to_string();
         assert!(parse_rules_response(&ctx, &missing).is_none());
+        let unsigned = seal_json(
+            &ctx.e2ee_key(),
+            &ctx.host_pubkey_bytes(),
+            &NotificationRules::default(),
+        )
+        .unwrap();
+        let unsigned_response = serde_json::json!({
+            "encrypted_blob": serde_json::to_string(&unsigned).unwrap()
+        })
+        .to_string();
+        assert!(parse_rules_response(&ctx, &unsigned_response).is_none());
         let other = seal_json(
             &ctx.e2ee_key(),
             &ctx.host_pubkey_bytes(),
@@ -712,5 +779,48 @@ mod tests {
         let wrong = serde_json::json!({ "encrypted_blob": serde_json::to_string(&other).unwrap() })
             .to_string();
         assert!(parse_rules_response(&ctx, &wrong).is_none());
+    }
+
+    #[test]
+    fn rules_response_rejects_group_key_forgery_and_sender_substitution() {
+        let ctx = test_ctx("rules-forgery");
+        let attacker = SigningKey::from_bytes(&[77u8; 32]);
+        let forged = sign_rules_update(
+            &attacker,
+            &ctx.host_id(),
+            1,
+            NotificationRules {
+                allow_remote_input: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let forged_envelope = seal_json(
+            &ctx.e2ee_key(),
+            attacker.verifying_key().as_bytes(),
+            &forged,
+        )
+        .unwrap();
+        let forged_response = serde_json::json!({
+            "encrypted_blob": serde_json::to_string(&forged_envelope).unwrap()
+        })
+        .to_string();
+        assert!(parse_rules_response(&ctx, &forged_response).is_none());
+
+        let valid = sign_rules_update(
+            &ctx.host_signing_key().unwrap(),
+            &ctx.host_id(),
+            1,
+            NotificationRules::default(),
+        )
+        .unwrap();
+        let mut substituted =
+            seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &valid).unwrap();
+        substituted.sender_pubkey_b64 = forged.author_pubkey_b64;
+        let substituted_response = serde_json::json!({
+            "encrypted_blob": serde_json::to_string(&substituted).unwrap()
+        })
+        .to_string();
+        assert!(parse_rules_response(&ctx, &substituted_response).is_none());
     }
 }
