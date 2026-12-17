@@ -1,16 +1,88 @@
 //! Pairing token generation and terminal output (QR + URL + JSON) for the
 //! `pair` subcommand.
 //!
-//! The QR payload deliberately contains ONLY public material: worker URL,
-//! host NodeID, host audit pubkey, the one-time pairing token and the
-//! WebAuthn rp id. The E2EE key is NEVER in the QR — it travels exclusively
-//! inside the TLS-encrypted iroh `PairAck` after the device proves itself
-//! with the pairing token.
+//! The QR payload contains bootstrap material: worker URL, host NodeID, host
+//! audit pubkey, the one-time bearer pairing token and the WebAuthn rp id. The
+//! E2EE key is NEVER in the QR — it travels exclusively
+//! inside the TLS-encrypted iroh `PairAck` only after the device presents the
+//! pairing token and the host user confirms its exact peer/passkey fingerprint
+//! on the controlling terminal.
 
-use anyhow::anyhow;
+use std::io::{BufRead, BufReader, Write};
+
+use anyhow::{Context as _, anyhow};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand::Rng;
+use sha2::{Digest, Sha256};
+use sudo_touch_protocol::pairing_fingerprint;
+
+/// Canonical, printable identity of the peer and passkey awaiting first-trust
+/// authorization. Only fixed-size hashes and the authenticated NodeID are
+/// displayed, so untrusted pairing fields cannot inject terminal controls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingConfirmation {
+    pub peer_node_id: String,
+    pub credential_id_sha256: String,
+    pub public_key_sha256: String,
+    pub fingerprint: String,
+}
+
+pub fn pairing_confirmation(
+    peer_node_id: &str,
+    credential_id: &str,
+    public_key_xy: &[u8],
+) -> PairingConfirmation {
+    PairingConfirmation {
+        peer_node_id: peer_node_id.to_string(),
+        credential_id_sha256: crate::hex_encode(&Sha256::digest(credential_id.as_bytes())),
+        public_key_sha256: crate::hex_encode(&Sha256::digest(public_key_xy)),
+        fingerprint: pairing_fingerprint(peer_node_id, credential_id, public_key_xy),
+    }
+}
+
+/// Require an independent confirmation on the host's controlling terminal.
+/// A service without a controlling TTY fails closed instead of treating the
+/// bearer token as sufficient enrollment authority.
+pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
+    let mut tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .context("opening controlling terminal for pairing confirmation")?;
+
+    writeln!(tty, "\n=== sudo-touch pairing confirmation required ===")?;
+    writeln!(
+        tty,
+        "peer NodeID              : {}",
+        candidate.peer_node_id
+    )?;
+    writeln!(
+        tty,
+        "credential id SHA-256    : {}",
+        candidate.credential_id_sha256
+    )?;
+    writeln!(
+        tty,
+        "credential key SHA-256   : {}",
+        candidate.public_key_sha256
+    )?;
+    writeln!(
+        tty,
+        "pairing fingerprint      : {}",
+        candidate.fingerprint
+    )?;
+    writeln!(
+        tty,
+        "Compare the full pairing fingerprint with your independently trusted device client."
+    )?;
+    write!(tty, "Type the full fingerprint to authorize this peer: ")?;
+    tty.flush()?;
+
+    let mut entered = String::new();
+    BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
+    Ok(entered.trim() == candidate.fingerprint)
+}
 
 /// Everything a device needs to pair with this host.
 #[derive(Debug, Clone)]
@@ -215,6 +287,21 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(B64.decode(&a).unwrap().len(), 32);
         assert!(a.len() >= 40);
+    }
+
+    #[test]
+    fn confirmation_fingerprint_covers_peer_and_canonical_passkey() {
+        let peer = "ab".repeat(32);
+        let confirmation = pairing_confirmation(&peer, "cred-1", &[4u8; 64]);
+
+        assert_eq!(confirmation.peer_node_id, peer);
+        assert_eq!(confirmation.credential_id_sha256.len(), 64);
+        assert_eq!(confirmation.public_key_sha256.len(), 64);
+        assert_eq!(confirmation.fingerprint.len(), 64);
+        assert_ne!(
+            confirmation.fingerprint,
+            pairing_confirmation(&"cd".repeat(32), "cred-1", &[4u8; 64]).fingerprint
+        );
     }
 
     #[test]

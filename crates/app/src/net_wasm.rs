@@ -25,6 +25,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use sudo_touch_protocol::{
     IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, InputEvent, IrohMessage, StreamMode,
+    pairing_fingerprint,
 };
 
 use iroh::{Endpoint, EndpointAddr, endpoint::presets};
@@ -64,8 +65,7 @@ enum Cmd {
     PairComplete {
         pairing_token: String,
         device_name: String,
-        webauthn_cred_id: Option<String>,
-        webauthn_pubkey_b64: Option<String>,
+        rp_id: String,
     },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
     VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
@@ -200,18 +200,73 @@ async fn run(
             Cmd::PairComplete {
                 pairing_token,
                 device_name,
-                webauthn_cred_id,
-                webauthn_pubkey_b64,
+                rp_id,
             } => {
+                let enrollment = match bridge::enroll_passkey(&rp_id).await {
+                    Ok(json) => json,
+                    Err(e) => {
+                        app.update(move |s, tx| {
+                            s.show_toast(format!("Passkey enrollment failed: {e}"));
+                            tx.instant();
+                        });
+                        continue;
+                    }
+                };
+                let fields: serde_json::Value = match serde_json::from_str(&enrollment) {
+                    Ok(fields) => fields,
+                    Err(e) => {
+                        app.update(move |s, tx| {
+                            s.show_toast(format!("Invalid passkey enrollment: {e}"));
+                            tx.instant();
+                        });
+                        continue;
+                    }
+                };
+                let credential_id = fields["credentialId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let public_key_b64 = fields["publicKeyB64"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let public_key_xy = match B64.decode(&public_key_b64) {
+                    Ok(bytes) if bytes.len() == 64 && !credential_id.is_empty() => bytes,
+                    _ => {
+                        app.update(|s, tx| {
+                            s.show_toast("Passkey enrollment returned an invalid P-256 key");
+                            tx.instant();
+                        });
+                        continue;
+                    }
+                };
+                let peer_node_id = endpoint.id().to_string();
+                let fingerprint = pairing_fingerprint(
+                    &peer_node_id,
+                    &credential_id,
+                    &public_key_xy,
+                );
+                let fingerprint_for_ui = fingerprint.clone();
+                app.update(move |s, tx| {
+                    s.passkey_enrolled = true;
+                    s.show_toast(format!(
+                        "Confirm this full fingerprint on the host: {fingerprint_for_ui}"
+                    ));
+                    tx.instant();
+                });
                 let msg = IrohMessage::PairComplete {
                     pairing_token,
                     device_name,
-                    peer_node_id: endpoint.id().to_string(),
-                    webauthn_cred_id,
-                    webauthn_pubkey_b64,
+                    peer_node_id,
+                    webauthn_cred_id: Some(credential_id),
+                    webauthn_pubkey_b64: Some(public_key_b64),
                 };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
+                match request(&auth_conn, &msg).await {
+                    Ok(Some(reply)) => apply_event(&app, &auth_conn, reply),
+                    Ok(None) | Err(_) => app.update(|s, tx| {
+                        s.show_toast("Pairing was not confirmed on the host");
+                        tx.instant();
+                    }),
                 }
             }
             Cmd::Ping => {
@@ -569,6 +624,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::PairAck { hostname, .. } => {
             app.update(move |s, tx| {
                 s.host.hostname = hostname;
+                s.show_toast("Pairing confirmed on host — device authority enabled");
                 tx.instant();
             });
         }
@@ -711,14 +767,12 @@ pub fn pair_complete(
     net: NetHandle,
     pairing_token: String,
     device_name: String,
-    webauthn_cred_id: Option<String>,
-    webauthn_pubkey_b64: Option<String>,
+    rp_id: String,
 ) {
     let _ = net.tx.send(Cmd::PairComplete {
         pairing_token,
         device_name,
-        webauthn_cred_id,
-        webauthn_pubkey_b64,
+        rp_id,
     });
 }
 

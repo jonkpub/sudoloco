@@ -636,6 +636,27 @@ pub fn open_json<T: for<'de> Deserialize<'de>>(
     Ok(serde_json::from_slice(&raw)?)
 }
 
+/// Stable, domain-separated fingerprint for the exact peer and passkey being
+/// authorized during first-trust pairing. Callers must supply the canonical
+/// lowercase iroh NodeID and the uncompressed P-256 `x || y` public-key bytes.
+pub fn pairing_fingerprint(
+    peer_node_id: &str,
+    credential_id: &str,
+    public_key_xy: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sudo-touch pairing fingerprint v1\0");
+    for field in [
+        peer_node_id.as_bytes(),
+        credential_id.as_bytes(),
+        public_key_xy,
+    ] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    }
+    hex_encode(&hasher.finalize())
+}
+
 #[derive(Serialize)]
 struct AuditHashBody<'a> {
     seq: u64,
@@ -846,6 +867,31 @@ mod tests {
         let mut tampered = r2.clone();
         tampered.request.command = "sudo rm -rf /".into();
         assert!(verify_chain(&[r1, tampered], &pk).is_err());
+    }
+
+    #[test]
+    fn pairing_fingerprint_binds_every_enrolled_key_field() {
+        let peer = "ab".repeat(32);
+        let public_key = [7u8; 64];
+        let expected = pairing_fingerprint(&peer, "credential-1", &public_key);
+
+        assert_eq!(expected.len(), 64);
+        assert_eq!(
+            expected,
+            pairing_fingerprint(&peer, "credential-1", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&"cd".repeat(32), "credential-1", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&peer, "credential-2", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&peer, "credential-1", &[8u8; 64])
+        );
     }
 
     #[test]
