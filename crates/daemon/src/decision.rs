@@ -527,10 +527,36 @@ async fn policy_gate(rules: &NotificationRules, request: &SudoRequestPayload) ->
     }
 }
 
-/// Fan the current pending requests out to every connected paired peer. Each
-/// peer gets a fresh bi stream; responses (ApproveWebAuthn/DenyRequest) may
-/// come back on that same stream or on any later stream — both are routed
-/// through `apply_peer_verdict`.
+/// True when a paired peer may read pending sudo requests and their bound
+/// context. Keep the read-side capability boundary shared by prompt delivery
+/// and `ContextFetch` so neither path can drift from verdict authorization.
+pub(crate) fn peer_can_read_sudo_requests(ctx: &Arc<Ctx>, peer_hex: &str) -> bool {
+    let state = ctx.state.lock().unwrap();
+    state
+        .find_peer(peer_hex)
+        .is_some_and(|peer| peer.capabilities.can_sudo)
+}
+
+/// Build the outbound prompt only for a peer authorized to make sudo
+/// decisions. Returning `None` means the broadcast loop opens no stream and
+/// discloses no request metadata to that peer.
+fn pending_requests_message_for_peer(
+    ctx: &Arc<Ctx>,
+    peer_hex: &str,
+    requests: &[SudoRequestPayload],
+) -> Option<IrohMessage> {
+    if requests.is_empty() || !peer_can_read_sudo_requests(ctx, peer_hex) {
+        return None;
+    }
+    Some(IrohMessage::PendingRequests {
+        requests: requests.to_vec(),
+    })
+}
+
+/// Fan the current pending requests out to connected paired peers authorized
+/// for sudo. Each eligible peer gets a fresh bi stream; responses
+/// (ApproveWebAuthn/DenyRequest) may come back on that same stream or on any
+/// later stream — both are routed through `apply_peer_verdict`.
 pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
     let requests: Vec<SudoRequestPayload> = ctx
         .pending
@@ -543,12 +569,14 @@ pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
         return;
     }
     for (peer_hex, conn) in ctx.connected_paired_conns() {
+        let Some(msg) = pending_requests_message_for_peer(ctx, &peer_hex, &requests) else {
+            debug!(peer = %peer_hex, "pending requests withheld: peer lacks can_sudo");
+            continue;
+        };
         let ctx = ctx.clone();
-        let requests = requests.clone();
         tokio::spawn(async move {
             match conn.open_bi().await {
                 Ok((mut send, recv)) => {
-                    let msg = IrohMessage::PendingRequests { requests };
                     if let Err(e) = crate::iroh_node::write_msg(&mut send, &msg).await {
                         debug!(peer = %peer_hex, "broadcast open failed: {e:#}");
                         return;
@@ -767,6 +795,24 @@ mod tests {
             command: "sudo id".into(),
             pid: 4321,
             process_chain: vec!["antigravity".into(), "bash".into(), "sudo id".into()],
+        }
+    }
+
+    fn sudo_request(id: &str) -> SudoRequestPayload {
+        SudoRequestPayload {
+            id: id.into(),
+            host_id: "host-1".into(),
+            hostname: "semac".into(),
+            user: "root".into(),
+            ruser: "jon".into(),
+            command: "sudo id".into(),
+            cwd: "/home/jon".into(),
+            process_chain: vec!["bash".into(), "sudo id".into()],
+            active_window: None,
+            screenshot_id: Some("shot-1".into()),
+            created_at: 1_700_000_000,
+            expires_at: 1_700_000_060,
+            webauthn_challenge_b64: "challenge".into(),
         }
     }
 
@@ -1231,6 +1277,48 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("can_sudo"), "{err}");
+    }
+
+    #[test]
+    fn pending_prompts_require_can_sudo_for_every_stream_capability() {
+        let cases = [
+            ("10".repeat(32), false, false),
+            ("20".repeat(32), false, true),
+            ("30".repeat(32), true, false),
+            ("40".repeat(32), true, true),
+        ];
+        let mut state = fresh_state();
+        for (peer_node_id, can_sudo, can_stream) in &cases {
+            state.upsert_peer(PairedPeer {
+                peer_node_id: peer_node_id.clone(),
+                device_name: format!("sudo-{can_sudo}-stream-{can_stream}"),
+                webauthn_cred_id: None,
+                webauthn_pubkey_b64: None,
+                capabilities: sudo_touch_protocol::PeerCapabilities {
+                    can_sudo: *can_sudo,
+                    can_stream: *can_stream,
+                    can_terminal: false,
+                    can_vault: false,
+                },
+            });
+        }
+        let ctx = test_ctx("promptcaps", state, None);
+        let requests = vec![sudo_request("req-1")];
+
+        for (peer_hex, can_sudo, _) in &cases {
+            let message = pending_requests_message_for_peer(&ctx, peer_hex, &requests);
+            assert_eq!(
+                message.is_some(),
+                *can_sudo,
+                "prompt visibility must depend only on can_sudo"
+            );
+            if let Some(IrohMessage::PendingRequests { requests: visible }) = message {
+                assert_eq!(visible, requests);
+            }
+        }
+        assert!(
+            pending_requests_message_for_peer(&ctx, &"ff".repeat(32), &requests).is_none()
+        );
     }
 
     #[tokio::test]
