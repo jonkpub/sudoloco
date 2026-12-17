@@ -6,6 +6,7 @@
 //! session signature, no `hyprctl` binary, non-zero exit, no focused window,
 //! or unparseable output — so the response always carries *something*.
 
+use std::collections::HashSet;
 use std::process::Stdio;
 
 use serde::Deserialize;
@@ -25,11 +26,19 @@ struct HyprWindow {
     at: Option<Vec<i64>>,
     #[serde(default)]
     size: Option<Vec<i64>>,
+    #[serde(default)]
+    mapped: Option<bool>,
+    #[serde(default)]
+    hidden: Option<bool>,
+    #[serde(default)]
+    pinned: Option<bool>,
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]
 struct HyprWorkspace {
+    #[serde(default)]
+    id: Option<i64>,
     #[serde(default)]
     name: Option<String>,
 }
@@ -99,6 +108,12 @@ struct HyprMonitor {
     width: Option<i64>,
     #[serde(default)]
     height: Option<i64>,
+    #[serde(default)]
+    disabled: Option<bool>,
+    #[serde(default, rename = "activeWorkspace")]
+    active_workspace: Option<HyprWorkspace>,
+    #[serde(default, rename = "specialWorkspace")]
+    special_workspace: Option<HyprWorkspace>,
 }
 
 /// Parse `hyprctl monitors -j` output into the first monitor's size.
@@ -138,6 +153,136 @@ pub async fn query_monitor_size() -> anyhow::Result<Option<(u32, u32)>> {
     Ok(parse_first_monitor_size(&String::from_utf8_lossy(
         &output.stdout,
     )))
+}
+
+fn hypr_window_to_context(raw: HyprWindow) -> Option<WindowContext> {
+    let class_name = raw.class.unwrap_or_default();
+    let title = raw.title.unwrap_or_default();
+    if class_name.is_empty() && title.is_empty() {
+        return None;
+    }
+    let pair = |values: &Option<Vec<i64>>| -> Option<[i32; 2]> {
+        let arr = values.as_ref()?;
+        let (x, y) = (*arr.first()?, *arr.get(1)?);
+        Some([i32::try_from(x).ok()?, i32::try_from(y).ok()?])
+    };
+    Some(WindowContext {
+        class_name,
+        title,
+        workspace: raw
+            .workspace
+            .and_then(|w| w.name)
+            .filter(|name| !name.is_empty()),
+        at: pair(&raw.at),
+        size: pair(&raw.size),
+    })
+}
+
+fn workspace_visible(
+    ws: Option<&HyprWorkspace>,
+    visible_names: &HashSet<String>,
+    visible_ids: &HashSet<i64>,
+) -> bool {
+    let Some(ws) = ws else {
+        return false;
+    };
+    if let Some(name) = ws.name.as_deref().filter(|n| !n.is_empty()) {
+        if visible_names.contains(name) {
+            return true;
+        }
+    }
+    if let Some(id) = ws.id {
+        if visible_ids.contains(&id) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse `hyprctl monitors -j` and `hyprctl clients -j` into the list of
+/// windows currently visible on any enabled monitor (either on a monitor's
+/// active workspace, an open special workspace, or pinned across workspaces).
+///
+/// Returns `None` if either JSON document is unparseable or no enabled
+/// monitor is reported, allowing callers to fail closed when privacy
+/// exclusions are active.
+pub fn parse_visible_windows(monitors_json: &str, clients_json: &str) -> Option<Vec<WindowContext>> {
+    let monitors: Vec<HyprMonitor> = serde_json::from_str(monitors_json).ok()?;
+    let clients: Vec<HyprWindow> = serde_json::from_str(clients_json).ok()?;
+
+    let mut visible_names = HashSet::new();
+    let mut visible_ids = HashSet::new();
+    let mut enabled_monitors = 0usize;
+
+    for monitor in monitors {
+        if monitor.disabled == Some(true) {
+            continue;
+        }
+        enabled_monitors += 1;
+        for ws in [&monitor.active_workspace, &monitor.special_workspace]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = ws.name.as_deref().filter(|n| !n.is_empty()) {
+                visible_names.insert(name.to_string());
+            }
+            if let Some(id) = ws.id.filter(|&id| id != 0) {
+                visible_ids.insert(id);
+            }
+        }
+    }
+
+    if enabled_monitors == 0 {
+        return None;
+    }
+
+    let visible = clients
+        .into_iter()
+        .filter(|client| {
+            if client.mapped == Some(false) || client.hidden == Some(true) {
+                return false;
+            }
+            client.pinned == Some(true)
+                || workspace_visible(client.workspace.as_ref(), &visible_names, &visible_ids)
+        })
+        .filter_map(hypr_window_to_context)
+        .collect();
+
+    Some(visible)
+}
+
+async fn run_hyprctl_json(subcommand: &str) -> anyhow::Result<Option<String>> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return Ok(None);
+    }
+    let output = match tokio::process::Command::new("hyprctl")
+        .args([subcommand, "-j"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(anyhow::anyhow!("failed to run hyprctl {subcommand}: {err}")),
+    };
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// Ask Hyprland for all windows currently visible across enabled monitors.
+/// Returns `Ok(None)` when outside Hyprland or if `hyprctl` fails.
+pub async fn query_visible_windows() -> anyhow::Result<Option<Vec<WindowContext>>> {
+    let Some(monitors_json) = run_hyprctl_json("monitors").await? else {
+        return Ok(None);
+    };
+    let Some(clients_json) = run_hyprctl_json("clients").await? else {
+        return Ok(None);
+    };
+    Ok(parse_visible_windows(&monitors_json, &clients_json))
 }
 
 #[cfg(test)]
@@ -256,5 +401,33 @@ mod tests {
             parse_first_monitor_size(r#"[{"width": -1920, "height": 1080}]"#),
             None
         );
+    }
+
+    #[test]
+    fn visible_windows_includes_active_special_and_pinned_and_excludes_hidden_workspaces() {
+        let monitors = r#"[
+            {"id":0,"width":2560,"height":1440,"disabled":false,"activeWorkspace":{"id":1,"name":"1"},"specialWorkspace":{"id":-98,"name":"special:scratch"}},
+            {"id":1,"width":1920,"height":1080,"disabled":true,"activeWorkspace":{"id":9,"name":"9"},"specialWorkspace":{"id":0,"name":""}}
+        ]"#;
+        let clients = r#"[
+            {"class":"ghostty","title":"shell","workspace":{"id":1,"name":"1"},"mapped":true,"hidden":false,"pinned":false,"at":[0,0],"size":[1280,1440]},
+            {"class":"1Password","title":"Vault","workspace":{"id":2,"name":"2"},"mapped":true,"hidden":false,"pinned":false,"at":[0,0],"size":[800,600]},
+            {"class":"keepassxc","title":"Scratch Vault","workspace":{"id":-98,"name":"special:scratch"},"mapped":true,"hidden":false,"pinned":false,"at":[200,200],"size":[600,400]},
+            {"class":"bitwarden","title":"Pinned","workspace":{"id":5,"name":"5"},"mapped":true,"hidden":false,"pinned":true,"at":[10,10],"size":[400,300]},
+            {"class":"deadbolt","title":"Unmapped","workspace":{"id":1,"name":"1"},"mapped":false,"hidden":false,"pinned":false},
+            {"class":"deadbolt","title":"Hidden","workspace":{"id":1,"name":"1"},"mapped":true,"hidden":true,"pinned":false},
+            {"class":"firefox","title":"Disabled monitor","workspace":{"id":9,"name":"9"},"mapped":true,"hidden":false,"pinned":false}
+        ]"#;
+        let visible = parse_visible_windows(monitors, clients).expect("valid snapshot");
+        let classes: Vec<&str> = visible.iter().map(|w| w.class_name.as_str()).collect();
+        assert_eq!(classes, vec!["ghostty", "keepassxc", "bitwarden"]);
+    }
+
+    #[test]
+    fn visible_windows_fails_closed_on_invalid_or_empty_monitors() {
+        assert!(parse_visible_windows("[]", "[]").is_none());
+        assert!(parse_visible_windows(r#"[{"disabled":true}]"#, "[]").is_none());
+        assert!(parse_visible_windows("not json", "[]").is_none());
+        assert!(parse_visible_windows(REAL_MONITORS, "not json").is_none());
     }
 }

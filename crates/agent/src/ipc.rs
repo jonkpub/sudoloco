@@ -8,9 +8,11 @@
 //! followed by `serde_json(AgentIpcMessage)` bytes, one message per frame,
 //! with a hard 8 MiB ceiling. Both directions use the same framing.
 //!
-//! **Security note:** `agent.sock` is strictly advisory — context responses,
-//! forwarded notifications, vault bridge results. Approval decisions NEVER
-//! cross this socket; they live only on the verified `iroh` plane.
+//! **Security note:** `agent.sock` is strictly advisory — context responses
+//! and forwarded notifications. Secret-bearing vault requests and their
+//! replies use a separate, single-client `vault-agent.sock` session.
+//! Approval decisions NEVER cross either socket; they live only on the
+//! verified `iroh` plane.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -32,6 +34,8 @@ use crate::{deadbolt, hyprland, log_info, log_warn, AgentState};
 
 /// Default socket owned by the root daemon.
 pub const DEFAULT_SOCKET_PATH: &str = "/run/sudo-touch/agent.sock";
+/// Dedicated point-to-point socket for secret-bearing vault operations.
+pub const DEFAULT_VAULT_SOCKET_PATH: &str = "/run/sudo-touch/vault-agent.sock";
 /// One ContextResponse with a compressed screenshot fits comfortably;
 /// anything larger is bogus and refused.
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
@@ -49,6 +53,19 @@ pub fn socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
 /// The daemon-owned socket path (`SUDO_TOUCH_AGENT_SOCKET` overrides).
 pub fn socket_path() -> PathBuf {
     socket_path_from_env(std::env::var_os("SUDO_TOUCH_AGENT_SOCKET").as_deref())
+}
+
+/// Dedicated vault socket path resolution, split out for testing.
+pub fn vault_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
+    env_value
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_VAULT_SOCKET_PATH))
+}
+
+/// The daemon-owned vault socket (`SUDO_TOUCH_VAULT_AGENT_SOCKET` overrides).
+pub fn vault_socket_path() -> PathBuf {
+    vault_socket_path_from_env(std::env::var_os("SUDO_TOUCH_VAULT_AGENT_SOCKET").as_deref())
 }
 
 /// Encode one `AgentIpcMessage` as a length-prefixed frame.
@@ -117,6 +134,62 @@ pub async fn run_session_loop(
         #[cfg(target_os = "macos")]
         { state.rules.write().await.forward_enabled = false; }
         log_warn("agent.sock session ended; reconnecting");
+    }
+}
+
+/// Connect to the dedicated vault broker socket and serve only vault calls.
+pub async fn run_vault_session_loop() {
+    let path = vault_socket_path();
+    loop {
+        log_info(&format!("connecting to vault broker at {}", path.display()));
+        let stream = connect_until_ready(&path).await;
+        log_info("connected to sudo-touchd over vault-agent.sock");
+        match run_vault_session(stream).await {
+            Ok(()) => log_warn("vault-agent.sock closed by peer"),
+            Err(error) => log_warn(&format!("vault-agent.sock session failed: {error}")),
+        }
+        log_warn("vault-agent.sock session ended; reconnecting");
+    }
+}
+
+async fn run_vault_session(socket: UnixStream) -> anyhow::Result<()> {
+    let (reader, mut writer) = socket.into_split();
+    let (out_tx, mut out_rx) = mpsc::channel::<AgentIpcMessage>(16);
+    let writer_task = tokio::spawn(async move {
+        while let Some(message) = out_rx.recv().await {
+            write_frame(&mut writer, &message).await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    });
+
+    let read_result = read_vault_requests(reader, out_tx).await;
+
+    writer_task.abort();
+    read_result
+}
+
+async fn read_vault_requests(
+    mut reader: tokio::net::unix::OwnedReadHalf,
+    out_tx: mpsc::Sender<AgentIpcMessage>,
+) -> anyhow::Result<()> {
+    loop {
+        match read_frame(&mut reader).await? {
+            AgentIpcMessage::VaultBridgeRequest {
+                call_id,
+                action,
+                payload_json,
+            } => {
+                let out_tx = out_tx.clone();
+                tokio::spawn(async move {
+                    let response =
+                        deadbolt::handle_vault_bridge(call_id, action, payload_json).await;
+                    if out_tx.send(response).await.is_err() {
+                        log_warn("vault bridge response dropped: broker session closed");
+                    }
+                });
+            }
+            _ => bail!("unexpected non-vault request on vault-agent.sock"),
+        }
     }
 }
 
@@ -249,20 +322,6 @@ async fn dispatch(
                     .await;
             });
         }
-        AgentIpcMessage::VaultBridgeRequest {
-            call_id,
-            action,
-            payload_json,
-        } => {
-            // deadbolt invocations can take seconds (unlock prompts, syncs).
-            let out_tx = out_tx.clone();
-            tokio::spawn(async move {
-                let response = deadbolt::handle_vault_bridge(call_id, action, payload_json).await;
-                if out_tx.send(response).await.is_err() {
-                    log_warn("vault bridge response dropped: IPC channel closed");
-                }
-            });
-        }
         AgentIpcMessage::StreamStart {
             mode,
             max_fps,
@@ -333,6 +392,7 @@ async fn dispatch(
         }
         AgentIpcMessage::NotificationEvent(_)
         | AgentIpcMessage::ContextResponse { .. }
+        | AgentIpcMessage::VaultBridgeRequest { .. }
         | AgentIpcMessage::StreamFrame { .. }
         | AgentIpcMessage::StreamBlocked { .. }
         | AgentIpcMessage::ShellOutput { .. }
@@ -442,6 +502,15 @@ mod tests {
         assert_eq!(
             socket_path_from_env(from_string.as_deref()),
             PathBuf::from("/tmp/other.sock")
+        );
+
+        assert_eq!(
+            vault_socket_path_from_env(None),
+            PathBuf::from(DEFAULT_VAULT_SOCKET_PATH)
+        );
+        assert_eq!(
+            vault_socket_path_from_env(Some(OsStr::new("/tmp/vault-agent-test.sock"))),
+            PathBuf::from("/tmp/vault-agent-test.sock")
         );
     }
 

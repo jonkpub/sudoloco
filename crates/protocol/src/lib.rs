@@ -18,6 +18,7 @@ pub const IROH_ALPN_VAULT: &[u8] = b"/sudo-touch/vault/1";
 pub const IROH_ALPN: &[u8] = IROH_ALPN_AUTH;
 
 pub const ENVELOPE_VERSION: u8 = 1;
+pub const RULES_SIGNATURE_DOMAIN: &str = "sudo-touch/rules-update/v1";
 pub const MAX_DENY_REASON_CHARS: usize = 280;
 pub const GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
@@ -119,6 +120,8 @@ pub enum ProtocolError {
     Crypto(String),
     #[error("audit chain error: {0}")]
     AuditChain(String),
+    #[error("rules update error: {0}")]
+    RulesUpdate(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -251,6 +254,20 @@ pub struct NotificationRules {
     pub allow_remote_input: bool,
     #[serde(default)]
     pub policy_script: Option<String>,
+}
+
+/// A host-authorized rules document carried inside an [`EncryptedEnvelope`].
+///
+/// The E2EE key is shared with every paired peer, so encryption alone cannot
+/// identify a rules author. The signature binds the rules, host, monotonically
+/// increasing version, and author key to the host's non-shared signing key.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SignedRulesUpdate {
+    pub host_id: String,
+    pub version: u64,
+    pub author_pubkey_b64: String,
+    pub rules: NotificationRules,
+    pub signature_b64: String,
 }
 
 impl Default for NotificationRules {
@@ -705,6 +722,114 @@ pub fn open_json<T: for<'de> Deserialize<'de>>(
     Ok(serde_json::from_slice(&raw)?)
 }
 
+/// Stable, domain-separated fingerprint for the exact peer and passkey being
+/// authorized during first-trust pairing. Callers must supply the canonical
+/// lowercase iroh NodeID and the uncompressed P-256 `x || y` public-key bytes.
+pub fn pairing_fingerprint(
+    peer_node_id: &str,
+    credential_id: &str,
+    public_key_xy: &[u8],
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sudo-touch pairing fingerprint v1\0");
+    for field in [
+        peer_node_id.as_bytes(),
+        credential_id.as_bytes(),
+        public_key_xy,
+    ] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field);
+    }
+    hex_encode(&hasher.finalize())
+}
+
+#[derive(Serialize)]
+struct RulesSignatureBody<'a> {
+    domain: &'static str,
+    host_id: &'a str,
+    version: u64,
+    author_pubkey_b64: &'a str,
+    rules: &'a NotificationRules,
+}
+
+fn rules_signature_bytes(
+    host_id: &str,
+    version: u64,
+    author_pubkey_b64: &str,
+    rules: &NotificationRules,
+) -> Result<Vec<u8>, ProtocolError> {
+    Ok(serde_json::to_vec(&RulesSignatureBody {
+        domain: RULES_SIGNATURE_DOMAIN,
+        host_id,
+        version,
+        author_pubkey_b64,
+        rules,
+    })?)
+}
+
+/// Sign a canonical rules document with the host's non-shared Ed25519 key.
+pub fn sign_rules_update(
+    signing_key: &SigningKey,
+    host_id: &str,
+    version: u64,
+    rules: NotificationRules,
+) -> Result<SignedRulesUpdate, ProtocolError> {
+    if version == 0 {
+        return Err(ProtocolError::RulesUpdate(
+            "version must be greater than zero".into(),
+        ));
+    }
+    let author_pubkey_b64 = B64.encode(signing_key.verifying_key().as_bytes());
+    let body = rules_signature_bytes(host_id, version, &author_pubkey_b64, &rules)?;
+    let signature = signing_key.sign(&body);
+    Ok(SignedRulesUpdate {
+        host_id: host_id.to_string(),
+        version,
+        author_pubkey_b64,
+        rules,
+        signature_b64: B64.encode(signature.to_bytes()),
+    })
+}
+
+/// Verify the host identity, intended author, and signature of a rules update.
+pub fn verify_rules_update(
+    update: &SignedRulesUpdate,
+    expected_host_id: &str,
+    expected_author: &VerifyingKey,
+) -> Result<(), ProtocolError> {
+    if update.host_id != expected_host_id {
+        return Err(ProtocolError::RulesUpdate("host id mismatch".into()));
+    }
+    if update.version == 0 {
+        return Err(ProtocolError::RulesUpdate(
+            "version must be greater than zero".into(),
+        ));
+    }
+
+    let author_bytes = B64.decode(&update.author_pubkey_b64)?;
+    let author_bytes: [u8; 32] = author_bytes
+        .try_into()
+        .map_err(|_| ProtocolError::RulesUpdate("invalid author key length".into()))?;
+    if &author_bytes != expected_author.as_bytes() {
+        return Err(ProtocolError::RulesUpdate("author key mismatch".into()));
+    }
+
+    let signature_bytes = B64.decode(&update.signature_b64)?;
+    let signature_bytes: [u8; 64] = signature_bytes
+        .try_into()
+        .map_err(|_| ProtocolError::RulesUpdate("invalid signature length".into()))?;
+    let signature = Signature::from_bytes(&signature_bytes);
+    let body = rules_signature_bytes(
+        &update.host_id,
+        update.version,
+        &update.author_pubkey_b64,
+        &update.rules,
+    )?;
+    expected_author
+        .verify_strict(&body, &signature)
+        .map_err(|_| ProtocolError::RulesUpdate("invalid host signature".into()))
+}
+
 #[derive(Serialize)]
 struct AuditHashBody<'a> {
     seq: u64,
@@ -885,6 +1010,33 @@ mod tests {
     }
 
     #[test]
+    fn signed_rules_bind_host_version_author_and_document() {
+        let host_key = SigningKey::from_bytes(&[9u8; 32]);
+        let host_pubkey = host_key.verifying_key();
+        let rules = NotificationRules {
+            forward_enabled: false,
+            ..Default::default()
+        };
+        let update = sign_rules_update(&host_key, "host-1", 7, rules).unwrap();
+        verify_rules_update(&update, "host-1", &host_pubkey).unwrap();
+
+        let mut wrong_host = update.clone();
+        wrong_host.host_id = "host-2".into();
+        assert!(verify_rules_update(&wrong_host, "host-2", &host_pubkey).is_err());
+
+        let mut wrong_version = update.clone();
+        wrong_version.version += 1;
+        assert!(verify_rules_update(&wrong_version, "host-1", &host_pubkey).is_err());
+
+        let mut wrong_rules = update.clone();
+        wrong_rules.rules.forward_enabled = true;
+        assert!(verify_rules_update(&wrong_rules, "host-1", &host_pubkey).is_err());
+
+        let stranger = SigningKey::from_bytes(&[17u8; 32]);
+        assert!(verify_rules_update(&update, "host-1", &stranger.verifying_key()).is_err());
+    }
+
+    #[test]
     fn audit_chain_verifies_and_detects_tamper() {
         let sk = SigningKey::from_bytes(&[9u8; 32]);
         let pk = sk.verifying_key();
@@ -915,6 +1067,31 @@ mod tests {
         let mut tampered = r2.clone();
         tampered.request.command = "sudo rm -rf /".into();
         assert!(verify_chain(&[r1, tampered], &pk).is_err());
+    }
+
+    #[test]
+    fn pairing_fingerprint_binds_every_enrolled_key_field() {
+        let peer = "ab".repeat(32);
+        let public_key = [7u8; 64];
+        let expected = pairing_fingerprint(&peer, "credential-1", &public_key);
+
+        assert_eq!(expected.len(), 64);
+        assert_eq!(
+            expected,
+            pairing_fingerprint(&peer, "credential-1", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&"cd".repeat(32), "credential-1", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&peer, "credential-2", &public_key)
+        );
+        assert_ne!(
+            expected,
+            pairing_fingerprint(&peer, "credential-1", &[8u8; 64])
+        );
     }
 
     #[test]

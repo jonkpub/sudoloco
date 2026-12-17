@@ -46,6 +46,10 @@ run_step() {
 
 user_home=$(getent passwd "$target_user" 2>/dev/null | cut -d: -f6 || echo "/home/$target_user")
 target_group=$(id -gn "$target_user" 2>/dev/null || echo "$target_user")
+if ! target_uid=$(id -u "$target_user" 2>/dev/null); then
+    echo "unknown desktop user: ${target_user}" >&2
+    exit 2
+fi
 pam_file="/etc/pam.d/sudo"
 pam_line="auth       sufficient   pam_exec.so quiet ${prefix}/sudo-touch-pam"
 daemon_unit="/etc/systemd/system/sudo-touchd.service"
@@ -112,7 +116,7 @@ fi
 
 echo "==> 4/5 Installing systemd units"
 if $dry_run; then
-    echo "[dry-run] write root unit ${daemon_unit} (User=root, Group=${target_group}, RuntimeDirectory=sudo-touch 0750)"
+    echo "[dry-run] write root unit ${daemon_unit} (User=root, Group=${target_group}, AgentUID=${target_uid}, RuntimeDirectory=sudo-touch 0750)"
     echo "[dry-run] write user unit ${agent_unit}"
     echo "[dry-run] sudo systemctl daemon-reload && sudo systemctl enable --now sudo-touchd.service"
 else
@@ -127,6 +131,7 @@ Type=simple
 User=root
 Group=${target_group}
 EnvironmentFile=-${env_file}
+Environment=SUDO_TOUCH_AGENT_UID=${target_uid}
 RuntimeDirectory=sudo-touch
 RuntimeDirectoryMode=0750
 StateDirectory=sudo-touch

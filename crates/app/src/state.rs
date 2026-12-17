@@ -1887,17 +1887,32 @@ impl App {
     #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn pair_from_input(&mut self) {
         match self.apply_pairing_text() {
-            Ok((_, _, name)) => {
+            Ok((node, token, name, rp_id)) => {
+                #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                if let Some(handle) = self.app_handle.clone() {
+                    let net = crate::net_wasm::connect(&node, handle);
+                    crate::net_wasm::pair_complete(
+                        net.clone(),
+                        token,
+                        "sudo-touch Phone".into(),
+                        rp_id,
+                    );
+                    self.net = Some(net);
+                }
+                #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+                let _ = (node, token, rp_id);
                 self.pair_input.text.clear();
                 drop(self.pair_sheet.close());
-                self.show_toast(format!("Paired with {name} over /sudo-touch/auth/1"));
+                self.show_toast(format!(
+                    "Pairing with {name}: create the passkey, then confirm its fingerprint on the host"
+                ));
             }
             Err(err) => self.show_toast(err),
         }
     }
 
     #[cfg(any(not(target_arch = "wasm32"), site_preview))]
-    fn apply_pairing_text(&mut self) -> Result<(String, String, String), String> {
+    fn apply_pairing_text(&mut self) -> Result<(String, String, String, String), String> {
         let parsed = parse_pairing_payload(&self.pair_input.text)?;
         let node = parsed.node_id.trim().to_ascii_lowercase();
         let name = parsed
@@ -1920,7 +1935,7 @@ impl App {
         self.link = Link::Direct { rtt_ms: 24 };
         self.vault_unlocked = false;
         self.vault_ttl_secs = 0;
-        Ok((node, parsed.pairing_token, name))
+        Ok((node, parsed.pairing_token, name, parsed.rp_id))
     }
 
     pub fn pairing_label(&self) -> &'static str {

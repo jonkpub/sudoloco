@@ -248,6 +248,22 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
             }
         });
     }
+    match sudo_touchd::agent::configured_agent_uid() {
+        Ok(expected_uid) => {
+            let ctx = ctx.clone();
+            let path = sudo_touchd::agent::vault_socket_path();
+            tokio::spawn(async move {
+                if let Err(e) =
+                    sudo_touchd::agent::serve_vault(ctx, &path, expected_uid).await
+                {
+                    tracing::error!("vault-agent socket server failed: {e:#}");
+                }
+            });
+        }
+        Err(error) => tracing::warn!(
+            "vault bridge disabled: {error:#}; set the exact desktop UID to enable it"
+        ),
+    }
     {
         let ctx = ctx.clone();
         let path = cfg.pam_socket.clone();

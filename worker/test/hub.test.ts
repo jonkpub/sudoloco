@@ -7,7 +7,12 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import type { UserHubDO } from "../src/hub_do.ts";
+import {
+  MAX_PUSH_SUBSCRIPTIONS,
+  MAX_PUSH_WAKES_PER_WINDOW,
+  type UserHubDO,
+} from "../src/hub_do.ts";
+import { MAX_GLOBAL_PUSH_WAKES_PER_WINDOW } from "../src/push_rate_limit_do.ts";
 import hubSource from "../src/hub_do.ts?raw";
 import indexSource from "../src/index.ts?raw";
 import worker from "../src/index.ts";
@@ -16,6 +21,8 @@ import {
   createVapidToken,
   encryptPushPayload,
   importVapidVerifyKey,
+  isValidSubscriptionKeys,
+  parseWebPushEndpoint,
 } from "../src/webpush.ts";
 
 /**
@@ -103,6 +110,20 @@ function nextMessage(ws: WebSocket, timeoutMs = 3000, label = "?"): Promise<stri
       resolve(String(event.data));
     });
   });
+}
+
+async function validPushSubscriptionKeys(): Promise<{ p256dh: string; auth: string }> {
+  const keys = (await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  )) as { publicKey: CryptoKey; privateKey: CryptoKey };
+  return {
+    p256dh: bytesToB64url(
+      new Uint8Array((await crypto.subtle.exportKey("raw", keys.publicKey)) as ArrayBuffer),
+    ),
+    auth: bytesToB64url(crypto.getRandomValues(new Uint8Array(16))),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -913,6 +934,85 @@ describe("web push", () => {
     expect(body.public_key).toBe(env.VAPID_PUBLIC_KEY);
   });
 
+  it("accepts browser push services and rejects arbitrary HTTPS destinations", async () => {
+    expect(parseWebPushEndpoint("https://fcm.googleapis.com/fcm/send/abc")?.hostname).toBe(
+      "fcm.googleapis.com",
+    );
+    expect(
+      parseWebPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/abc")?.hostname,
+    ).toBe("updates.push.services.mozilla.com");
+    expect(parseWebPushEndpoint("https://web.push.apple.com/Qabc")?.hostname).toBe(
+      "web.push.apple.com",
+    );
+    expect(parseWebPushEndpoint("https://wns2.notify.windows.com/w/?token=abc")?.hostname).toBe(
+      "wns2.notify.windows.com",
+    );
+
+    const keys = await validPushSubscriptionKeys();
+    expect(isValidSubscriptionKeys(keys)).toBe(true);
+    for (const endpoint of [
+      "https://127.0.0.1/push",
+      "https://fcm.googleapis.com.attacker.example/push",
+      "https://user@fcm.googleapis.com/push",
+      "https://fcm.googleapis.com:8443/push",
+      "https://fcm.googleapis.com/push#fragment",
+      "http://fcm.googleapis.com/push",
+    ]) {
+      expect(parseWebPushEndpoint(endpoint)).toBeNull();
+      const result = await api(`/api/push/subscribe?hub=${nextHub()}`, {
+        method: "POST",
+        body: JSON.stringify({ endpoint, ...keys }),
+      });
+      expect(result.status).toBe(400);
+      expect(result.body.error).toBe("invalid_endpoint");
+    }
+
+    const malformed = await api(`/api/push/subscribe?hub=${nextHub()}`, {
+      method: "POST",
+      body: JSON.stringify({
+        endpoint: "https://fcm.googleapis.com/fcm/send/abc",
+        p256dh: "not-a-p256-key",
+        auth: "not-an-auth-secret",
+      }),
+    });
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error).toBe("invalid_keys");
+  });
+
+  it("caps stored subscriptions per hub while allowing endpoint updates", async () => {
+    const hub = nextHub();
+    const keys = await validPushSubscriptionKeys();
+    for (let i = 0; i < MAX_PUSH_SUBSCRIPTIONS; i++) {
+      const result = await api(`/api/push/subscribe?hub=${hub}`, {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: `https://fcm.googleapis.com/fcm/send/device-${i}`,
+          ...keys,
+        }),
+      });
+      expect(result.status).toBe(200);
+    }
+
+    const overflow = await api(`/api/push/subscribe?hub=${hub}`, {
+      method: "POST",
+      body: JSON.stringify({
+        endpoint: "https://fcm.googleapis.com/fcm/send/overflow",
+        ...keys,
+      }),
+    });
+    expect(overflow.status).toBe(429);
+    expect(overflow.body.error).toBe("subscription_limit_reached");
+
+    const update = await api(`/api/push/subscribe?hub=${hub}`, {
+      method: "POST",
+      body: JSON.stringify({
+        endpoint: "https://fcm.googleapis.com/fcm/send/device-0",
+        ...keys,
+      }),
+    });
+    expect(update.status).toBe(200);
+  });
+
   it("signs VAPID JWTs that verify with the public key", async () => {
     const vapid = {
       publicKeyB64url: env.VAPID_PUBLIC_KEY,
@@ -1000,7 +1100,7 @@ describe("web push", () => {
     )) as { publicKey: CryptoKey; privateKey: CryptoKey };
     const subP256dh = bytesToB64url(new Uint8Array((await crypto.subtle.exportKey("raw", subKeys.publicKey)) as ArrayBuffer));
     const subAuth = bytesToB64url(crypto.getRandomValues(new Uint8Array(16)));
-    const endpoint = "https://push.example.test/sub/xyz";
+    const endpoint = "https://fcm.googleapis.com/fcm/send/xyz";
 
     const subscribe = await api(`/api/push/subscribe?hub=${hub}`, {
       method: "POST",
@@ -1008,14 +1108,26 @@ describe("web push", () => {
     });
     expect(subscribe.status).toBe(200);
 
-    const calls: Array<{ url: string; headers: Headers; body: ArrayBuffer }> = [];
+    const calls: Array<{
+      url: string;
+      headers: Headers;
+      body: ArrayBuffer;
+      redirect: RequestRedirect | undefined;
+      signal: AbortSignal | null | undefined;
+    }> = [];
+    let responseBodiesCanceled = 0;
     vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
       calls.push({
         url: String(input),
         headers: new Headers(init?.headers),
         body: (init?.body ?? new ArrayBuffer(0)) as ArrayBuffer,
+        redirect: init?.redirect,
+        signal: init?.signal,
       });
-      return new Response(null, { status: 201 });
+      return new Response(
+        new ReadableStream({ cancel: () => { responseBodiesCanceled++; } }),
+        { status: 201 },
+      );
     }));
     try {
       const wake = await api(`/api/push/wake?hub=${hub}`, {
@@ -1027,8 +1139,11 @@ describe("web push", () => {
       expect(wake.body.removed).toBe(0);
       expect(wake.body.failed).toBe(0);
       expect(calls).toHaveLength(1);
+      expect(responseBodiesCanceled).toBe(1);
 
       expect(calls[0]!.url).toBe(endpoint);
+      expect(calls[0]!.redirect).toBe("manual");
+      expect(calls[0]!.signal).toBeInstanceOf(AbortSignal);
       const headers = calls[0]!.headers;
       expect(headers.get("TTL")).toBe("30");
       expect(headers.get("Urgency")).toBe("high");
@@ -1068,6 +1183,123 @@ describe("web push", () => {
       body: JSON.stringify({ kind: "notification", id: "8" }),
     });
     expect(empty.body.skipped).toBe("no_subscriptions");
+  });
+
+  it("prunes legacy destinations before they can reach fetch", async () => {
+    const hub = nextHub();
+    const stub = env.USER_HUB.getByName(hub);
+    const keys = await validPushSubscriptionKeys();
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at)
+          VALUES (?, ?, ?, ?)`,
+        "https://attacker.example/collect",
+        keys.p256dh,
+        keys.auth,
+        Date.now(),
+      );
+    });
+
+    const outbound = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", outbound);
+    try {
+      const wake = await api(`/api/push/wake?hub=${hub}`, {
+        method: "POST",
+        body: JSON.stringify({ kind: "sudo", id: "legacy" }),
+      });
+      expect(wake.status).toBe(200);
+      expect(wake.body.removed).toBe(1);
+      expect(wake.body.skipped).toBe("no_subscriptions");
+      expect(outbound).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rate limits repeated wakes inside one hub", async () => {
+    const hub = nextHub();
+    const keys = await validPushSubscriptionKeys();
+    await api(`/api/push/subscribe?hub=${hub}`, {
+      method: "POST",
+      body: JSON.stringify({
+        endpoint: "https://fcm.googleapis.com/fcm/send/rate-limited",
+        ...keys,
+      }),
+    });
+    const stub = env.USER_HUB.getByName(hub);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO push_wake_budget (id, window_started_at, wake_count)
+          VALUES (1, ?, ?)`,
+        Date.now(),
+        MAX_PUSH_WAKES_PER_WINDOW,
+      );
+    });
+
+    const outbound = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", outbound);
+    try {
+      const wake = await api(`/api/push/wake?hub=${hub}`, {
+        method: "POST",
+        body: JSON.stringify({ kind: "sudo", id: "too-many" }),
+      });
+      expect(wake.status).toBe(429);
+      expect(wake.body.skipped).toBe("rate_limited");
+      expect(outbound).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shares a deployment-wide wake budget across hubs", async () => {
+    const firstHub = nextHub();
+    const secondHub = nextHub();
+    const keys = await validPushSubscriptionKeys();
+    for (const [hub, device] of [[firstHub, "first"], [secondHub, "second"]] as const) {
+      await api(`/api/push/subscribe?hub=${hub}`, {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: `https://fcm.googleapis.com/fcm/send/global-${device}`,
+          ...keys,
+        }),
+      });
+    }
+
+    const limiter = env.PUSH_RATE_LIMIT.getByName("global");
+    await runInDurableObject(limiter, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO push_wake_budget (id, window_started_at, wake_count)
+          VALUES (1, ?, ?)
+          ON CONFLICT (id) DO UPDATE SET
+            window_started_at = excluded.window_started_at,
+            wake_count = excluded.wake_count`,
+        Date.now(),
+        MAX_GLOBAL_PUSH_WAKES_PER_WINDOW - 1,
+      );
+    });
+
+    const outbound = vi.fn(async () => new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", outbound);
+    try {
+      const allowed = await api(`/api/push/wake?hub=${firstHub}`, {
+        method: "POST",
+        body: JSON.stringify({ kind: "notification", id: "last-permit" }),
+      });
+      expect(allowed.body.sent).toBe(1);
+
+      const blocked = await api(`/api/push/wake?hub=${secondHub}`, {
+        method: "POST",
+        body: JSON.stringify({ kind: "notification", id: "rotated-hub" }),
+      });
+      expect(blocked.status).toBe(429);
+      expect(blocked.body.skipped).toBe("rate_limited");
+      expect(outbound).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      await runInDurableObject(limiter, async (_instance, state) => {
+        state.storage.sql.exec("DELETE FROM push_wake_budget WHERE id = 1");
+      });
+    }
   });
 });
 

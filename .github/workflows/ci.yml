@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  rust:
+    name: Rust workspace tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --no-fail-fast
+
+  worker:
+    name: Cloudflare Worker tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+      - name: Generate ephemeral test VAPID keys
+        run: |
+          node -e '
+          const crypto = require("crypto");
+          const fs = require("fs");
+          const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+          const pub = publicKey.export({ format: "jwk" });
+          const rawPub = Buffer.concat([Buffer.from([4]), Buffer.from(pub.x, "base64url"), Buffer.from(pub.y, "base64url")]).toString("base64url");
+          const pkcs8Priv = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+          fs.writeFileSync(".dev.vars.test", `VAPID_PUBLIC_KEY=${rawPub}\nVAPID_PRIVATE_KEY=${pkcs8Priv}\nVAPID_SUBJECT=mailto:ci@example.com\n`);
+          '
+      - run: npm test

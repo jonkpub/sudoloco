@@ -42,7 +42,7 @@ helper together to use this flow.
 `sudoloco` separates **live authority** from **background reachability** using two communication paths. The phone must trust the origin serving the PWA.
 
 1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`sudo-touchd`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
-2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. The Worker checks separate relay credentials. Only the host verifies sudo decisions.
+2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare; PWA code cannot turn a pairing bearer into authority without local host fingerprint confirmation.**
 
 ```text
 +-------------------------------------------------------------------------+
@@ -57,7 +57,7 @@ helper together to use this flow.
 | Cloudflare Worker + UserHubDO    |        | Linux Host (root)           |
 | - Static Rune WASM PWA           |        | sudo-touchd                 |
 | - WebSocket Hibernation fanout   |        | - Owns pam.sock (0600)      |
-| - E2EE Audit Chain & Feeds       |        | - Owns agent.sock (0660)    |
+| - E2EE Audit Chain & Feeds       |        | - Owns agent/vault sockets  |
 | - Synced Encrypted Rules         |        | - Verifies WebAuthn ES256   |
 | - Optional R2 Encrypted Archive  |        | - LRU Skip-R2 Cache         |
 | - NO /api/approve or /api/auth   |        | - Offline Fail-Fast (<1s)   |
@@ -82,7 +82,7 @@ helper together to use this flow.
 | Crate | Binary | Runs as | Responsibility |
 | --- | --- | --- | --- |
 | `crates/pam-helper` | `sudo-touch-pam` | `pam_exec` | Captures `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, and 5-ancestor `process_chain`; queries `/run/sudo-touch/pam.sock` (`0600`); exits `0` only on `{ approved: true }`. |
-| `crates/daemon` | `sudo-touchd` | `root` | Authority root owning `pam.sock`, `agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
+| `crates/daemon` | `sudo-touchd` | `root` | Authority root owning `pam.sock`, advisory `agent.sock`, dedicated `vault-agent.sock`, and `/var/lib/sudo-touch/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
 | `crates/agent` | `sudo-touch-agent` | desktop user | Passively monitors `org.freedesktop.Notifications` via D-Bus, filters muted apps locally, captures Hyprland/`grim` frames with secret-manager blocking, and bridges optional `--features deadbolt-plugin`. |
 | `crates/policy` | library | daemon, agent, PWA | `#![forbid(unsafe_code)]` PsychoScript sandbox (`150ms` CPU, `4 MiB` heap, `32 KiB` output caps), `ForbiddenAutoAllow` guard, and `vm-gate` suspend/resume. |
 | `crates/app` | `app_bg.wasm` | Browser PWA | Single-codebase **Rune** UI + `iroh` 1.7 WASM (`tls-ring`) + native `headless_preview`. |
@@ -119,6 +119,7 @@ A host joining with an existing local audit chain registers its last sequence an
 
 - Activity connects to each paired device and requests up to 100 notifications and 100 signed decisions per host on reconnect. The app keeps the newest 200 combined rows. Hosts decrypt their own history and return it over iroh. A fresh launch needs each host online to restore its rows. Read markers are local to the current session.
 - Desktop controls manage host settings. The phone displays the host configuration at connection time. The policy editor runs local previews.
+- Pairing requires out-of-band host confirmation of the device's authenticated `NodeID`, credential ID, and canonical P-256 passkey fingerprint on the host's controlling terminal (`sudo sudo-touchd pair`).
 - The [Omarchy widget](desktop-plugin/jon.sudoloco/README.md) needs access to the v2 CLI. With root-only state, use the terminal QR command. The widget reports unavailable status when access fails.
 - The optional vault opens a time-limited session. Enter a `deadbolt://item/field` reference to request a masked field from an unlocked host vault.
 - The edge check returns a dry run unless an isolated sandbox backend is configured. VM gate resume is experimental.
@@ -134,6 +135,8 @@ Configure `/etc/sudo-touch/env` (or systemd drop-ins) as needed:
 | `SUDO_TOUCH_DATA_DIR` | `sudo-touchd` | `/var/lib/sudo-touch` | Directory storing `state.json` (`0600`) |
 | `SUDO_TOUCH_SOCKET` | `sudo-touchd`, `sudo-touch-pam` | `/run/sudo-touch/pam.sock` | Root-owned PAM approval Unix socket (`0600`) |
 | `SUDO_TOUCH_AGENT_SOCKET` | `sudo-touchd`, `sudo-touch-agent` | `/run/sudo-touch/agent.sock` | Advisory context & notification Unix socket (`0660`) |
+| `SUDO_TOUCH_VAULT_AGENT_SOCKET` | `sudo-touchd`, `sudo-touch-agent` | `/run/sudo-touch/vault-agent.sock` | Dedicated single-client vault broker socket (`0660`) |
+| `SUDO_TOUCH_AGENT_UID` | `sudo-touchd` | daemon UID; installer pins desktop user | Numeric desktop-agent UID accepted on the advisory and vault broker sockets |
 | `SUDO_TOUCH_HOSTNAME` | `sudo-touchd` | system hostname | Override display hostname for audit & feed cards |
 | `SUDO_TOUCH_DISARMED` | `sudo-touchd` | `false` | Immediately fall back to local PAM auth without remote prompt |
 | `SUDO_TOUCH_VOXL_WS` | `sudo-touch-agent` | unset | Loopback WebSocket URL for optional local `voxl-server` capture |
