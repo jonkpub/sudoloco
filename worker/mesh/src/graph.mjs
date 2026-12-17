@@ -299,6 +299,48 @@ export function active(w, node, grant, at) {
   );
   return task;
 }
+const cancellationDetailReserved = new Set([
+  "id",
+  "at",
+  "actor",
+  "type",
+  "taskId",
+  "prevHash",
+  "detailDigest",
+  "eventHash",
+  "redacted",
+]);
+export function acknowledgeCancellation(w, node, taskId, at, detail = {}) {
+  const task = w.tasks.find((t) => t.id === taskId);
+  check(task, 404, "Unknown task");
+  check(task.status === "cancelled", 409, "Task not cancelled");
+  check(task.node === node, 403, "Node does not own task");
+  check(
+    detail && typeof detail === "object" && !Array.isArray(detail),
+    400,
+    "Invalid cancellation detail",
+  );
+  if (task.cancelAckAt !== undefined) return task;
+  task.executionUnconfirmed = false;
+  task.cancelAckAt = at;
+  const extra = {};
+  for (const [key, value] of Object.entries(detail)) {
+    if (!cancellationDetailReserved.has(key) && value !== undefined)
+      extra[key] = value;
+  }
+  event(w, task, at, "node/" + node, "cancellation_acknowledged", extra);
+  return task;
+}
+export function getCancellationReport(w) {
+  const cancelled = w.tasks.filter((t) => t.status === "cancelled");
+  return {
+    cancelledTasks: cancelled.length,
+    acknowledged: cancelled.filter((t) => t.cancelAckAt !== undefined).length,
+    unreachableDescendants: cancelled
+      .filter((t) => t.executionUnconfirmed === true)
+      .map((t) => t.id),
+  };
+}
 export function complete(w, node, body, at) {
   const task = active(w, node, body.grant, at);
   check(typeof body.ok === "boolean", 400, "Missing completion status");

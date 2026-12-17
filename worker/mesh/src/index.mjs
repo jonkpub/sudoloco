@@ -13,17 +13,21 @@ import {
 } from "./nodes.mjs";
 import { DurableObject } from "cloudflare:workers";
 import {
+  acknowledgeCancellation,
   active,
   check,
   claim,
   complete,
   createGraph,
+  getCancellationReport,
   Problem,
   publicTask,
   review,
   settle,
   validId,
 } from "./graph.mjs";
+import { exportRedactedHistory } from "./history.mjs";
+import { sliceProgressEvents } from "./planner.mjs";
 
 import { digest, receipt, signature, same } from "./crypto.mjs";
 import {
@@ -329,6 +333,10 @@ export class CoordinatorDO extends DurableObject {
         complete(w, node, body, now);
         result = { accepted: true };
       }
+      if (op === "cancel-ack") {
+        acknowledgeCancellation(w, node, taskId, now, body?.detail ?? {});
+        result = getCancellationReport(w);
+      }
       settle(w, now);
       if (action === "comment")
         check(
@@ -494,6 +502,15 @@ export class CoordinatorDO extends DurableObject {
           "Unknown task",
         );
         result = await this.mirror(w, command.taskId).snapshot();
+      }
+      if (op === "history") {
+        return { data: await exportRedactedHistory(w) };
+      }
+      if (op === "progress") {
+        return { data: sliceProgressEvents(w, command.query ?? {}) };
+      }
+      if (op === "cancellations") {
+        return { data: getCancellationReport(w) };
       }
       if (op === "relay")
         return {
@@ -683,7 +700,7 @@ async function api(request, env, path) {
     actor = "reviewer";
     if (post) verifiedBody = data.body;
   }
-  const nodeRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/(claim|complete)$/);
+  const nodeRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/(claim|complete|cancel-ack)$/);
   const nodeCheckinRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/checkin$/);
   const nodeRevokeRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/revoke$/);
   const transferRoute = path.match(
@@ -773,7 +790,7 @@ async function api(request, env, path) {
       "Node authentication required",
     );
     const body = await json(request);
-    command = { op, node, id: body.workflowId, body };
+    command = { op, node, id: body.workflowId, taskId: body.taskId, body };
     await registry(env).seen(node);
   } else {
     check(actor, 401, "Authentication required");
@@ -814,25 +831,48 @@ async function api(request, env, path) {
         enrolledNodes,
       };
     } else {
-      const match = path.match(
-        /^\/v1\/workflows\/([\w-]+)(?:\/tasks\/([\w-]+))?(?:\/(approve|deny|cancel|comment))?$/,
+      const wfSub = path.match(
+        /^\/v1\/workflows\/([\w-]+)\/(history|progress|cancellations)$/,
       );
-      check(match, 404, "Unknown route");
-      const [, id, taskId, action] = match;
-      check(
-        (get && !action) || (post && action && (taskId || action === "cancel")),
-        405,
-        "Unsupported request",
-      );
-      command = {
-        op: post ? "review" : taskId ? "mirror" : "read",
-        passkey: verifiedBody !== undefined,
-        id,
-        actor,
-        taskId,
-        action,
-        body: post ? (verifiedBody ?? (await json(request))) : null,
-      };
+      if (get && wfSub) {
+        const [, id, sub] = wfSub;
+        const url = new URL(request.url);
+        const query =
+          sub === "progress"
+            ? {
+                ...(url.searchParams.has("cursor")
+                  ? { cursor: Number(url.searchParams.get("cursor")) }
+                  : {}),
+                ...(url.searchParams.has("limit")
+                  ? { limit: Number(url.searchParams.get("limit")) }
+                  : {}),
+                ...(url.searchParams.has("staleAfterMs")
+                  ? { staleAfterMs: Number(url.searchParams.get("staleAfterMs")) }
+                  : {}),
+              }
+            : undefined;
+        command = { op: sub, id, query };
+      } else {
+        const match = path.match(
+          /^\/v1\/workflows\/([\w-]+)(?:\/tasks\/([\w-]+))?(?:\/(approve|deny|cancel|comment))?$/,
+        );
+        check(match, 404, "Unknown route");
+        const [, id, taskId, action] = match;
+        check(
+          (get && !action) || (post && action && (taskId || action === "cancel")),
+          405,
+          "Unsupported request",
+        );
+        command = {
+          op: post ? "review" : taskId ? "mirror" : "read",
+          passkey: verifiedBody !== undefined,
+          id,
+          actor,
+          taskId,
+          action,
+          body: post ? (verifiedBody ?? (await json(request))) : null,
+        };
+      }
     }
   }
   check(

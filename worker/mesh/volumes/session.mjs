@@ -80,7 +80,19 @@ function parseEntries(text) {
 // viewer would evict the previous reader and stall detached jobs on PTY credit.
 const MAX_SHELLS = 4;
 const HISTORY = 16384;
+const HANDOVER_CONTEXT = 4096;
 const CONTROL_MS = 120000;
+function isAgentPeer(peer) {
+  return (
+    peer?.kind === "agent" ||
+    peer?.role === "agent" ||
+    peer?.actor === "agent" ||
+    peer?.type === "agent" ||
+    peer?.operator === "agent" ||
+    peer?.isAgent === true ||
+    peer?.agent === true
+  );
+}
 export async function createSession(
   kernel,
   bootPeer,
@@ -129,6 +141,7 @@ export async function createSession(
   function writer(t, peer) {
     return (
       !!t &&
+      !(t.agentPaused && isAgentPeer(peer)) &&
       t.owner === peer &&
       t.until > Date.now() &&
       allowed(peer, "terminal.read") &&
@@ -189,19 +202,19 @@ export async function createSession(
     t.owner = null;
     t.until = 0;
   }
-  function claim(t, peer, explicit = true, until = Date.now() + leaseMs) {
+  function lease(t, peer, explicit, until) {
     if (until <= Date.now()) return false;
     if (
       !allowed(peer, "terminal.input") ||
       (explicit && !allowed(peer, "terminal.control"))
     )
       return false;
-    if (t.owner && writer(t, t.owner)) return false;
-    release(t, t.owner);
+    clearTimeout(t.timer);
     t.owner = peer;
     t.explicit = explicit;
     t.resume = null;
     t.until = until;
+    t.operator = isAgentPeer(peer) ? "agent" : "human";
     t.timer = setTimeout(
       () => {
         if (t.owner !== peer || stopped) return;
@@ -211,6 +224,25 @@ export async function createSession(
       Math.max(0, until - Date.now()),
     );
     return true;
+  }
+  function claim(t, peer, explicit = true, until = Date.now() + leaseMs) {
+    if (until <= Date.now()) return false;
+    if (isAgentPeer(peer) && t.agentPaused) return false;
+    if (
+      !allowed(peer, "terminal.input") ||
+      (explicit && !allowed(peer, "terminal.control"))
+    )
+      return false;
+    if (t.owner && writer(t, t.owner)) return false;
+    release(t, t.owner);
+    return lease(t, peer, explicit, until);
+  }
+  function notifyHandover(t, event, target) {
+    for (const [peer, view] of peers) {
+      if (view.shell !== t || (target && peer !== target)) continue;
+      if (!allowed(peer, "terminal.read")) continue;
+      send(peer, event, "terminal.read");
+    }
   }
   function publish(resetPeer) {
     const attached = [...peers.values()];
@@ -241,6 +273,11 @@ export async function createSession(
           items,
           control,
           until: t?.until ?? 0,
+          agentPaused: !!t?.agentPaused,
+          handoverSeq: t?.handoverSeq ?? 0,
+          operator: t?.owner
+            ? (t.operator ?? (isAgentPeer(t.owner) ? "agent" : "human"))
+            : null,
           reset,
           spawn:
             shells.size < MAX_SHELLS &&
@@ -249,7 +286,8 @@ export async function createSession(
           input: allowed(peer, "terminal.input"),
           claim:
             allowed(peer, "terminal.control") &&
-            allowed(peer, "terminal.input"),
+            allowed(peer, "terminal.input") &&
+            !(isAgentPeer(peer) && t?.agentPaused),
           resize: allowed(peer, "terminal.resize"),
         },
         "terminal.read",
@@ -308,6 +346,7 @@ export async function createSession(
           });
           if (!data) continue;
           t.history = (t.history + data).slice(-HISTORY);
+          t.outputSeq += data.length;
           for (const [peer, view] of peers)
             if (view.shell === t)
               send(peer, { type: "output", id: t.id, data }, "terminal.read");
@@ -371,6 +410,13 @@ export async function createSession(
       resume: null,
       owner: null,
       until: 0,
+      operator: null,
+      outputSeq: 0,
+      takeoverSeq: 0,
+      handoverSeq: 0,
+      agentPaused: false,
+      pausedAgent: null,
+      pausedAgentExplicit: true,
     };
     shells.set(t.id, t);
     outputLoop(t).catch(() => {});
@@ -429,8 +475,110 @@ export async function createSession(
             release(t, peer);
           }
           return publish();
+        case "takeover":
+        case "handover":
+        case "agent_pause": {
+          if (!current()) throw Error();
+          await gate(peer, "terminal.claim", { explicit: true });
+          if (
+            !shells.has(t.id) ||
+            isAgentPeer(peer) ||
+            !t.owner ||
+            !writer(t, t.owner) ||
+            !isAgentPeer(t.owner)
+          )
+            throw Error();
+          t.handoverSeq += 1;
+          const seq = t.handoverSeq;
+          const previous = t.owner;
+          const explicit = t.explicit;
+          release(t, previous);
+          t.pausedAgent = previous;
+          t.pausedAgentExplicit = explicit;
+          t.agentPaused = true;
+          t.takeoverSeq = t.outputSeq;
+          if (!lease(t, peer, true, Date.now() + leaseMs)) throw Error();
+          publish();
+          notifyHandover(t, {
+            type: "handover",
+            id: t.id,
+            shellId: t.id,
+            phase: "takeover",
+            from: "agent",
+            to: "human",
+            agentPaused: true,
+            handoverSeq: seq,
+          });
+          return;
+        }
+        case "handback":
+        case "agent_resume":
+        case "resume": {
+          if (!current()) throw Error();
+          await gate(peer, "terminal.claim", { explicit: true });
+          if (
+            !shells.has(t.id) ||
+            isAgentPeer(peer) ||
+            !t.agentPaused ||
+            !writer(t, peer)
+          )
+            throw Error();
+          const agent = t.pausedAgent;
+          const agentView = agent && peers.get(agent);
+          const explicit = t.pausedAgentExplicit !== false;
+          if (
+            !agent ||
+            !agentView ||
+            agentView.shell !== t ||
+            !allowed(agent, "terminal.read") ||
+            !allowed(agent, "terminal.input") ||
+            (explicit && !allowed(agent, "terminal.control"))
+          )
+            throw Error();
+          const since = Math.max(0, t.outputSeq - t.takeoverSeq);
+          const recent = since
+            ? t.history.slice(-Math.min(t.history.length, since))
+            : "";
+          const tail = recent.slice(-HANDOVER_CONTEXT);
+          const truncated = recent.length > HANDOVER_CONTEXT;
+          const seq = t.handoverSeq;
+          release(t, peer);
+          t.agentPaused = false;
+          if (!lease(t, agent, explicit, Date.now() + leaseMs)) throw Error();
+          t.pausedAgent = null;
+          t.takeoverSeq = t.outputSeq;
+          publish();
+          notifyHandover(t, {
+            type: "handover",
+            id: t.id,
+            shellId: t.id,
+            phase: "handback",
+            from: "human",
+            to: "agent",
+            agentPaused: false,
+            handoverSeq: seq,
+          });
+          send(
+            agent,
+            {
+              type: "context_refresh",
+              id: t.id,
+              shellId: t.id,
+              handoverSeq: seq,
+              tail,
+              truncated,
+            },
+            "terminal.read",
+          );
+          return;
+        }
         case "input":
-          if (!current() || typeof m.data !== "string" || m.data.length > 4096)
+          if (
+            !current() ||
+            typeof m.data !== "string" ||
+            m.data.length > 4096 ||
+            (isAgentPeer(peer) && t.agentPaused)
+          )
             throw Error();
           await gate(peer, "terminal.input", {
             t,

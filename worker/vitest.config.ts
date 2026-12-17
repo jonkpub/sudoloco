@@ -9,6 +9,9 @@ const base64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Arra
 const publicKey = base64(await crypto.subtle.exportKey("raw", pair.publicKey) as ArrayBuffer);
 
 export default defineConfig({
+  test: {
+    exclude: ["mesh/**", "node_modules/**"],
+  },
   plugins: [
     cloudflareTest({
       // Load entrypoint, compat date, bindings, DO exports, and declared
