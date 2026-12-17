@@ -1,4 +1,5 @@
 import type { UserHubDO } from "./hub_do.ts";
+import type { PushRateLimitDO } from "./push_rate_limit_do.ts";
 
 /**
  * Bindings for the sudo-touch control & history plane.
@@ -11,6 +12,8 @@ import type { UserHubDO } from "./hub_do.ts";
 export interface Env {
   /** Per-user hub: SQLite audit log, notifications, rules, push subs. */
   USER_HUB: DurableObjectNamespace<UserHubDO>;
+  /** One deployment-wide budget that cannot be bypassed with alternate hubs. */
+  PUSH_RATE_LIMIT: DurableObjectNamespace<PushRateLimitDO>;
   /** Opaque encrypted screenshot blobs (`screenshots/<host_id>/<id>.enc`). */
   SCREENSHOTS_R2: R2Bucket;
   /** Static PWA assets served from ../dist/web. */

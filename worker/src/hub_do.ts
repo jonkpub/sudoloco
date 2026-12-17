@@ -11,7 +11,19 @@ import type {
   TransferOffer,
 } from "./wire.ts";
 import { jsonError } from "./http.ts";
-import { buildWakePayload, sendWebPush, type VapidKeys } from "./webpush.ts";
+import {
+  buildWakePayload,
+  isValidSubscriptionKeys,
+  parseWebPushEndpoint,
+  sendWebPush,
+  type VapidKeys,
+} from "./webpush.ts";
+
+export const MAX_PUSH_SUBSCRIPTIONS = 8;
+export const MAX_PUSH_WAKES_PER_WINDOW = 12;
+export const PUSH_WAKE_WINDOW_MS = 60_000;
+const PUSH_FANOUT_CONCURRENCY = 4;
+const GLOBAL_PUSH_RATE_LIMITER = "global";
 
 /** SQLite row shapes (values storable via the SQL API: string | number | ArrayBuffer | null). */
 type AuditDbRow = {
@@ -98,6 +110,13 @@ export class UserHubDO extends DurableObject<Env> {
           p256dh     TEXT NOT NULL,
           auth       TEXT NOT NULL,
           created_at INTEGER NOT NULL
+        )
+      `);
+      sql.exec(`
+        CREATE TABLE IF NOT EXISTS push_wake_budget (
+          id                INTEGER PRIMARY KEY CHECK (id = 1),
+          window_started_at INTEGER NOT NULL,
+          wake_count        INTEGER NOT NULL
         )
       `);
       sql.exec(`
@@ -591,16 +610,38 @@ export class UserHubDO extends DurableObject<Env> {
   // Blind Web Push wakeups
   // -----------------------------------------------------------------------
 
-  async savePushSubscription(subscription: PushSubscriptionInput): Promise<void> {
+  async savePushSubscription(
+    subscription: PushSubscriptionInput,
+  ): Promise<"saved" | "invalid_subscription" | "limit_reached"> {
+    const endpoint = parseWebPushEndpoint(subscription.endpoint);
+    if (!endpoint || !isValidSubscriptionKeys(subscription)) return "invalid_subscription";
+
+    const sql = this.ctx.storage.sql;
+    const existing = sql
+      .exec<{ found: number }>(
+        "SELECT 1 AS found FROM push_subscriptions WHERE endpoint = ? LIMIT 1",
+        endpoint.href,
+      )
+      .toArray()[0];
+    if (!existing) {
+      const { subscription_count } = sql
+        .exec<{ subscription_count: number }>(
+          "SELECT COUNT(*) AS subscription_count FROM push_subscriptions",
+        )
+        .one();
+      if (subscription_count >= MAX_PUSH_SUBSCRIPTIONS) return "limit_reached";
+    }
+
     this.ctx.storage.sql.exec(
       `INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth`,
-      subscription.endpoint,
+      endpoint.href,
       subscription.p256dh,
       subscription.auth,
       Date.now(),
     );
+    return "saved";
   }
 
   private vapidKeys(): VapidKeys | null {
@@ -611,6 +652,32 @@ export class UserHubDO extends DurableObject<Env> {
     return { publicKeyB64url: publicKey, privateKeyB64: privateKey, subject };
   }
 
+  private consumePushWakePermit(): boolean {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const row = sql
+      .exec<{ window_started_at: number; wake_count: number }>(
+        "SELECT window_started_at, wake_count FROM push_wake_budget WHERE id = 1",
+      )
+      .toArray()[0];
+
+    if (!row || now < row.window_started_at || now - row.window_started_at >= PUSH_WAKE_WINDOW_MS) {
+      sql.exec(
+        `INSERT INTO push_wake_budget (id, window_started_at, wake_count)
+          VALUES (1, ?, 1)
+          ON CONFLICT (id) DO UPDATE SET
+            window_started_at = excluded.window_started_at,
+            wake_count = excluded.wake_count`,
+        now,
+      );
+      return true;
+    }
+
+    if (row.wake_count >= MAX_PUSH_WAKES_PER_WINDOW) return false;
+    sql.exec("UPDATE push_wake_budget SET wake_count = wake_count + 1 WHERE id = 1");
+    return true;
+  }
+
   /**
    * Fire a blind wake at every subscription: `{ type: "wake", kind, id }`,
    * E2EE-encrypted for the push service per RFC 8291. No commands, no
@@ -618,39 +685,87 @@ export class UserHubDO extends DurableObject<Env> {
    * Dead subscriptions (404/410) are pruned.
    */
   async pushWake(kind: "sudo" | "notification", id: string): Promise<PushWakeStats> {
-    const subscriptions = this.ctx.storage.sql
+    const sql = this.ctx.storage.sql;
+    const { subscription_count } = sql
+      .exec<{ subscription_count: number }>(
+        "SELECT COUNT(*) AS subscription_count FROM push_subscriptions",
+      )
+      .one();
+    let removed = Math.max(0, subscription_count - MAX_PUSH_SUBSCRIPTIONS);
+    if (removed > 0) {
+      // Existing deployments may contain rows created before the cap. Keep
+      // the newest bounded set and explicitly remove the unsafe overflow.
+      sql.exec(
+        `DELETE FROM push_subscriptions WHERE endpoint IN (
+          SELECT endpoint FROM push_subscriptions ORDER BY created_at ASC LIMIT ?
+        )`,
+        removed,
+      );
+    }
+
+    const stored = sql
       .exec<{ endpoint: string; p256dh: string; auth: string }>(
-        "SELECT endpoint, p256dh, auth FROM push_subscriptions",
+        `SELECT endpoint, p256dh, auth FROM push_subscriptions
+          ORDER BY created_at DESC LIMIT ?`,
+        MAX_PUSH_SUBSCRIPTIONS,
       )
       .toArray();
-    if (subscriptions.length === 0) return { sent: 0, removed: 0, failed: 0, skipped: "no_subscriptions" };
+    const subscriptions = stored.filter((subscription) => {
+      if (
+        parseWebPushEndpoint(subscription.endpoint) &&
+        isValidSubscriptionKeys(subscription)
+      ) {
+        return true;
+      }
+      sql.exec("DELETE FROM push_subscriptions WHERE endpoint = ?", subscription.endpoint);
+      removed++;
+      return false;
+    });
+    if (subscriptions.length === 0) {
+      return { sent: 0, removed, failed: 0, skipped: "no_subscriptions" };
+    }
 
     const vapid = this.vapidKeys();
-    if (!vapid) return { sent: 0, removed: 0, failed: 0, skipped: "vapid_not_configured" };
+    if (!vapid) return { sent: 0, removed, failed: 0, skipped: "vapid_not_configured" };
+
+    if (!this.consumePushWakePermit()) {
+      return { sent: 0, removed, failed: 0, skipped: "rate_limited" };
+    }
+    const globalLimiter = this.env.PUSH_RATE_LIMIT.getByName(GLOBAL_PUSH_RATE_LIMITER);
+    if (!(await globalLimiter.acquireWakePermit())) {
+      return { sent: 0, removed, failed: 0, skipped: "rate_limited" };
+    }
 
     const payload = buildWakePayload(kind, id);
     let sent = 0;
-    let removed = 0;
     let failed = 0;
-    for (const sub of subscriptions) {
-      try {
-        const { status } = await sendWebPush(
-          sub.endpoint,
-          { p256dh: sub.p256dh, auth: sub.auth },
-          payload,
-          vapid,
-          { ttlSeconds: 30, urgency: "high" },
-        );
-        if (status >= 200 && status < 300) {
+    for (let offset = 0; offset < subscriptions.length; offset += PUSH_FANOUT_CONCURRENCY) {
+      const batch = subscriptions.slice(offset, offset + PUSH_FANOUT_CONCURRENCY);
+      const outcomes = await Promise.all(
+        batch.map(async (sub) => {
+          try {
+            const { status } = await sendWebPush(
+              sub.endpoint,
+              { p256dh: sub.p256dh, auth: sub.auth },
+              payload,
+              vapid,
+              { ttlSeconds: 30, urgency: "high" },
+            );
+            return { sub, status };
+          } catch {
+            return { sub, status: null };
+          }
+        }),
+      );
+      for (const { sub, status } of outcomes) {
+        if (status != null && status >= 200 && status < 300) {
           sent++;
         } else if (status === 404 || status === 410) {
-          this.ctx.storage.sql.exec("DELETE FROM push_subscriptions WHERE endpoint = ?", sub.endpoint);
+          sql.exec("DELETE FROM push_subscriptions WHERE endpoint = ?", sub.endpoint);
           removed++;
         } else {
           failed++;
         }
-      } catch {
-        failed++;
       }
     }
     return { sent, removed, failed };
