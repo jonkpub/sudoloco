@@ -29,8 +29,9 @@
 //!    sandboxed interpreter and may override the static app rules, always
 //!    falling back to them on any script error.
 //! 6. **Optionally bridges vault RPCs** behind the `deadbolt-plugin` cargo
-//!    feature (off by default), invoking the local `deadbolt` CLI with
-//!    secrets passed only over stdin, never in argv.
+//!    feature (off by default) over the dedicated, single-client
+//!    `vault-agent.sock`, invoking the local `deadbolt` CLI with secrets
+//!    passed only over stdin, never in argv.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -119,6 +120,9 @@ async fn main() {
 
     // IPC client toward the root daemon; reconnects forever.
     tokio::spawn(ipc::run_session_loop(state.clone(), out_tx.clone(), out_rx));
+
+    // Vault traffic is isolated from the multi-client advisory agent bus.
+    tokio::spawn(ipc::run_vault_session_loop());
 
     // Passive notification mirroring; runs until the process is stopped.
     if let Err(err) = dbus_monitor::run(state, out_tx).await {

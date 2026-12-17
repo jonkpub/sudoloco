@@ -1,8 +1,9 @@
 //! sudo-touchd — the root daemon of sudo-touch-v2.
 //!
-//! Owns the two local Unix sockets (`pam.sock` 0600, `agent.sock` 0660), the
-//! persisted host state (`state.json` 0600), the `iroh` direct-device plane
-//! (ALPN `/sudo-touch/1`), and the E2EE control plane uplink to the Cloudflare
+//! Owns the local Unix sockets (`pam.sock` 0600, advisory `agent.sock` 0660,
+//! and single-client `vault-agent.sock` 0660), the persisted host state
+//! (`state.json` 0600), the `iroh` direct-device plane (ALPN
+//! `/sudo-touch/1`), and the E2EE control plane uplink to the Cloudflare
 //! Worker. See `ARCHITECTURE.md` for the full two-plane security contract:
 //!
 //! - `sudo` approvals are ONLY ever granted through a WebAuthn assertion
