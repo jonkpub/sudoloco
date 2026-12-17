@@ -148,7 +148,11 @@ export function createDisplaySession({
   function revoke(peer) {
     if (peer === undefined) {
       let count = 0;
-      for (const p of [...viewers.keys()]) if (detach(p)) count++;
+      for (const p of [...viewers.keys()]) {
+        if (p && (typeof p === "object" || typeof p === "function"))
+          revoked.add(p);
+        if (detach(p)) count++;
+      }
       return count;
     }
     if (peer && (typeof peer === "object" || typeof peer === "function"))
@@ -295,6 +299,7 @@ export function createDisplaySession({
     },
     attach,
     attachViewer: attach,
+    hasViewer: (peer) => viewers.has(peer),
     detach,
     detachViewer: detach,
     revoke,

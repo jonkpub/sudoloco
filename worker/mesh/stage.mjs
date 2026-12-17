@@ -52,6 +52,13 @@ export async function stage(cwd, ids, settings = {}) {
     "history.mjs",
     "planner.mjs",
     "policy.mjs",
+    "budgets.mjs",
+    "checkpoints.mjs",
+    "speculative.mjs",
+    "streams.mjs",
+    "governance.mjs",
+    "attestation.mjs",
+    "relay.mjs",
   ]) {
     await copyFile(source("src/" + name), join(cwd, "src", name));
   }

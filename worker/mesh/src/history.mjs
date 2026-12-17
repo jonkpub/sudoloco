@@ -17,7 +17,16 @@ const sensitiveKeys = new Set([
   "signature",
   "secret",
   "ticket",
+  "password",
+  "passphrase",
+  "credential",
+  "apiKey",
+  "authorization",
+  "cookie",
+  "privateKey",
 ]);
+
+const forbiddenKeys = new Set(["__proto__", "constructor", "prototype"]);
 
 const chainFields = new Set([
   "prevHash",
@@ -29,8 +38,9 @@ const chainFields = new Set([
 function canonical(value) {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(canonical);
-  const result = {};
+  const result = Object.create(null);
   for (const key of Object.keys(value).sort()) {
+    if (forbiddenKeys.has(key)) continue;
     const item = value[key];
     if (item !== undefined) result[key] = canonical(item);
   }

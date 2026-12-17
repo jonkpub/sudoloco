@@ -7,6 +7,7 @@ import {
   issueCapability,
   delegateCapability,
   enforceCapability,
+  validatePsychoScriptPolicy,
 } from "../src/policy.mjs";
 import { digest } from "../src/crypto.mjs";
 
@@ -1104,4 +1105,132 @@ test("delegateCapability validates the parent signature, expiry and lineage", as
   );
   assert.equal(stale.allowed, false);
   assert.equal(stale.reason, "policy-revision-mismatch");
+});
+
+// ---------- PsychoScript parity with crates/policy/src/lib.rs ----------
+
+test("validatePsychoScriptPolicy accepts valid routeNotification and evaluateSudo hooks", () => {
+  const valid = [
+    `function routeNotification(ctx) {
+      if (ctx.app === "Slack" && ctx.hour >= 22) return "mute";
+      if (ctx.summary.includes("DEPLOY")) return "priority";
+      return "normal";
+    }`,
+    `function evaluateSudo(ctx) {
+      if (ctx.command.includes("rm -rf /")) return "deny";
+      if (ctx.process_chain[0] === "antigravity") return "require_faceid_and_screenshot";
+      return "require_faceid";
+    }`,
+    `const routeNotification = (ctx) => ctx.urgency > 1 ? "priority" : "normal";`,
+    `const evaluateSudo = async function (ctx) { return "deny"; };`,
+    `routeNotification = (ctx) => "muted";`,
+    `// process and allow are only mentioned in comments
+    function routeNotification(ctx) {
+      const app = "process";
+      return app === ctx.app ? "normal" : "mute";
+    }`,
+  ];
+  for (const script of valid) {
+    const result = validatePsychoScriptPolicy(script);
+    assert.equal(result.valid, true, script);
+    assert.equal(result.reason, "ok");
+  }
+});
+
+test("validatePsychoScriptPolicy enforces size, non-empty and null-byte limits", () => {
+  for (const [input, reason] of [
+    [undefined, "invalid-script"],
+    [null, "invalid-script"],
+    [42, "invalid-script"],
+    ["", "empty-script"],
+    ["   \n\t  ", "empty-script"],
+    ["function routeNotification(){}\u0000", "null-byte"],
+    ["x".repeat(8193), "script-too-large"],
+    ["é".repeat(4097), "script-too-large"],
+  ]) {
+    const result = validatePsychoScriptPolicy(input);
+    assert.equal(result.valid, false);
+    assert.equal(result.reason, reason);
+  }
+  assert.equal(
+    validatePsychoScriptPolicy("function routeNotification(){}").valid,
+    true,
+  );
+  const hook = "function routeNotification(){}";
+  assert.equal(hook.length, 30);
+  assert.equal(validatePsychoScriptPolicy(hook, { maxBytes: 30 }).valid, true);
+  const capped = validatePsychoScriptPolicy(hook, { maxBytes: 29 });
+  assert.equal(capped.valid, false);
+  assert.equal(capped.reason, "script-too-large");
+  for (const badOptions of [null, "x", { maxBytes: 0 }, { maxBytes: -1 }, { maxBytes: 1.5 }]) {
+    const result = validatePsychoScriptPolicy(
+      "function routeNotification(){}",
+      badOptions,
+    );
+    assert.equal(result.valid, false);
+    assert.equal(result.reason, "invalid-options");
+  }
+});
+
+test("validatePsychoScriptPolicy requires a defined notification or sudo hook", () => {
+  for (const script of [
+    "return 'normal';",
+    "while (true) {}",
+    "function otherHook(ctx) { return 'deny'; }",
+    "const routeNotification = 42;",
+  ]) {
+    const result = validatePsychoScriptPolicy(script);
+    assert.equal(result.valid, false, script);
+    assert.equal(result.reason, "missing-hook");
+  }
+});
+
+test("validatePsychoScriptPolicy rejects ForbiddenAutoAllow tokens and outcomes", () => {
+  const forbidden = [
+    `function evaluateSudo(ctx) { return "allow"; }`,
+    `function evaluateSudo(ctx) { return 'ALLOW'; }`,
+    `function evaluateSudo(ctx) { return " allow "; }`,
+    `function evaluateSudo(ctx) { return "bypass"; }`,
+    `function evaluateSudo(ctx) { return "skip_auth"; }`,
+    `function evaluateSudo(ctx) { return "auto_approve"; }`,
+    `function routeNotification(ctx) { return "auto_approve"; }`,
+    `const OUTCOME = "allow"; function evaluateSudo() { return OUTCOME; }`,
+    `function evaluateSudo() { return "al\\u006cow"; }`,
+    `function evaluateSudo() { const bypass = true; return "deny"; }`,
+    `function evaluateSudo() { return \`allow\`; }`,
+  ];
+  for (const script of forbidden) {
+    const result = validatePsychoScriptPolicy(script);
+    assert.equal(result.valid, false, script);
+    assert.equal(result.reason, "forbidden-auto-allow", script);
+  }
+});
+
+test("validatePsychoScriptPolicy rejects forbidden host globals", () => {
+  const globals = [
+    "process",
+    "require",
+    "fetch",
+    "eval",
+    "Function",
+    "globalThis",
+    "Deno",
+    "Bun",
+  ];
+  for (const name of globals) {
+    for (const script of [
+      `function routeNotification(ctx) { return ${name}; }`,
+      `function evaluateSudo(ctx) { const x = ${name}.env; return "deny"; }`,
+      `function routeNotification() { return \`\${${name}} \`; }`,
+    ]) {
+      const result = validatePsychoScriptPolicy(script);
+      assert.equal(result.valid, false, `${name}: ${script}`);
+      assert.equal(result.reason, "forbidden-global", `${name}: ${script}`);
+    }
+  }
+  // Member lookups are not host globals.
+  const member = validatePsychoScriptPolicy(
+    `function routeNotification(ctx) { return ctx.process === 1 ? "mute" : "normal"; }`,
+  );
+  assert.equal(member.valid, true);
 });

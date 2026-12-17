@@ -26,6 +26,20 @@ const MATCH_OPERATORS = Object.freeze([
 const FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const HEX = /^[0-9a-f]+$/;
+const PSYCHO_MAX_BYTES = 8192;
+// Parity with crates/policy/src/lib.rs (pinned anomalyco/psychoscript):
+// forbidden auto-allow outcomes and host globals available in neither sandbox.
+const PSYCHO_FORBIDDEN_OUTCOMES = new Set([
+  "allow",
+  "bypass",
+  "skip_auth",
+  "auto_approve",
+]);
+const PSYCHO_FORBIDDEN_TOKEN = /\b(bypass|skip_auth|auto_approve)\b/i;
+const PSYCHO_FORBIDDEN_GLOBAL =
+  /(?<![.$\w])(process|require|fetch|eval|Function|globalThis|Deno|Bun)\b/;
+const PSYCHO_HOOK_DEFINITION =
+  /\b(?:async\s+)?function\s+(routeNotification|evaluateSudo)\b|\b(?:const|let|var)\s+(routeNotification|evaluateSudo)\s*=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)|\b(routeNotification|evaluateSudo)\s*=\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/;
 
 const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 const isHex = (value, length) =>
@@ -239,6 +253,135 @@ function validateRule(rule) {
     when = rule.when;
   }
   return { decision: rule.decision, reason, match, when };
+}
+
+// Separate code from comments and string literals so parity checks can look at
+// identifiers without being fooled by prose, and inspect literal outcomes
+// without treating string content as executable host access.
+function scanPsychoScript(source) {
+  const code = [];
+  const strings = [];
+  let i = 0;
+  const n = source.length;
+  function readString(quote) {
+    let value = "";
+    i += 1;
+    while (i < n) {
+      const c = source[i];
+      if (c === quote) {
+        i += 1;
+        break;
+      }
+      if (c === "\\") {
+        if (i + 1 >= n) {
+          i += 1;
+          break;
+        }
+        const e = source[i + 1];
+        if (e === "u" && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
+          value += String.fromCharCode(parseInt(source.slice(i + 2, i + 6), 16));
+          i += 6;
+        } else if (
+          e === "x" &&
+          /^[0-9a-fA-F]{2}$/.test(source.slice(i + 2, i + 4))
+        ) {
+          value += String.fromCharCode(parseInt(source.slice(i + 2, i + 4), 16));
+          i += 4;
+        } else {
+          const simple = {
+            n: "\n",
+            r: "\r",
+            t: "\t",
+            b: "\b",
+            f: "\f",
+            v: "\v",
+            "0": "\u0000",
+          };
+          value += own(simple, e) ? simple[e] : e;
+          i += 2;
+        }
+        continue;
+      }
+      if (quote === "`" && c === "$" && source[i + 1] === "{") {
+        i += 2;
+        scanCode(true);
+        continue;
+      }
+      value += c;
+      i += 1;
+    }
+    strings.push(value);
+  }
+  function scanCode(stopAtBrace) {
+    let depth = 0;
+    while (i < n) {
+      const c = source[i];
+      const next = source[i + 1];
+      if (stopAtBrace && c === "}" && depth === 0) {
+        i += 1;
+        return;
+      }
+      if (c === "{") depth += 1;
+      else if (c === "}" && depth > 0) depth -= 1;
+      if (c === "/" && next === "/") {
+        i += 2;
+        while (i < n && source[i] !== "\n" && source[i] !== "\r") i += 1;
+        code.push(" ");
+        continue;
+      }
+      if (c === "/" && next === "*") {
+        i += 2;
+        while (i < n && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+        i = Math.min(n, i + 2);
+        code.push(" ");
+        continue;
+      }
+      if (c === "'" || c === '"' || c === "`") {
+        readString(c);
+        code.push(" ");
+        continue;
+      }
+      code.push(c);
+      i += 1;
+    }
+  }
+  scanCode(false);
+  return { code: code.join(""), strings };
+}
+
+// Parity check for the Anomaly PsychoScript safety invariants enforced by
+// crates/policy/src/lib.rs: bounded non-empty source without null bytes, a
+// defined routeNotification or evaluateSudo hook, no ForbiddenAutoAllow
+// outcome/token, and no host FS/network globals.
+export function validatePsychoScriptPolicy(scriptSource, options = {}) {
+  const invalid = (reason) => ({ valid: false, reason });
+  try {
+    if (typeof scriptSource !== "string") return invalid("invalid-script");
+    const opts = options === undefined ? {} : options;
+    if (!isPlainObject(opts)) return invalid("invalid-options");
+    const maxBytes =
+      own(opts, "maxBytes") && opts.maxBytes !== undefined
+        ? opts.maxBytes
+        : PSYCHO_MAX_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+      return invalid("invalid-options");
+    if (scriptSource.includes("\u0000")) return invalid("null-byte");
+    if (scriptSource.trim().length === 0) return invalid("empty-script");
+    if (new TextEncoder().encode(scriptSource).length > maxBytes)
+      return invalid("script-too-large");
+    const { code, strings } = scanPsychoScript(scriptSource);
+    for (const value of strings) {
+      if (PSYCHO_FORBIDDEN_OUTCOMES.has(value.trim().toLowerCase()))
+        return invalid("forbidden-auto-allow");
+    }
+    if (PSYCHO_FORBIDDEN_TOKEN.test(code)) return invalid("forbidden-auto-allow");
+    if (/\ballow\b/i.test(code)) return invalid("forbidden-auto-allow");
+    if (PSYCHO_FORBIDDEN_GLOBAL.test(code)) return invalid("forbidden-global");
+    if (!PSYCHO_HOOK_DEFINITION.test(code)) return invalid("missing-hook");
+    return { valid: true, reason: "ok" };
+  } catch {
+    return invalid("invalid-script");
+  }
 }
 
 // FR-008: evaluate bounded declarative rules against a plain context.

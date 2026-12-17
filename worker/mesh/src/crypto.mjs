@@ -37,5 +37,13 @@ export function same(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
   const x = utf8(a),
     y = utf8(b);
-  return x.length === y.length && crypto.subtle.timingSafeEqual(x, y);
+  if (x.length === y.length && typeof crypto.subtle?.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(x, y);
+  }
+  let diff = x.length ^ y.length;
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  }
+  return diff === 0;
 }

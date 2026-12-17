@@ -265,21 +265,6 @@ impl Ctx {
         Ok(st.rules.clone())
     }
 
-    // A worker refresh can change preferences, but never replace the local
-    // policy. Publish only the durable result after a successful write.
-    fn save_worker_rules(&self, mut rules: NotificationRules) -> anyhow::Result<()> {
-        let mut st = self.state.lock().unwrap();
-        let _guard = state_lock(&self.state_path)?;
-        let mut current = state::State::load(&self.state_path)?;
-        anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
-        rules.policy_script = current.rules.policy_script;
-        current.rules = rules;
-        current.save(&self.state_path)?;
-        st.rules = current.rules;
-        self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
-        Ok(())
-    }
-
     fn persist_fields(&self) -> anyhow::Result<()> {
         let mut st = self.state.lock().unwrap();
         let _guard = state_lock(&self.state_path)?;

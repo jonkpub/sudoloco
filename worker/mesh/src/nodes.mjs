@@ -586,6 +586,14 @@ export function selectEligibleNode(candidates, criteria = {}, now = Date.now()) 
       rejected.push({ id: node.id, reason: "revoked" });
       continue;
     }
+    if (node.status && node.status !== "available") {
+      rejected.push({ id: node.id, reason: node.status });
+      continue;
+    }
+    if (node.eligible === false) {
+      rejected.push({ id: node.id, reason: "ineligible" });
+      continue;
+    }
     if (!node.resources) {
       rejected.push({ id: node.id, reason: "missing_resources" });
       continue;

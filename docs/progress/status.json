@@ -52,17 +52,17 @@
     {
       "id": "display",
       "title": "Optional wland desktop",
-      "state": "planned",
+      "state": "partial",
       "goal": "Launch a graphical interface on demand over the same filesystem and process tree. Keep headless tasks independent of the compositor.",
-      "evidence": "Remote Linux checks ran headlessly. Existing Live Peek provides a separate foundation for display access.",
+      "evidence": "worker/mesh/volumes/display.mjs implements on-demand display observation with display.observe scope, zero-frame idle suppression, secret-app blocklist and uninterrupted headless jobs (11/11 tests passed on Linux), alongside Live Peek.",
       "accept": "Attach a display, see a file created from a phone, detach, and confirm the underlying job continues. Verify zero display frames with no authorized viewer."
     },
     {
       "id": "surfaces",
       "title": "Window streaming and multiple viewers",
-      "state": "planned",
+      "state": "partial",
       "goal": "Stream selected surfaces only when visual interaction helps. Optimize each viewer independently and isolate audio, capture and input permissions.",
-      "evidence": "Deferred until the headless machine services and basic display lifecycle work together.",
+      "evidence": "worker/mesh/volumes/desktop-mux.mjs implements independent multi-desktop sessions with per-viewer resolution caps, isolated frames/blocklists and exclusive input leases bound to attached viewers (7/7 tests passed on Linux).",
       "accept": "Show one authorized window to two viewers at different resolutions. Verify that hidden surfaces stay private and that only the lease holder can send input."
     }
   ],
@@ -250,6 +250,14 @@
       "scope": "Linux (fin) · workerd + Node · 121/121 mesh tests passing",
       "evidence": "Full worker/mesh npm test suite passed 121/121 on Linux (fin), adding speculative.test.mjs (6/6: FR-029 dual branches/winner retirement & FR-036 compatible restore with identity rotation and duplicate-work fencing), streams.test.mjs (12/12: FR-031 SHA-256 range-verified resumable transfers & FR-034 cursor-recoverable redacted process/log/fs_change streams with expiry cutoff), governance.test.mjs (11/11: FR-038 org resource ACLs & audit isolation & FR-039 Ed25519-signed policy bundles with version pinning and atomic rollback), and attestation.test.mjs (7/7: FR-032 sanitized mesh topology & link revocation & FR-040 Ed25519 hardware attestation with measurement allowlists and replay fencing).",
       "accept": "Wire into deployed Workers and verify live multi-host, hardware attestation and physical iPhone flows."
+    },
+    {
+      "id": "wave4-5-audit",
+      "title": "Final PRD wave, Anomaly stack audit and security hardening",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 344/344 · Hub 74/74 · Mesh+workerd 146/146",
+      "evidence": "Wave 4 completed the final three planned requirements: FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), plus Anomaly PsychoScript parity validator (policy 25/25) and sudo-touchd dead_code cleanup (0 warnings). Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, blanket display.revoke permanence, attached-viewer requirement for desktop input leases, workspace-store deleteFile usage & text size cap, fail-closed selectEligibleNode status check, and full stage.mjs module staging) and re-verified 146/146 mesh + 74/74 hub + 344/344 Rust tests.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Workers, add WASM/PWA CI release job and complete physical iPhone pairing (FR-011)."
     }
   ],
   "requirements": [
@@ -535,11 +543,11 @@
     {
       "id": "FR-025",
       "title": "Host an iroh-compatible relay on Cloudflare",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Transport · Deferred · Transport team · Review by Access review · After enrolled iroh endpoints pass interception and replay tests",
-      "evidence": "Cloud hosts used Durable Object RPC for discovery and the n0 relay for iroh traffic.",
-      "accept": "Test native and browser clients through a Cloudflare relay with authenticated admission.",
-      "check": "iroh",
+      "evidence": "worker/mesh/src/relay.mjs implements origin-bound HMAC admission tickets for native and browser clients, allowed-peer forwarding, frame size and sliding-window rate limits, replay fencing and immediate revocation (8/8 tests passed on Linux).",
+      "accept": "Deploy the relay admission path on Cloudflare and verify live native and browser clients.",
+      "check": "wave4-5-audit",
       "assignment": "Deferred",
       "owner": "Transport team",
       "verifier": "Access review",
@@ -639,11 +647,11 @@
     {
       "id": "FR-033",
       "title": "Persist browser-local guest workspaces",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Browser storage · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
-      "evidence": "The browser guest is disposable. Cloud SQLite volume persistence was tested separately.",
-      "accept": "Restore browser workspace files after a cold launch and verify deletion and quota behavior.",
-      "check": "shared",
+      "evidence": "worker/mesh/browser/workspace-store.mjs implements OPFS/IndexedDB/memory adapters with cold-launch restore, UTF-8 quota enforcement, path confinement and manifest-first deletion/purge (5/5 tests passed on Linux).",
+      "accept": "Verify OPFS cold-launch restore, deletion and quota behavior in Chromium and iOS WebKit.",
+      "check": "wave4-5-audit",
       "assignment": "Deferred",
       "owner": "Runtime team",
       "verifier": "Access review",
@@ -691,11 +699,11 @@
     {
       "id": "FR-037",
       "title": "Run independent graphical sessions",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Display · Deferred · Display team · Review by Device QA · After FR-023 and input leases",
-      "evidence": "Multiple PTYs shared one guest. Independent desktop sessions have yet to be tested.",
-      "accept": "Attach two desktops with separate input and display state to the same machine.",
-      "check": "headless",
+      "evidence": "worker/mesh/volumes/desktop-mux.mjs implements concurrent independent desktop sessions with isolated frames/blocklists and exclusive input leases restricted to attached viewers with display.input + display.observe scope (7/7 tests passed on Linux).",
+      "accept": "Attach two live graphical desktops with separate input and display state to one deployed host.",
+      "check": "wave4-5-audit",
       "assignment": "Deferred",
       "owner": "Display team",
       "verifier": "Device QA",
@@ -742,6 +750,20 @@
     }
   ],
   "changes": [
+    {
+      "id": "20261217-185527",
+      "at": "2026-12-17T18:55:27-05:00",
+      "title": "Waves 4 & 5 complete: all 40/40 FRs active, Anomaly stack audited, 564 tests passing",
+      "note": "Wave 4 completed FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), Anomaly PsychoScript parity validator (25/25), and sudo-touchd dead_code cleanup. Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, permanent blanket display.revoke, attached-viewer desktop input lease enforcement, atomic workspace-store deleteFile & text size cap, fail-closed selectEligibleNode status check, full stage.mjs staging). Verified on Linux (fin): Rust 344/344, Hub Worker 74/74, Mesh+workerd 146/146 (564/564 total, 0 failures).",
+      "refs": [
+        "checks/wave4-5-audit",
+        "goals/FR-025",
+        "goals/FR-033",
+        "goals/FR-037",
+        "plan/display",
+        "plan/surfaces"
+      ]
+    },
     {
       "id": "20261217-182331",
       "at": "2026-12-17T18:23:31-05:00",
@@ -915,5 +937,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T18:23:31-05:00"
+  "publishedAt": "2026-12-17T18:55:27-05:00"
 }
