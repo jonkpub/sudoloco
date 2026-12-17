@@ -124,6 +124,8 @@ pub struct Ctx {
     pub state_path: PathBuf,
     pub state: Arc<Mutex<state::State>>,
     pub peers: Arc<iroh_node::PeerRegistry>,
+    /// Bounded admission state for the public auth ALPN.
+    pub auth_connections: Arc<iroh_node::AuthConnectionTracker>,
     /// Peers connected specifically over `/sudo-touch/stream/1`.
     pub stream_peers: Arc<iroh_node::PeerRegistry>,
     /// Short-lived WebAuthn unlock sessions for `/sudo-touch/vault/1`.
@@ -168,6 +170,7 @@ impl Ctx {
             state_path: cfg.state_path(),
             state: Arc::new(Mutex::new(st)),
             peers: Arc::new(iroh_node::PeerRegistry::new()),
+            auth_connections: Arc::new(iroh_node::AuthConnectionTracker::new()),
             stream_peers: Arc::new(iroh_node::PeerRegistry::new()),
             vault_sessions: Arc::new(iroh_node::VaultSessions::new(DEFAULT_VAULT_TTL)),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -250,6 +253,7 @@ impl Ctx {
             state_path: base.state_path.clone(),
             state: base.state.clone(),
             peers: base.peers.clone(),
+            auth_connections: base.auth_connections.clone(),
             stream_peers: base.stream_peers.clone(),
             vault_sessions: base.vault_sessions.clone(),
             pending: base.pending.clone(),

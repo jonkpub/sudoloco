@@ -25,6 +25,7 @@ use sudo_touch_protocol::{
     AgentIpcMessage, IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage,
     PeerCapabilities,
 };
+use tokio::sync::{Notify, Semaphore};
 use tracing::{debug, info, warn};
 
 use crate::state::PairedPeer;
@@ -141,6 +142,106 @@ const MAX_ACTIVE_TRANSFERS: usize = 64;
 /// Cap for a single JSON line on any stream.
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
+/// Bound all auth-lane connection handlers, including already-paired peers.
+const MAX_AUTH_CONNECTIONS: usize = 32;
+
+/// Keep most auth capacity reserved for paired devices serving approvals.
+const MAX_UNPAIRED_AUTH_CONNECTIONS: usize = 8;
+
+/// A NodeID may hold only one auth-lane connection at a time.
+const MAX_AUTH_CONNECTIONS_PER_PEER: usize = 1;
+
+/// Bound tasks and in-progress message buffers owned by one connection.
+const MAX_INBOUND_STREAMS_PER_CONNECTION: usize = 4;
+
+/// An unpaired connection must complete the QR proof within this window.
+const UNPAIRED_AUTH_CONNECTION_TTL: Duration = Duration::from_secs(60);
+
+/// Each complete inbound frame, including its first byte, has this deadline.
+const INBOUND_MESSAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct AuthConnectionCounts {
+    total: usize,
+    unpaired: usize,
+    /// `true` means the connection is still awaiting a valid pairing proof.
+    by_peer: HashMap<EndpointId, bool>,
+}
+
+/// Admission state for the public auth ALPN. Unpaired clients have a smaller
+/// pool so they cannot consume the capacity reserved for approval devices.
+#[derive(Default)]
+pub struct AuthConnectionTracker {
+    inner: Mutex<AuthConnectionCounts>,
+}
+
+impl AuthConnectionTracker {
+    pub fn new() -> AuthConnectionTracker {
+        AuthConnectionTracker::default()
+    }
+
+    fn try_acquire(
+        self: &std::sync::Arc<Self>,
+        peer: EndpointId,
+        paired: bool,
+    ) -> Option<AuthConnectionPermit> {
+        let mut inner = self.inner.lock().unwrap();
+        let peer_connections = usize::from(inner.by_peer.contains_key(&peer));
+        if inner.total >= MAX_AUTH_CONNECTIONS
+            || peer_connections >= MAX_AUTH_CONNECTIONS_PER_PEER
+            || (!paired && inner.unpaired >= MAX_UNPAIRED_AUTH_CONNECTIONS)
+        {
+            return None;
+        }
+        inner.total += 1;
+        if !paired {
+            inner.unpaired += 1;
+        }
+        inner.by_peer.insert(peer, !paired);
+        Some(AuthConnectionPermit {
+            tracker: self.clone(),
+            peer,
+        })
+    }
+
+    /// Move a successfully paired connection out of the unpaired pool while
+    /// retaining its total and per-NodeID admission slots.
+    fn mark_paired(&self, peer: &EndpointId) {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.by_peer.get(peer).copied() == Some(true) {
+            inner.by_peer.insert(*peer, false);
+            inner.unpaired = inner.unpaired.saturating_sub(1);
+        }
+    }
+
+    #[cfg(test)]
+    fn counts(&self) -> (usize, usize) {
+        let inner = self.inner.lock().unwrap();
+        (inner.total, inner.unpaired)
+    }
+}
+
+struct AuthConnectionPermit {
+    tracker: std::sync::Arc<AuthConnectionTracker>,
+    peer: EndpointId,
+}
+
+impl Drop for AuthConnectionPermit {
+    fn drop(&mut self) {
+        let mut inner = self.tracker.inner.lock().unwrap();
+        if let Some(awaiting_pairing) = inner.by_peer.remove(&self.peer) {
+            inner.total = inner.total.saturating_sub(1);
+            if awaiting_pairing {
+                inner.unpaired = inner.unpaired.saturating_sub(1);
+            }
+        }
+    }
+}
+
+fn inbound_stream_budget() -> std::sync::Arc<Semaphore> {
+    std::sync::Arc::new(Semaphore::new(MAX_INBOUND_STREAMS_PER_CONNECTION))
+}
+
 /// Live connections indexed by authenticated remote NodeID.
 #[derive(Default)]
 pub struct PeerRegistry {
@@ -152,8 +253,15 @@ impl PeerRegistry {
         PeerRegistry::default()
     }
 
-    pub fn insert(&self, id: EndpointId, conn: Connection) {
-        self.inner.lock().unwrap().insert(id, conn);
+    /// Insert an authenticated connection without allowing the live registry
+    /// to grow beyond the auth handler's aggregate connection bound.
+    pub fn insert(&self, id: EndpointId, conn: Connection) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.len() >= MAX_AUTH_CONNECTIONS && !inner.contains_key(&id) {
+            return false;
+        }
+        inner.insert(id, conn);
+        true
     }
 
     pub fn remove(&self, id: &EndpointId) {
@@ -283,6 +391,14 @@ pub async fn read_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessag
     }
 }
 
+/// Read one complete inbound message within a strict wall-clock deadline.
+/// Partial bytes do not extend the deadline.
+async fn read_inbound_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessage>> {
+    tokio::time::timeout(INBOUND_MESSAGE_TIMEOUT, read_msg(recv))
+        .await
+        .map_err(|_| anyhow!("inbound iroh message timed out"))?
+}
+
 /// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
 /// the router accepting all three isolated ALPN lanes (`/sudo-touch/auth/1`,
 /// `/sudo-touch/stream/1`, `/sudo-touch/vault/1`).
@@ -372,8 +488,21 @@ impl ProtocolHandler for LaneHandler {
         let peer_hex = peer.to_string();
         match self.lane {
             IrohLane::Auth => {
+                let paired = is_paired(&self.ctx, &peer_hex);
+                let Some(auth_permit) = self.ctx.auth_connections.try_acquire(peer, paired) else {
+                    warn!(peer = %peer, paired, "auth lane rejected: connection limit reached");
+                    connection.close(0u32.into(), b"auth connection limit");
+                    return Ok(());
+                };
                 debug!(peer = %peer, "auth lane accepted");
-                run_lane_connection(self.ctx.clone(), IrohLane::Auth, peer, connection).await;
+                run_lane_connection(
+                    self.ctx.clone(),
+                    IrohLane::Auth,
+                    peer,
+                    connection,
+                    Some(auth_permit),
+                )
+                .await;
             }
             IrohLane::Stream => {
                 if !peer_has_cap(&self.ctx, &peer_hex, |c| c.can_stream) {
@@ -381,7 +510,14 @@ impl ProtocolHandler for LaneHandler {
                     return Ok(());
                 }
                 debug!(peer = %peer, "stream lane accepted");
-                run_lane_connection(self.ctx.clone(), IrohLane::Stream, peer, connection).await;
+                run_lane_connection(
+                    self.ctx.clone(),
+                    IrohLane::Stream,
+                    peer,
+                    connection,
+                    None,
+                )
+                .await;
             }
             IrohLane::Vault => {
                 if !peer_has_cap(&self.ctx, &peer_hex, |c| c.can_vault) {
@@ -389,54 +525,129 @@ impl ProtocolHandler for LaneHandler {
                     return Ok(());
                 }
                 debug!(peer = %peer, "vault lane accepted");
-                run_lane_connection(self.ctx.clone(), IrohLane::Vault, peer, connection).await;
+                run_lane_connection(
+                    self.ctx.clone(),
+                    IrohLane::Vault,
+                    peer,
+                    connection,
+                    None,
+                )
+                .await;
             }
         }
         Ok(())
     }
 }
 
-/// Keep the connection in its lane registry while it lives, dispatch inbound
-/// streams on that lane, and tear down lane state on disconnect.
+/// Keep an authorized connection in its lane registry while it lives,
+/// dispatch bounded inbound streams, and tear down lane state on disconnect.
 async fn run_lane_connection(
     ctx: std::sync::Arc<Ctx>,
     lane: IrohLane,
     peer: EndpointId,
     conn: Connection,
+    _auth_permit: Option<AuthConnectionPermit>,
 ) {
     let peer_hex = peer.to_string();
+    let pairing_completed = std::sync::Arc::new(Notify::new());
+    let mut auth_registered = false;
     match lane {
         IrohLane::Auth => {
-            ctx.peers.insert(peer, conn.clone());
-            crate::decision::broadcast_pending_requests(&ctx).await;
+            if is_paired(&ctx, &peer_hex) {
+                ctx.auth_connections.mark_paired(&peer);
+                if !ctx.peers.insert(peer, conn.clone()) {
+                    warn!(peer = %peer, "auth lane rejected: peer registry full");
+                    conn.close(0u32.into(), b"peer registry full");
+                    return;
+                }
+                auth_registered = true;
+                crate::decision::broadcast_pending_requests(&ctx).await;
+            }
         }
         IrohLane::Stream => {
-            ctx.stream_peers.insert(peer, conn.clone());
+            if !ctx.stream_peers.insert(peer, conn.clone()) {
+                warn!(peer = %peer, "stream lane rejected: peer registry full");
+                conn.close(0u32.into(), b"peer registry full");
+                return;
+            }
         }
         IrohLane::Vault => {}
     }
 
-    let closed = conn.closed();
-    let accept_loop = async {
-        while let Ok((send, recv)) = conn.accept_bi().await {
-            let ctx = ctx.clone();
-            let peer_hex = peer_hex.clone();
-            tokio::spawn(async move {
-                if let Err(e) =
-                    serve_inbound_lane_stream(ctx, lane, peer_hex, send, recv).await
-                {
-                    debug!("inbound {lane:?} stream ended: {e:#}");
+    let stream_budget = inbound_stream_budget();
+    let pairing_deadline = tokio::time::sleep(UNPAIRED_AUTH_CONNECTION_TTL);
+    tokio::pin!(pairing_deadline);
+    loop {
+        tokio::select! {
+            _ = conn.closed() => break,
+            _ = &mut pairing_deadline, if lane == IrohLane::Auth && !auth_registered => {
+                if is_paired(&ctx, &peer_hex) {
+                    ctx.auth_connections.mark_paired(&peer);
+                    if !ctx.peers.insert(peer, conn.clone()) {
+                        warn!(peer = %peer, "paired auth lane rejected: peer registry full");
+                        conn.close(0u32.into(), b"peer registry full");
+                        break;
+                    }
+                    auth_registered = true;
+                    crate::decision::broadcast_pending_requests(&ctx).await;
+                } else {
+                    warn!(peer = %peer, "auth lane closed: pairing deadline expired");
+                    conn.close(0u32.into(), b"pairing deadline expired");
+                    break;
                 }
-            });
+            }
+            _ = pairing_completed.notified(), if lane == IrohLane::Auth && !auth_registered => {
+                if !is_paired(&ctx, &peer_hex) {
+                    continue;
+                }
+                ctx.auth_connections.mark_paired(&peer);
+                if !ctx.peers.insert(peer, conn.clone()) {
+                    warn!(peer = %peer, "paired auth lane rejected: peer registry full");
+                    conn.close(0u32.into(), b"peer registry full");
+                    break;
+                }
+                auth_registered = true;
+                crate::decision::broadcast_pending_requests(&ctx).await;
+            }
+            incoming = conn.accept_bi() => {
+                let Ok((send, recv)) = incoming else {
+                    break;
+                };
+                let Ok(stream_permit) = stream_budget.clone().try_acquire_owned() else {
+                    warn!(
+                        peer = %peer,
+                        ?lane,
+                        "inbound stream rejected: connection stream limit reached"
+                    );
+                    drop(send);
+                    drop(recv);
+                    continue;
+                };
+                let ctx = ctx.clone();
+                let peer_hex = peer_hex.clone();
+                let pairing_completed = pairing_completed.clone();
+                tokio::spawn(async move {
+                    let _stream_permit = stream_permit;
+                    if let Err(e) = serve_inbound_lane_stream_with_pairing_signal(
+                        ctx,
+                        lane,
+                        peer_hex,
+                        Some(pairing_completed),
+                        send,
+                        recv,
+                    )
+                    .await
+                    {
+                        debug!("inbound {lane:?} stream ended: {e:#}");
+                    }
+                });
+            }
         }
-    };
-    tokio::select! {
-        _ = closed => {},
-        _ = accept_loop => {},
     }
 
     match lane {
-        IrohLane::Auth => ctx.peers.remove(&peer),
+        IrohLane::Auth if auth_registered => ctx.peers.remove(&peer),
+        IrohLane::Auth => {}
         IrohLane::Stream => {
             ctx.stream_peers.remove(&peer);
             crate::stream::stop(&ctx, &peer_hex);
@@ -473,17 +684,52 @@ pub async fn serve_inbound_stream(
     serve_inbound_lane_stream(ctx, IrohLane::Auth, peer_hex, send, recv).await
 }
 
+fn allowed_unpaired_auth_message(msg: &IrohMessage) -> bool {
+    matches!(
+        msg,
+        IrohMessage::Hello { .. } | IrohMessage::Ping { .. } | IrohMessage::PairComplete { .. }
+    )
+}
+
 /// Read messages from one bi stream on `lane` and answer each in place.
 pub async fn serve_inbound_lane_stream(
     ctx: std::sync::Arc<Ctx>,
     lane: IrohLane,
     peer_hex: String,
+    send: SendStream,
+    recv: RecvStream,
+) -> anyhow::Result<()> {
+    serve_inbound_lane_stream_with_pairing_signal(ctx, lane, peer_hex, None, send, recv).await
+}
+
+async fn serve_inbound_lane_stream_with_pairing_signal(
+    ctx: std::sync::Arc<Ctx>,
+    lane: IrohLane,
+    peer_hex: String,
+    pairing_completed: Option<std::sync::Arc<Notify>>,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> anyhow::Result<()> {
     let mut sink = ReplySink::Stream(&mut send);
-    while let Some(msg) = read_msg(&mut recv).await? {
+    let unpaired_auth_stream = lane == IrohLane::Auth && !is_paired(&ctx, &peer_hex);
+    while let Some(msg) = read_inbound_msg(&mut recv).await? {
+        if unpaired_auth_stream && !allowed_unpaired_auth_message(&msg) {
+            anyhow::bail!(
+                "unpaired auth stream sent a message other than hello, ping, or pairing"
+            );
+        }
+        let pairing_attempt = matches!(&msg, IrohMessage::PairComplete { .. });
         handle_lane_message(&ctx, lane, &peer_hex, &mut sink, msg).await?;
+        if pairing_attempt && is_paired(&ctx, &peer_hex) {
+            if let Some(notify) = &pairing_completed {
+                notify.notify_one();
+            }
+        }
+        // Pre-pair streams perform one cheap handshake or proof operation.
+        // Paired clients retain the existing multi-message stream behavior.
+        if unpaired_auth_stream {
+            break;
+        }
     }
     let _ = send.finish();
     Ok(())
@@ -1179,6 +1425,103 @@ mod tests {
         // Valid EndpointIds (SecretKey::generate gives guaranteed-valid keys).
         let id_a = SecretKey::generate().public();
         assert!(!registry.is_connected(&id_a));
+    }
+
+    #[test]
+    fn auth_admission_is_bounded_and_reserves_paired_capacity() {
+        let tracker = std::sync::Arc::new(AuthConnectionTracker::new());
+        let mut permits = Vec::new();
+        let mut unpaired_ids = Vec::new();
+
+        for _ in 0..MAX_UNPAIRED_AUTH_CONNECTIONS {
+            let id = SecretKey::generate().public();
+            permits.push(
+                tracker
+                    .try_acquire(id, false)
+                    .expect("unpaired pool should admit up to its limit"),
+            );
+            unpaired_ids.push(id);
+        }
+        let excess_unpaired = SecretKey::generate().public();
+        assert!(tracker.try_acquire(excess_unpaired, false).is_none());
+
+        let paired_id = SecretKey::generate().public();
+        permits.push(
+            tracker
+                .try_acquire(paired_id, true)
+                .expect("paired capacity must remain after the unpaired pool fills"),
+        );
+        assert!(tracker.try_acquire(paired_id, true).is_none());
+        assert_eq!(
+            tracker.counts(),
+            (
+                MAX_UNPAIRED_AUTH_CONNECTIONS + 1,
+                MAX_UNPAIRED_AUTH_CONNECTIONS,
+            )
+        );
+
+        tracker.mark_paired(&unpaired_ids[0]);
+        assert_eq!(
+            tracker.counts(),
+            (
+                MAX_UNPAIRED_AUTH_CONNECTIONS + 1,
+                MAX_UNPAIRED_AUTH_CONNECTIONS - 1,
+            )
+        );
+        let replacement_unpaired = SecretKey::generate().public();
+        permits.push(
+            tracker
+                .try_acquire(replacement_unpaired, false)
+                .expect("successful pairing should release an unpaired slot"),
+        );
+
+        while permits.len() < MAX_AUTH_CONNECTIONS {
+            let id = SecretKey::generate().public();
+            permits.push(
+                tracker
+                    .try_acquire(id, true)
+                    .expect("aggregate pool should admit up to its limit"),
+            );
+        }
+        let excess_paired = SecretKey::generate().public();
+        assert!(tracker.try_acquire(excess_paired, true).is_none());
+        assert_eq!(tracker.counts().0, MAX_AUTH_CONNECTIONS);
+    }
+
+    #[test]
+    fn inbound_stream_budget_rejects_excess_work() {
+        let budget = inbound_stream_budget();
+        let mut permits = Vec::new();
+        for _ in 0..MAX_INBOUND_STREAMS_PER_CONNECTION {
+            permits.push(
+                budget
+                    .clone()
+                    .try_acquire_owned()
+                    .expect("stream budget should admit up to its limit"),
+            );
+        }
+        assert!(budget.clone().try_acquire_owned().is_err());
+        permits.pop();
+        assert!(budget.try_acquire_owned().is_ok());
+    }
+
+    #[test]
+    fn unpaired_streams_allow_only_handshake_and_proof() {
+        assert!(allowed_unpaired_auth_message(&IrohMessage::Hello {
+            peer_name: "phone".into(),
+            protocol_version: 1,
+        }));
+        assert!(allowed_unpaired_auth_message(&IrohMessage::Ping { ts: 1 }));
+        assert!(allowed_unpaired_auth_message(&IrohMessage::PairComplete {
+            pairing_token: "token".into(),
+            device_name: "phone".into(),
+            peer_node_id: "node".into(),
+            webauthn_cred_id: None,
+            webauthn_pubkey_b64: None,
+        }));
+        assert!(!allowed_unpaired_auth_message(&IrohMessage::ContextFetch {
+            request_id: "request".into(),
+        }));
     }
 
     #[test]
