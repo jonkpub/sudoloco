@@ -9,25 +9,32 @@
 //!   2. Every paired device that connects receives `IrohMessage::VmTeleport`
 //!      carrying the snapshot; a blind `{ kind: "sudo", id: vm_id }` push wake
 //!      tells phones something needs attention without leaking what.
-//!   3. A pinned peer replies `IrohMessage::VmResume { vm_id, approved }`;
-//!      `sudo_touch_policy::resume_gate_program` finishes the program with
-//!      the verified verdict and the caller prints the resumed JSON result.
+//!   3. A `can_sudo` peer replies `IrohMessage::VmResume` with a fresh
+//!      user-verifying WebAuthn assertion for approvals;
+//!      `sudo_touch_policy::resume_gate_program` finishes the host-owned
+//!      snapshot with the verified verdict and prints the resumed JSON result.
 //!
 //! SECURITY: the gate state only ever moves between TLS-authenticated pinned
 //! NodeIDs (the iroh plane) — never through the Worker. Only peers pinned in
-//! the state's paired-peer table are served; anything else is dropped.
+//! the state's paired-peer table with `can_sudo` are served; approvals also
+//! require their enrolled passkey and never accept device-returned VM state.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
+use rand::Rng;
+use sha2::{Digest, Sha256};
 use sudo_touch_policy::{GateOutcome, SuspendedGate, resume_gate_program, start_gate_program};
 use sudo_touch_protocol::IrohMessage;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
+use crate::state::PairedPeer;
 use crate::Ctx;
 
 /// Default wait for a device to resume the gate.
@@ -37,44 +44,95 @@ pub const DEFAULT_RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct VmResumeEvent {
     pub vm_id: String,
-    pub snapshot_b64: String,
     pub approved: bool,
     pub reason: Option<String>,
 }
 
-/// Which snapshot to resume with: the device's returned copy (the teleport
-/// round-trip), falling back to ours when the device sent none.
-pub fn choose_resume_snapshot(returned_b64: &str, ours: &str) -> String {
-    let returned = returned_b64.trim();
-    if returned.is_empty() {
-        ours.to_string()
-    } else {
-        returned.to_string()
-    }
+/// Domain-separated WebAuthn challenge for one immutable host-owned gate.
+/// The nonce makes every invocation fresh; the remaining inputs bind the
+/// assertion to this VM id and exact metadata/snapshot rather than a reusable
+/// approval bit.
+pub fn derive_gate_challenge(
+    nonce: &[u8; 32],
+    vm_id: &str,
+    metadata_json: &str,
+    snapshot_b64: &str,
+) -> [u8; 32] {
+    let metadata_hash = Sha256::digest(metadata_json.as_bytes());
+    let snapshot_hash = Sha256::digest(snapshot_b64.as_bytes());
+    let mut digest = Sha256::new();
+    digest.update(b"sudo-touch/vm-gate/webauthn/v1\0");
+    digest.update(nonce);
+    digest.update((vm_id.len() as u64).to_be_bytes());
+    digest.update(vm_id.as_bytes());
+    digest.update(metadata_hash);
+    digest.update(snapshot_hash);
+    digest.finalize().into()
 }
 
-/// Validate an inbound `VmResume` against the gate we suspended: the vm id
-/// must match exactly, anything else is ignored.
-pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeEvent> {
+fn new_gate_challenge(vm_id: &str, metadata_json: &str, snapshot_b64: &str) -> [u8; 32] {
+    let mut nonce = [0u8; 32];
+    rand::thread_rng().fill(&mut nonce);
+    derive_gate_challenge(&nonce, vm_id, metadata_json, snapshot_b64)
+}
+
+/// Validate an inbound `VmResume` against the authorized peer and exact gate.
+/// Denials need no biometric proof, but approvals require a fresh UP+UV
+/// assertion from the peer's enrolled passkey.
+pub fn match_resume(
+    peer: &PairedPeer,
+    rp_id: &str,
+    expected_origin: Option<&str>,
+    expected_vm_id: &str,
+    expected_challenge: &[u8; 32],
+    msg: &IrohMessage,
+) -> anyhow::Result<Option<VmResumeEvent>> {
     match msg {
         IrohMessage::VmResume {
             vm_id,
-            snapshot_b64,
             approved,
             reason,
+            ..
         } => {
             if vm_id != expected_vm_id {
                 debug!(vm = %vm_id, "ignoring vm resume for a different gate");
-                return None;
+                return Ok(None);
             }
-            Some(VmResumeEvent {
+            if !peer.capabilities.can_sudo {
+                bail!("peer lacks can_sudo capability");
+            }
+            if *approved {
+                let expected_cred_id = peer
+                    .webauthn_cred_id
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("peer has no enrolled passkey"))?;
+                let pubkey_b64 = peer
+                    .webauthn_pubkey_b64
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("peer has no enrolled passkey pubkey"))?;
+                let pubkey = crate::webauthn::parse_passkey_pubkey(pubkey_b64)?;
+                let (credential_id, auth_data, client_data, signature) =
+                    crate::webauthn::decode_assertion_fields(msg)?;
+                crate::webauthn::verify_assertion(&crate::webauthn::AssertionChecks {
+                    pubkey: &pubkey,
+                    rp_id,
+                    expected_challenge,
+                    expected_origin,
+                    expected_cred_id: Some(expected_cred_id),
+                    credential_id,
+                    authenticator_data: &auth_data,
+                    client_data_json: &client_data,
+                    signature: &signature,
+                })
+                .map_err(|e| anyhow::anyhow!("webauthn verification failed: {e:#}"))?;
+            }
+            Ok(Some(VmResumeEvent {
                 vm_id: vm_id.clone(),
-                snapshot_b64: snapshot_b64.clone(),
                 approved: *approved,
                 reason: sudo_touch_protocol::sanitize_deny_reason(reason.as_deref()),
-            })
+            }))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -110,18 +168,33 @@ pub async fn run_vm_gate(
         Ok(suspended) => suspended,
     };
 
-    let paired = ctx.state.lock().unwrap().paired_peers.len();
-    if paired == 0 {
-        bail!("no paired devices to resume the gate: run `sudo-touchd pair` first");
+    let approvers = ctx
+        .state
+        .lock()
+        .unwrap()
+        .paired_peers
+        .iter()
+        .filter(|peer| {
+            peer.capabilities.can_sudo
+                && peer.webauthn_cred_id.is_some()
+                && peer.webauthn_pubkey_b64.is_some()
+        })
+        .count();
+    if approvers == 0 {
+        bail!("no can_sudo paired device with an enrolled passkey can resume the gate");
     }
 
-    // 2. Teleport setup: fresh vm id, prebuilt message, resume channel.
+    // 2. Teleport setup: fresh vm id and a separate fresh challenge bound to
+    // the exact host-owned gate data, plus the resume channel.
     let vm_id = crate::decision::new_request_id();
+    let metadata_json = gate_metadata(&ctx.host_id(), &ctx.hostname(), &gate);
+    let challenge = new_gate_challenge(&vm_id, &metadata_json, &gate.snapshot_b64);
     let teleport = IrohMessage::VmTeleport {
         vm_id: vm_id.clone(),
         title: gate.title.clone(),
         snapshot_b64: gate.snapshot_b64.clone(),
-        metadata_json: gate_metadata(&ctx.host_id(), &ctx.hostname(), &gate),
+        metadata_json,
+        webauthn_challenge_b64: B64.encode(challenge),
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
 
@@ -130,6 +203,7 @@ pub async fn run_vm_gate(
         VmGateHandler {
             ctx: ctx.clone(),
             vm_id: vm_id.clone(),
+            challenge,
             teleport,
             tx: tx.clone(),
         },
@@ -139,7 +213,7 @@ pub async fn run_vm_gate(
     info!(
         vm = %vm_id,
         title = %title,
-        peers = paired,
+        peers = approvers,
         "gate suspended; teleporting to paired devices"
     );
 
@@ -175,15 +249,15 @@ pub async fn run_vm_gate(
     let _ = router.shutdown().await;
     endpoint.close().await;
 
-    // 4. Resume with the device's returned snapshot (or ours as fallback).
-    let snapshot = choose_resume_snapshot(&resume.snapshot_b64, &gate.snapshot_b64);
+    // 4. Resume only the immutable snapshot retained by the host. The peer
+    // supplies a verdict and assertion, never executable VM state.
     info!(
         vm = %vm_id,
         approved = resume.approved,
         reason = resume.reason.as_deref().unwrap_or(""),
         "gate resumed by device; finishing program"
     );
-    let outcome = resume_gate_program(&snapshot, resume.approved)
+    let outcome = resume_gate_program(&gate.snapshot_b64, resume.approved)
         .context("resuming gate program")?;
     Ok(outcome)
 }
@@ -193,6 +267,7 @@ pub async fn run_vm_gate(
 pub struct VmGateHandler {
     pub ctx: Arc<Ctx>,
     pub vm_id: String,
+    pub challenge: [u8; 32],
     pub teleport: IrohMessage,
     pub tx: mpsc::UnboundedSender<VmResumeEvent>,
 }
@@ -209,12 +284,16 @@ impl ProtocolHandler for VmGateHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let peer = connection.remote_id();
         let peer_hex = peer.to_string();
-        let paired = {
+        let authorized_peer = {
             let state = self.ctx.state.lock().unwrap();
-            state.find_peer(&peer_hex).is_some()
+            state.find_peer(&peer_hex).cloned()
         };
-        if !paired {
+        let Some(authorized_peer) = authorized_peer else {
             debug!(peer = %peer_hex, "ignoring vm-gate connection from an unpaired peer");
+            return Ok(());
+        };
+        if !authorized_peer.capabilities.can_sudo {
+            warn!(peer = %peer_hex, "ignoring vm-gate peer without can_sudo capability");
             return Ok(());
         }
 
@@ -232,24 +311,90 @@ impl ProtocolHandler for VmGateHandler {
 
         // ...then watch every inbound stream for the resume verdict.
         let vm_id = self.vm_id.clone();
+        let expected_challenge = self.challenge;
+        let rp_id = self.ctx.rp_id.clone();
+        let expected_origin = self.ctx.expected_origin.clone();
         let tx = self.tx.clone();
         let closed = connection.closed();
         let accept_loop = async {
             while let Ok((mut send, mut recv)) = connection.accept_bi().await {
                 let vm_id = vm_id.clone();
+                let authorized_peer = authorized_peer.clone();
+                let rp_id = rp_id.clone();
+                let expected_origin = expected_origin.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     while let Ok(Some(msg)) = crate::iroh_node::read_msg(&mut recv).await {
-                        if let Some(event) = match_resume(&vm_id, &msg) {
-                            let _ = tx.send(event);
-                        } else if let IrohMessage::Ping { ts } = msg {
-                            // Keepalive: iroh connections die without
-                            // traffic, so answer pings while waiting.
-                            let _ = crate::iroh_node::write_msg(
-                                &mut send,
-                                &IrohMessage::Pong { ts },
-                            )
-                            .await;
+                        let resume_id = match &msg {
+                            IrohMessage::VmResume { vm_id, .. } => Some(vm_id.clone()),
+                            _ => None,
+                        };
+                        match match_resume(
+                            &authorized_peer,
+                            &rp_id,
+                            expected_origin.as_deref(),
+                            &vm_id,
+                            &expected_challenge,
+                            &msg,
+                        ) {
+                            Ok(Some(event)) => {
+                                let request_id = event.vm_id.clone();
+                                let accepted = !tx.is_closed();
+                                let _ = crate::iroh_node::write_msg(
+                                    &mut send,
+                                    &IrohMessage::DecisionResult {
+                                        request_id,
+                                        accepted,
+                                        message: if accepted {
+                                            "VM gate verdict accepted".into()
+                                        } else {
+                                            "VM gate is no longer pending".into()
+                                        },
+                                    },
+                                )
+                                .await;
+                                if accepted {
+                                    let _ = tx.send(event);
+                                }
+                                break;
+                            }
+                            Ok(None) => {
+                                if let IrohMessage::Ping { ts } = msg {
+                                    // Keepalive: iroh connections die without
+                                    // traffic, so answer pings while waiting.
+                                    let _ = crate::iroh_node::write_msg(
+                                        &mut send,
+                                        &IrohMessage::Pong { ts },
+                                    )
+                                    .await;
+                                } else if let Some(request_id) = resume_id {
+                                    let _ = crate::iroh_node::write_msg(
+                                        &mut send,
+                                        &IrohMessage::DecisionResult {
+                                            request_id,
+                                            accepted: false,
+                                            message: "VM resume does not match this gate".into(),
+                                        },
+                                    )
+                                    .await;
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                warn!(peer = %authorized_peer.peer_node_id, "vm resume rejected: {e:#}");
+                                if let Some(request_id) = resume_id {
+                                    let _ = crate::iroh_node::write_msg(
+                                        &mut send,
+                                        &IrohMessage::DecisionResult {
+                                            request_id,
+                                            accepted: false,
+                                            message: format!("VM resume rejected: {e}"),
+                                        },
+                                    )
+                                    .await;
+                                    break;
+                                }
+                            }
                         }
                     }
                 });
@@ -277,40 +422,181 @@ async fn send_teleport(conn: &Connection, teleport: &IrohMessage) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{Signature, SigningKey};
+    use sudo_touch_protocol::PeerCapabilities;
 
-    #[test]
-    fn resume_snapshot_prefers_the_devices_copy() {
-        assert_eq!(choose_resume_snapshot("returned", "ours"), "returned");
-        // Empty/blank returned snapshots fall back to the host's own copy.
-        assert_eq!(choose_resume_snapshot("", "ours"), "ours");
-        assert_eq!(choose_resume_snapshot("   ", "ours"), "ours");
+    const RP_ID: &str = "sudo-touch.example.workers.dev";
+    const ORIGIN: &str = "https://sudo-touch.example.workers.dev";
+
+    fn test_peer(key: &SigningKey, can_sudo: bool) -> PairedPeer {
+        let point = key.verifying_key().to_encoded_point(false);
+        PairedPeer {
+            peer_node_id: "ab".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: Some("cred-1".into()),
+            webauthn_pubkey_b64: Some(B64.encode(&point.as_bytes()[1..])),
+            capabilities: PeerCapabilities {
+                can_sudo,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn unsigned_resume(vm_id: &str, approved: bool) -> IrohMessage {
+        IrohMessage::VmResume {
+            vm_id: vm_id.into(),
+            approved,
+            reason: None,
+            credential_id: None,
+            authenticator_data_b64: None,
+            client_data_json_b64: None,
+            signature_b64: None,
+        }
     }
 
     #[test]
-    fn resume_matches_only_our_gate() {
-        let vm_id = "cafebabe".to_string();
-        let matching = IrohMessage::VmResume {
-            vm_id: vm_id.clone(),
-            snapshot_b64: "snap".into(),
+    fn challenge_binds_every_host_owned_gate_field() {
+        let nonce = [0x42; 32];
+        let base = derive_gate_challenge(&nonce, "vm-1", "metadata", "snapshot");
+        assert_eq!(
+            base,
+            derive_gate_challenge(&nonce, "vm-1", "metadata", "snapshot")
+        );
+        assert_ne!(
+            base,
+            derive_gate_challenge(&nonce, "vm-2", "metadata", "snapshot")
+        );
+        assert_ne!(
+            base,
+            derive_gate_challenge(&nonce, "vm-1", "changed", "snapshot")
+        );
+        assert_ne!(
+            base,
+            derive_gate_challenge(&nonce, "vm-1", "metadata", "changed")
+        );
+        assert_ne!(
+            base,
+            derive_gate_challenge(&[0x43; 32], "vm-1", "metadata", "snapshot")
+        );
+    }
+
+    #[test]
+    fn unsigned_and_uncapable_resumes_are_rejected() {
+        let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+        let challenge = [0x55; 32];
+        let unsigned = unsigned_resume("cafebabe", true);
+        let err = match_resume(
+            &test_peer(&key, true),
+            RP_ID,
+            Some(ORIGIN),
+            "cafebabe",
+            &challenge,
+            &unsigned,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("WebAuthn assertion"), "{err}");
+
+        let denial = unsigned_resume("cafebabe", false);
+        let err = match_resume(
+            &test_peer(&key, false),
+            RP_ID,
+            Some(ORIGIN),
+            "cafebabe",
+            &challenge,
+            &denial,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("can_sudo"), "{err}");
+    }
+
+    #[test]
+    fn valid_assertion_approves_and_authorized_denial_still_works() {
+        let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+        let peer = test_peer(&key, true);
+        let challenge = [0x55; 32];
+        let mut auth_data = Sha256::digest(RP_ID.as_bytes()).to_vec();
+        auth_data.push(crate::webauthn::FLAG_UP | crate::webauthn::FLAG_UV);
+        auth_data.extend_from_slice(&1u32.to_be_bytes());
+        let client_data = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": URL_SAFE_NO_PAD.encode(challenge),
+            "origin": ORIGIN,
+            "crossOrigin": false,
+        })
+        .to_string()
+        .into_bytes();
+        let signed: Vec<u8> = auth_data
+            .iter()
+            .chain(Sha256::digest(&client_data).iter())
+            .copied()
+            .collect();
+        let signature: Signature = key.sign(&signed);
+        let approval = IrohMessage::VmResume {
+            vm_id: "cafebabe".into(),
             approved: true,
             reason: None,
+            credential_id: Some("cred-1".into()),
+            authenticator_data_b64: Some(B64.encode(&auth_data)),
+            client_data_json_b64: Some(B64.encode(&client_data)),
+            signature_b64: Some(B64.encode(signature.to_der().as_bytes())),
         };
-        let event = match_resume(&vm_id, &matching).expect("matching resume accepted");
+        let event = match_resume(
+            &peer,
+            RP_ID,
+            Some(ORIGIN),
+            "cafebabe",
+            &challenge,
+            &approval,
+        )
+        .unwrap()
+        .expect("valid assertion accepted");
         assert!(event.approved);
-        assert_eq!(event.snapshot_b64, "snap");
+
+        let denial = unsigned_resume("cafebabe", false);
+        let event = match_resume(
+            &peer,
+            RP_ID,
+            Some(ORIGIN),
+            "cafebabe",
+            &challenge,
+            &denial,
+        )
+        .unwrap()
+        .expect("authorized denial accepted without biometric proof");
+        assert!(!event.approved);
 
         // Different gate id: ignored.
-        let other_gate = IrohMessage::VmResume {
-            vm_id: "deadbeef".into(),
-            snapshot_b64: "snap".into(),
-            approved: true,
-            reason: Some("not ready".into()),
-        };
-        assert!(match_resume(&vm_id, &other_gate).is_none());
+        let other_gate = unsigned_resume("deadbeef", false);
+        assert!(
+            match_resume(
+                &peer,
+                RP_ID,
+                Some(ORIGIN),
+                "cafebabe",
+                &challenge,
+                &other_gate,
+            )
+            .unwrap()
+            .is_none()
+        );
 
         // Non-resume messages: ignored.
-        assert!(match_resume(&vm_id, &IrohMessage::Ping { ts: 1 }).is_none());
-        assert!(match_resume(&vm_id, &IrohMessage::StreamStop).is_none());
+        assert!(
+            match_resume(
+                &peer,
+                RP_ID,
+                Some(ORIGIN),
+                "cafebabe",
+                &challenge,
+                &IrohMessage::Ping { ts: 1 },
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]

@@ -68,7 +68,12 @@ enum Cmd {
         webauthn_pubkey_b64: Option<String>,
     },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
-    VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
+    VmResume {
+        vm_id: String,
+        challenge_b64: String,
+        approved: bool,
+        reason: Option<String>,
+    },
     Ping,
 }
 
@@ -191,10 +196,81 @@ async fn run(
                     apply_event(&app, &auth_conn, reply);
                 }
             }
-            Cmd::VmResume { vm_id, snapshot_b64, approved, reason } => {
-                let msg = IrohMessage::VmResume { vm_id, snapshot_b64, approved, reason };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
+            Cmd::VmResume { vm_id, challenge_b64, approved, reason } => {
+                let assertion = if approved {
+                    match bridge::webauthn_assert(&challenge_b64, "sudo-touch").await {
+                        Ok(json) => {
+                            let fields: serde_json::Value = match serde_json::from_str(&json) {
+                                Ok(fields) => fields,
+                                Err(e) => {
+                                    app.update(move |s, tx| {
+                                        s.show_toast(format!("VM gate assertion failed: {e}"));
+                                        tx.instant();
+                                    });
+                                    continue;
+                                }
+                            };
+                            (
+                                Some(fields["credentialId"].as_str().unwrap_or_default().into()),
+                                Some(fields["authenticatorData"].as_str().unwrap_or_default().into()),
+                                Some(fields["clientDataJSON"].as_str().unwrap_or_default().into()),
+                                Some(fields["signature"].as_str().unwrap_or_default().into()),
+                            )
+                        }
+                        Err(e) => {
+                            app.update(move |s, tx| {
+                                s.show_toast(format!("VM gate Face ID cancelled: {e}"));
+                                tx.instant();
+                            });
+                            continue;
+                        }
+                    }
+                } else {
+                    (None, None, None, None)
+                };
+                let msg = IrohMessage::VmResume {
+                    vm_id: vm_id.clone(),
+                    approved,
+                    reason,
+                    credential_id: assertion.0,
+                    authenticator_data_b64: assertion.1,
+                    client_data_json_b64: assertion.2,
+                    signature_b64: assertion.3,
+                };
+                match request(&auth_conn, &msg).await {
+                    Ok(Some(IrohMessage::DecisionResult {
+                        request_id,
+                        accepted,
+                        message,
+                    })) if request_id == vm_id => {
+                        app.update(move |s, tx| {
+                            if accepted {
+                                s.vm_gates.retain(|gate| gate.vm_id != vm_id);
+                                s.sync_app_badge();
+                                s.show_toast(if approved {
+                                    "VM resumed · Face ID — the psychoscript gate continues on the host"
+                                } else {
+                                    "VM aborted — the gate program returns { status: \"aborted\" }"
+                                });
+                            } else {
+                                s.show_toast(format!("VM gate rejected — {message}"));
+                            }
+                            tx.instant();
+                        });
+                    }
+                    Ok(Some(reply)) => apply_event(&app, &auth_conn, reply),
+                    Ok(None) => {
+                        app.update(|s, tx| {
+                            s.show_toast("VM gate response unavailable");
+                            tx.instant();
+                        });
+                    }
+                    Err(e) => {
+                        app.update(move |s, tx| {
+                            s.show_toast(format!("VM gate response failed: {e}"));
+                            tx.instant();
+                        });
+                    }
                 }
             }
             Cmd::PairComplete {
@@ -534,7 +610,13 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         // Phase 4: a psychoscript gate suspended mid-run and teleported its VM
         // here. The gate's own `requestApproval(reason)` string rides inside
         // `metadata_json`; the snapshot resumes on the host after Face ID.
-        IrohMessage::VmTeleport { vm_id, title, snapshot_b64, metadata_json } => {
+        IrohMessage::VmTeleport {
+            vm_id,
+            title,
+            snapshot_b64: _,
+            metadata_json,
+            webauthn_challenge_b64,
+        } => {
             let reason = vm_gate_reason(&metadata_json, &title);
             app.update(move |s, tx| {
                 s.vm_gates.push(crate::state::VmGate {
@@ -542,7 +624,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     title,
                     reason,
                     metadata_json,
-                    snapshot_b64,
+                    webauthn_challenge_b64,
                 });
                 s.tab = crate::state::Tab::Feed;
                 s.sync_app_badge();
@@ -817,13 +899,13 @@ pub fn subscribe_push_in_app(app: rune::AppHandle<App>) {
 pub fn vm_resume(
     net: NetHandle,
     vm_id: String,
-    snapshot_b64: String,
+    challenge_b64: String,
     approved: bool,
     reason: Option<String>,
 ) {
     let _ = net.tx.send(Cmd::VmResume {
         vm_id,
-        snapshot_b64,
+        challenge_b64,
         approved,
         reason,
     });

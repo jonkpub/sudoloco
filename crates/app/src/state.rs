@@ -337,8 +337,8 @@ impl Default for StreamState {
 }
 
 /// Phase 4: one paused `psychoscript` VM gate teleported from the host
-/// (`IrohMessage::VmTeleport`). The snapshot resumes on the host — with the
-/// Face ID decision — through `IrohMessage::VmResume`.
+/// (`IrohMessage::VmTeleport`). The host retains the resumable snapshot; this
+/// device returns only the Face ID decision through `IrohMessage::VmResume`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VmGate {
     pub vm_id: String,
@@ -347,8 +347,8 @@ pub struct VmGate {
     pub reason: String,
     /// Host-packed metadata (unit, stage, host…) rendered as key/value rows.
     pub metadata_json: String,
-    /// The serialized interpreter snapshot; sent back verbatim in `VmResume`.
-    pub snapshot_b64: String,
+    /// Fresh host challenge bound to this gate's immutable VM state.
+    pub webauthn_challenge_b64: String,
 }
 
 /// The demo `psychoscript` policy: notification routing plus a sudo gate that
@@ -631,7 +631,7 @@ pub fn sample() -> App {
         title: "Nginx rolling restart".into(),
         reason: "Restart nginx on workstation (gate 1 of 3)".into(),
         metadata_json: r#"{"unit":"nginx.service","stage":"pre-check","host":"workstation","paused_by":"psychoscript"}"#.into(),
-        snapshot_b64: "c25hcHNob3Qtc2FtcGxl".into(),
+        webauthn_challenge_b64: "Y2hhbGxlbmdlLXNhbXBsZQ==".into(),
     }];
 
     let feed = vec![
@@ -1397,8 +1397,8 @@ impl App {
         }
     }
 
-    /// Phase 4: resumes (Face ID) or aborts a paused VM gate, sending `VmResume`
-    /// with the snapshot back over the direct iroh stream.
+    /// Phase 4: resumes (Face ID) or aborts a paused VM gate. Browser approval
+    /// sends a WebAuthn assertion; the host never accepts VM state in response.
     pub fn resume_vm_gate(&mut self, vm_id: &str, approved: bool) {
         if !self.vm_gates.iter().any(|g| g.vm_id == vm_id) {
             return;
@@ -1410,10 +1410,11 @@ impl App {
             crate::net_wasm::vm_resume(
                 net,
                 vm_id.to_string(),
-                gate.snapshot_b64.clone(),
+                gate.webauthn_challenge_b64.clone(),
                 approved,
                 None,
             );
+            return;
         }
         self.vm_gates.retain(|g| g.vm_id != vm_id);
         self.show_toast(if approved {
