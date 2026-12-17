@@ -4,10 +4,10 @@
 //!
 //! * **Native Wayland/Hyprland backend** — the stream pump queries the
 //!   active window via `hyprctl` before *every* frame, captures with `grim`
-//!   (active-window geometry for [`StreamMode::ActiveWindow`], the whole
-//!   display otherwise), paces itself to `max_fps` (clamped to 1..=30), and
-//!   downscales to `max_width`. It emits compact JPEG keyframes
-//!   (`codec: "jpeg"`) by default, or raw H.264 Annex-B NAL units
+//!   (active-window geometry for [`StreamMode::ActiveWindow`], or the whole
+//!   display only when no window exclusions apply), paces itself to `max_fps`
+//!   (clamped to 1..=30), and downscales to `max_width`. It emits compact
+//!   JPEG keyframes (`codec: "jpeg"`) by default, or raw H.264 Annex-B NAL units
 //!   (`codec: "avc1.42001f"`) when an external encoder command is configured
 //!   in `SUDO_TOUCH_STREAM_ENCODER` (argv only, never a shell).
 //! * **Optional `voxl-server` loopback bridge** — when `SUDO_TOUCH_VOXL_WS`
@@ -23,10 +23,11 @@
 //!
 //! * The stream runs ONLY while a `StreamStart` session is live. It is
 //!   stopped by `StreamStop`, by IPC disconnect, by pump-side failure, and —
-//!   crucially — whenever the active window matches the privacy blocklist
+//!   crucially — whenever the active window matches the privacy blocklist,
+//!   or a full-display request could include any excluded window
 //!   (`deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`,
-//!   plus the local rules' and the daemon's lists). A blocked window yields
-//!   a single [`AgentIpcMessage::StreamBlocked`] whose reason names no
+//!   plus the local rules' and the daemon's lists). A policy block yields a
+//!   single [`AgentIpcMessage::StreamBlocked`] whose reason names no
 //!   window title or class, and never a single captured byte.
 //! * [`AgentIpcMessage::StreamInput`] is sanitized before anything is
 //!   spawned: pointer coordinates are clamped into `0.0..=1.0`, key names
@@ -175,14 +176,14 @@ pub fn frame_interval(fps: u8) -> Duration {
 /// What the pump should do with the frame it is about to produce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameGate {
-    /// The active window matches the blocklist: stop the stream and tell the
-    /// daemon, without ever capturing a byte.
+    /// The window or capture scope violates policy: stop the stream and tell
+    /// the daemon, without ever capturing a byte.
     Blocked,
     /// Nothing to capture (no focused window / no usable geometry): skip the
     /// frame and keep pacing.
     Skip,
-    /// Capture: `Some("X,Y WxH")` for the active window, `None` for the
-    /// whole display.
+    /// Capture: `Some("X,Y WxH")` for the active window, `None` for a whole
+    /// display that has no window exclusions to enforce.
     Capture(Option<String>),
 }
 
@@ -200,13 +201,26 @@ pub fn window_matches_blocklist(win: Option<&WindowContext>, blocklist: &[String
     })
 }
 
+/// Whether relaying a frame would violate the effective window privacy
+/// policy. Full-display frames cannot prove that non-active visible windows
+/// are safe, so any non-empty exclusion disables that capture scope.
+fn frame_violates_privacy_policy(
+    win: Option<&WindowContext>,
+    blocklist: &[String],
+    mode: StreamMode,
+) -> bool {
+    let exclusions_required = blocklist.iter().any(|pattern| !pattern.trim().is_empty());
+    (mode == StreamMode::FullDisplay && exclusions_required)
+        || window_matches_blocklist(win, blocklist)
+}
+
 /// The per-frame privacy decision, checked *before* any capture. Pure.
 pub fn gate_frame(
     win: Option<&WindowContext>,
     blocklist: &[String],
     mode: StreamMode,
 ) -> FrameGate {
-    if window_matches_blocklist(win, blocklist) {
+    if frame_violates_privacy_policy(win, blocklist, mode) {
         return FrameGate::Blocked;
     }
     match mode {
@@ -520,8 +534,8 @@ pub async fn pump_native_with_provider<P, F>(
         }
         let tick_start = Instant::now();
 
-        // Privacy gate before EVERY frame: a blocked active window stops the
-        // stream without ever invoking grim.
+        // Privacy gate before EVERY frame: a blocked active window or an
+        // unsafe capture scope stops the stream without ever invoking grim.
         let win = match provider().await {
             Ok(win) => win,
             Err(err) => {
@@ -531,9 +545,7 @@ pub async fn pump_native_with_provider<P, F>(
         };
         match gate_frame(win.as_ref(), &cfg.blocklist, cfg.mode) {
             FrameGate::Blocked => {
-                log_info(
-                    "live peek: active window matches the privacy blocklist; stopping the stream",
-                );
+                log_info("live peek: privacy policy blocked capture; stopping the stream");
                 let _ = out_tx.send(blocked_stream_message()).await;
                 break;
             }
@@ -913,10 +925,15 @@ pub async fn pump_voxl_with_provider<P, F>(
                             None
                         }
                     };
-                    if window_matches_blocklist(win.as_ref(), &cfg.blocklist) {
-                        log_info(
-                            "voxl bridge: active window matches the privacy blocklist; stopping the stream",
-                        );
+                    // Voxl supplies no geometry that could constrain the
+                    // already-captured chunk, so enforce it as full-display
+                    // regardless of the peer's requested mode label.
+                    if frame_violates_privacy_policy(
+                        win.as_ref(),
+                        &cfg.blocklist,
+                        StreamMode::FullDisplay,
+                    ) {
+                        log_info("voxl bridge: privacy policy blocked relay; stopping the stream");
                         let _ = out_tx.send(blocked_stream_message()).await;
                         break 'stream;
                     }
@@ -1491,7 +1508,7 @@ mod tests {
     // ----- privacy gate -----
 
     #[test]
-    fn gate_frame_enforces_the_blocklist_before_any_mode() {
+    fn gate_frame_enforces_exclusions_before_any_capture_scope() {
         let config = cfg(StreamMode::FullDisplay, 5, 1280, &[]);
         let blocked = win("keepassxc", "Database - locked");
         for mode in [StreamMode::ActiveWindow, StreamMode::FullDisplay] {
@@ -1514,9 +1531,16 @@ mod tests {
         );
         assert_eq!(
             gate_frame(Some(&safe), &config.blocklist, StreamMode::FullDisplay),
-            FrameGate::Capture(None)
+            FrameGate::Blocked
         );
-        // No focused window or unusable geometry: skip, never capture.
+        // Missing active-window metadata cannot make a full-display request
+        // safe while exclusions are required.
+        assert_eq!(
+            gate_frame(None, &config.blocklist, StreamMode::FullDisplay),
+            FrameGate::Blocked
+        );
+        // No focused window or unusable geometry: active-window mode skips,
+        // never falling back to a broader capture.
         assert_eq!(
             gate_frame(None, &config.blocklist, StreamMode::ActiveWindow),
             FrameGate::Skip
@@ -1537,6 +1561,10 @@ mod tests {
         let empty_list = vec!["   ".to_string(), String::new()];
         assert!(!window_matches_blocklist(Some(&safe), &empty_list));
         assert!(!window_matches_blocklist(None, &["deadbolt".to_string()]));
+        assert_eq!(
+            gate_frame(Some(&safe), &empty_list, StreamMode::FullDisplay),
+            FrameGate::Capture(None)
+        );
     }
 
     #[test]
@@ -1555,11 +1583,12 @@ mod tests {
     // ----- native pump lifecycle & blocklist end-to-end -----
 
     #[tokio::test]
-    async fn pump_blocked_window_sends_stream_blocked_and_never_captures() {
+    async fn pump_full_display_with_exclusions_blocks_before_capture() {
         let (out_tx, mut out_rx) = mpsc::channel(8);
         let (_stop_tx, stop_rx) = watch::channel(true);
-        // A blocked active window: the pump must stop before any capture.
-        let provider = ready_win_provider(Some(win("1Password", "My vault secrets")));
+        // A benign active window cannot establish that the rest of the full
+        // display is free of an excluded application.
+        let provider = ready_win_provider(Some(win("ghostty", "cargo test")));
         let pump = tokio::spawn(pump_native_with_provider(
             cfg(StreamMode::FullDisplay, 5, 1280, &[]),
             out_tx,
@@ -1569,7 +1598,7 @@ mod tests {
 
         let msg = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
             .await
-            .expect("timed out waiting for the blocked notification")
+            .expect("timed out waiting for the policy notification")
             .expect("channel closed");
         match msg {
             AgentIpcMessage::StreamBlocked { reason } => assert_eq!(reason, BLOCKED_REASON),
@@ -1578,11 +1607,11 @@ mod tests {
         // The pump exits all by itself and never emits a frame.
         tokio::time::timeout(Duration::from_secs(2), pump)
             .await
-            .expect("blocked pump must exit on its own")
+            .expect("policy-blocked pump must exit on its own")
             .expect("pump task panicked");
         assert!(
             out_rx.try_recv().is_err(),
-            "no frame bytes may ever follow a blocked window"
+            "no frame bytes may ever follow a privacy-policy block"
         );
     }
 
@@ -1965,9 +1994,13 @@ mod tests {
         let (out_tx, mut out_rx) = mpsc::channel(8);
         let (stop_tx, stop_rx) = watch::channel(true);
         let provider = ready_win_provider(Some(win("ghostty", "cargo test")));
+        // This control exercises the only safe unscoped case: no exclusions
+        // need enforcement for the already-captured chunk.
+        let mut config = cfg(StreamMode::ActiveWindow, 5, 1280, &[]);
+        config.blocklist.clear();
 
         let pump = tokio::spawn(pump_voxl_with_provider(
-            cfg(StreamMode::FullDisplay, 5, 1280, &[]),
+            config,
             target,
             out_tx,
             stop_rx,
@@ -2007,7 +2040,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn voxl_bridge_blocks_before_relaying_any_chunk() {
+    async fn voxl_bridge_blocks_unscoped_chunks_before_relay() {
         let chunk: &'static [u8] = &[0x00, 0x00, 0x01, 0x65, 0x01];
         let (port, server) = spawn_fake_voxl_server(chunk).await;
         let target = VoxlTarget {
@@ -2018,11 +2051,12 @@ mod tests {
 
         let (out_tx, mut out_rx) = mpsc::channel(8);
         let (_stop_tx, stop_rx) = watch::channel(true);
-        // The active window is a blocked secret manager.
-        let provider = ready_win_provider(Some(win("gnome-keyring", "signon-ui")));
+        // A benign active window cannot make an already-captured unscoped
+        // chunk safe when another visible window may match an exclusion.
+        let provider = ready_win_provider(Some(win("ghostty", "cargo test")));
 
         let pump = tokio::spawn(pump_voxl_with_provider(
-            cfg(StreamMode::FullDisplay, 5, 1280, &[]),
+            cfg(StreamMode::ActiveWindow, 5, 1280, &[]),
             target,
             out_tx,
             stop_rx,
@@ -2031,7 +2065,7 @@ mod tests {
 
         let msg = tokio::time::timeout(Duration::from_secs(3), out_rx.recv())
             .await
-            .expect("timed out waiting for the blocked notification")
+            .expect("timed out waiting for the policy notification")
             .expect("channel closed");
         match msg {
             AgentIpcMessage::StreamBlocked { reason } => assert_eq!(reason, BLOCKED_REASON),
@@ -2039,11 +2073,11 @@ mod tests {
         }
         tokio::time::timeout(Duration::from_secs(3), pump)
             .await
-            .expect("the blocked bridge must stop on its own")
+            .expect("the policy-blocked bridge must stop on its own")
             .expect("pump task panicked");
         assert!(
             out_rx.try_recv().is_err(),
-            "no chunk bytes may be relayed while a blocked window is active"
+            "no unscoped chunk bytes may be relayed while exclusions apply"
         );
         let _ = tokio::time::timeout(Duration::from_secs(3), server).await;
     }
