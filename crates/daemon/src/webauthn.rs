@@ -327,8 +327,8 @@ fn parse_cose_p256(bytes: &[u8]) -> anyhow::Result<([u8; 32], [u8; 32])> {
 
 pub type DecodedAssertionFields<'a> = (&'a str, Vec<u8>, Vec<u8>, Vec<u8>);
 
-/// Convenience: decode the three base64 fields of an `ApproveWebAuthn` or
-/// `VaultUnlock` message.
+/// Convenience: decode the three base64 fields of an `ApproveWebAuthn`,
+/// approved `VmResume`, or `VaultUnlock` message.
 pub fn decode_assertion_fields(
     msg: &IrohMessage,
 ) -> anyhow::Result<DecodedAssertionFields<'_>> {
@@ -351,6 +351,22 @@ pub fn decode_assertion_fields(
             client_data_json_b64,
             signature_b64,
         ),
+        IrohMessage::VmResume {
+            approved: true,
+            credential_id: Some(credential_id),
+            authenticator_data_b64: Some(authenticator_data_b64),
+            client_data_json_b64: Some(client_data_json_b64),
+            signature_b64: Some(signature_b64),
+            ..
+        } => (
+            credential_id,
+            authenticator_data_b64,
+            client_data_json_b64,
+            signature_b64,
+        ),
+        IrohMessage::VmResume { approved: true, .. } => {
+            bail!("approved VM resume is missing its WebAuthn assertion")
+        }
         _ => bail!("not a WebAuthn assertion message"),
     };
     let auth = B64
