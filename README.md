@@ -19,7 +19,7 @@ Zero-trust remote `sudo` Face ID approvals, rule-filtered desktop notifications,
 `sudoloco` separates **live authority** from **background reachability** so no cloud service can forge a `sudo` approval or inspect a secret:
 
 1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`sudo-touchd`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
-2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare.**
+2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO` + R2):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare; PWA code cannot turn a pairing bearer into authority without local host fingerprint confirmation.**
 
 ```text
 +-------------------------------------------------------------------------+
@@ -130,7 +130,10 @@ Open **sudoloco** from your new **Home Screen icon** (not the browser tab) and s
 
 1. Binds the host's pinned `iroh` `NodeID` and E2EE shared key.
 2. Enrolls your device WebAuthn **Face ID / Touch ID Passkey** (verified locally by `sudo-touchd` over `/sudo-touch/auth/1`).
-3. Enables blind **Push & App Icon Badges** (Option B) for pending `sudo` requests, `vm-gate` prompts, and unread priority notifications.
+3. Shows a fingerprint covering the device's authenticated `NodeID`, credential ID, and passkey public key. Compare it with the fingerprint printed by `sudo-touchd`, then type the full value into the host terminal.
+4. Only after that exact local confirmation, receives the E2EE key and default peer capabilities, then enables blind **Push & App Icon Badges** (Option B) for pending `sudo` requests, `vm-gate` prompts, and unread priority notifications.
+
+Pairing fails closed when `sudo-touchd` has no controlling terminal. Use the interactive `sudo sudo-touchd pair` flow for first-trust enrollment; a background `serve` process will not authorize a bearer by itself.
 
 ---
 

@@ -7,18 +7,20 @@
 1. **Cloudflare Control & History Plane (`worker/`) — Untrusted for Secrets & Approvals**
    - Stores and relays only client-encrypted `EncryptedEnvelope` payloads (`AES-256-GCM` with 256-bit key held exclusively by the host daemon and paired device).
    - VAPID Web Push notifications are **blind wakes**: empty encrypted/contentless wake triggers containing no command text, host secrets, or tokens.
+   - May serve the PWA bootstrap, but code from this plane has no first-trust enrollment authority: a pairing bearer cannot release the E2EE key or grant capabilities without exact local fingerprint confirmation.
 2. **Host Root Daemon (`crates/daemon`) — Authority Root on Host**
    - Owns `/run/sudo-touch/pam.sock` (`0600`), `/run/sudo-touch/agent.sock` (`0660`), and `/var/lib/sudo-touch/state.json` (`0600`).
    - Sole authority capable of answering `sudo-touch-pam` (`{ approved: true }`).
 3. **Unprivileged Desktop Agent (`crates/agent`) — Untrusted Advisory Producer**
    - Runs as the logged-in desktop user inside the graphical session so it can observe notifications (`org.freedesktop.Notifications`), Hyprland active windows, and Wayland frames.
    - Communicates over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`, preventing unbounded-line OOM attacks against the root daemon.
-4. **Phone Browser PWA (`crates/app`) — Pinned P2P Verifier**
+4. **Phone Browser PWA (`crates/app`) — Untrusted Bootstrap, Confirmed P2P Verifier**
    - Runs `iroh` 1.7 WASM (`tls-ring`), Rune UI, and `sudo-touch-policy` inside the origin sandbox, authenticating approvals with platform WebAuthn (Face ID / Touch ID / Passkey ES256).
+   - During first trust, its authenticated iroh NodeID and canonical P-256 passkey are fingerprinted together and must be compared and entered on the host's controlling terminal before enrollment.
 
 ---
 
-## Seven Verified Security Invariants
+## Eight Verified Security Invariants
 
 | # | Invariant | Enforcement Location |
 | --- | --- | --- |
@@ -29,6 +31,7 @@
 | **5** | **Strict Secret-Manager Blocklist Everywhere.** Both `ContextRequest` capture and **every frame** of a `StreamStart` Live Peek session check `activewindow` against `screenshot_blocklist` (`deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`). `crates/agent/src/stream.rs` unions `DEFAULT_STREAM_BLOCKLIST` into every session even if a caller passes an empty list, and emits a generic `StreamBlocked` reason without leaking the blocked window title. | `crates/protocol/src/lib.rs`, `crates/agent/src/screenshot.rs`, `crates/agent/src/stream.rs` |
 | **6** | **Remote Input Opt-In (`allow_remote_input = false` by default).** Remote pointer/key events are dropped at the daemon (`crates/daemon/src/stream.rs`) AND dropped/refused again at the agent (`crates/agent/src/stream.rs`) unless `NotificationRules.allow_remote_input` is explicitly `true`; agent key/clipboard/pointer tools sanitize inputs without shell interpolation. | `crates/protocol/src/lib.rs`, `crates/daemon/src/stream.rs`, `crates/agent/src/stream.rs`, `crates/app/src/state.rs` |
 | **7** | **Offline Fail-Fast & Default Skip-R2.** When disarmed, unpaired, or both P2P peers and push wake are unreachable, `sudo-touchd` answers `pam_exec` immediately with `offline_fail_fast` instead of hanging 60 seconds. `archive_screenshots_offline` defaults to `false`, serving captures strictly from the host's in-memory LRU cache (`ContextFetch`/`ContextBlob`) over `iroh`. | `crates/daemon/src/decision.rs`, `crates/daemon/src/screens.rs`, `crates/protocol/src/lib.rs` |
+| **8** | **Pairing Bearers Cannot Grant First Trust.** `PairComplete` requires a valid canonical P-256 passkey and computes a domain-separated fingerprint over its credential ID, public key, and the TLS-authenticated peer NodeID. The root host must confirm that exact fingerprint through `/dev/tty`; absent or rejected confirmation changes no state and releases no E2EE key. A successful persisted enrollment consumes the pairing token before `PairAck`. | `crates/protocol/src/lib.rs`, `crates/daemon/src/pairing.rs`, `crates/daemon/src/iroh_node.rs`, `crates/app/src/net_wasm.rs` |
 
 ---
 

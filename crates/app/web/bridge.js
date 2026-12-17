@@ -305,9 +305,18 @@
     });
     localStorage.setItem(CRED_KEY, b64.enc(credential.rawId));
     const spki = credential.response?.getPublicKey?.();
+    const spkiBytes = spki ? new Uint8Array(spki) : null;
+    // WebAuthn returns DER SubjectPublicKeyInfo. For an ES256 credential its
+    // final 65 bytes are the uncompressed SEC1 point (0x04 || x || y). Send
+    // only canonical x || y so the device and host fingerprint identical
+    // bytes and the daemon can reject malformed or non-P-256 keys.
+    if (!spkiBytes || spkiBytes.length < 65 || spkiBytes[spkiBytes.length - 65] !== 0x04) {
+      throw new Error('Authenticator did not return an ES256 P-256 public key');
+    }
+    const publicKeyXY = spkiBytes.slice(spkiBytes.length - 64);
     return JSON.stringify({
       credentialId: b64.raw(credential.rawId),
-      publicKeyB64: spki ? b64.raw(new Uint8Array(spki)) : '',
+      publicKeyB64: b64.raw(publicKeyXY),
     });
   }
 

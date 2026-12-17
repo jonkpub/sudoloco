@@ -546,6 +546,16 @@ async fn handle_lane_message(
                 peer_node_id,
                 webauthn_cred_id,
                 webauthn_pubkey_b64,
+                |candidate| match crate::pairing::confirm_pairing_on_tty(candidate) {
+                    Ok(confirmed) => confirmed,
+                    Err(e) => {
+                        warn!(
+                            peer = %peer_hex,
+                            "pairing denied because trusted host confirmation was unavailable: {e:#}"
+                        );
+                        false
+                    }
+                },
             ) {
                 Some(ack) => sink.send(&ack).await,
                 None => {
@@ -1117,11 +1127,11 @@ async fn relay_transfer_chunk(
     Ok(())
 }
 
-/// Validate a pairing attempt: the token must match the active one (constant
-/// time) and the claimed NodeID must equal the connection's authenticated
-/// NodeID. On success the peer is enrolled and a `PairAck` (with the E2EE key)
-/// is returned; `None` rejects.
-fn complete_pairing(
+/// Validate and authorize a pairing attempt. The bearer token only permits a
+/// candidate to request enrollment: the authenticated NodeID and canonical
+/// passkey must also receive independent host confirmation before any state is
+/// changed or the E2EE key is returned.
+fn complete_pairing<F>(
     ctx: &std::sync::Arc<Ctx>,
     peer_hex: &str,
     pairing_token: String,
@@ -1129,12 +1139,17 @@ fn complete_pairing(
     peer_node_id: String,
     webauthn_cred_id: Option<String>,
     webauthn_pubkey_b64: Option<String>,
-) -> Option<IrohMessage> {
-    let mut state = ctx.state.lock().unwrap();
-
-    if !state.pairing_token_matches(&pairing_token) {
-        warn!("pairing attempt with invalid token from {peer_hex}");
-        return None;
+    confirm: F,
+) -> Option<IrohMessage>
+where
+    F: FnOnce(&crate::pairing::PairingConfirmation) -> bool,
+{
+    {
+        let state = ctx.state.lock().unwrap();
+        if !state.pairing_token_matches(&pairing_token) {
+            warn!("pairing attempt with invalid token from {peer_hex}");
+            return None;
+        }
     }
     let claimed = peer_node_id.trim().to_ascii_lowercase();
     if claimed != peer_hex.to_ascii_lowercase() {
@@ -1144,13 +1159,48 @@ fn complete_pairing(
         return None;
     }
 
+    let credential_id = webauthn_cred_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 4096)?;
+    let supplied_pubkey = webauthn_pubkey_b64
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 16 * 1024)?;
+    let verifying_key = match crate::webauthn::parse_passkey_pubkey(supplied_pubkey) {
+        Ok(key) => key,
+        Err(e) => {
+            warn!(peer = %peer_hex, "pairing rejected invalid passkey public key: {e:#}");
+            return None;
+        }
+    };
+    let sec1 = verifying_key.to_sec1_bytes();
+    let public_key_xy = &sec1[1..];
+    let candidate = crate::pairing::pairing_confirmation(&claimed, credential_id, public_key_xy);
+    if !confirm(&candidate) {
+        warn!(peer = %peer_hex, fingerprint = %candidate.fingerprint, "pairing not confirmed on host");
+        return None;
+    }
+
+    // The confirmation can take human time. Re-check under the lock so token
+    // rotation or a concurrent successful enrollment invalidates this attempt.
+    let mut state = ctx.state.lock().unwrap();
+    if !state.pairing_token_matches(&pairing_token) {
+        warn!(peer = %peer_hex, "pairing token changed before confirmation completed");
+        return None;
+    }
+
+    let previous = state.clone();
+    let canonical_pubkey_b64 = B64.encode(public_key_xy);
+
     state.upsert_peer(PairedPeer {
         peer_node_id: claimed,
         device_name,
-        webauthn_cred_id,
-        webauthn_pubkey_b64,
+        webauthn_cred_id: Some(credential_id.to_string()),
+        webauthn_pubkey_b64: Some(canonical_pubkey_b64),
         capabilities: PeerCapabilities::default(),
     });
+    state.active_pairing_token = None;
     let ack = IrohMessage::PairAck {
         host_id: state.host_id.clone(),
         hostname: state.hostname.clone(),
@@ -1158,8 +1208,14 @@ fn complete_pairing(
     };
     if let Err(e) = state.save(&ctx.state_path) {
         warn!("persisting newly paired peer failed: {e:#}");
+        *state = previous;
+        return None;
     }
-    info!("device paired over iroh plane: {peer_hex}");
+    info!(
+        peer = %peer_hex,
+        fingerprint = %candidate.fingerprint,
+        "device paired after host confirmation"
+    );
     Some(ack)
 }
 
@@ -1182,8 +1238,9 @@ mod tests {
     }
 
     #[test]
-    fn pairing_completion_requires_matching_token_and_node() {
+    fn pairing_completion_requires_exact_host_confirmed_peer_and_passkey() {
         use crate::state::State;
+        use p256::ecdsa::SigningKey;
         let dir = std::env::temp_dir().join(format!("sudo-touchd-iroh-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1217,6 +1274,7 @@ mod tests {
             peer_hex.clone(),
             None,
             None,
+            |_| panic!("invalid token must not request confirmation"),
         )
         .is_none());
 
@@ -1229,11 +1287,63 @@ mod tests {
             "cd".repeat(32),
             None,
             None,
+            |_| panic!("spoofed NodeID must not request confirmation"),
         )
         .is_none());
         assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
 
-        // Correct pairing -> PairAck carries host identity + E2EE key.
+        // A token and matching NodeID are not enough without a credential key.
+        assert!(complete_pairing(
+            &ctx,
+            &peer_hex,
+            token.clone(),
+            "phone".into(),
+            peer_hex.clone(),
+            None,
+            None,
+            |_| panic!("missing passkey must not request confirmation"),
+        )
+        .is_none());
+
+        // Arbitrary caller-selected bytes cannot become an enrolled passkey.
+        assert!(complete_pairing(
+            &ctx,
+            &peer_hex,
+            token.clone(),
+            "phone".into(),
+            peer_hex.clone(),
+            Some("cred-9".into()),
+            Some(B64.encode(b"not-a-p256-key")),
+            |_| panic!("malformed passkey must not request confirmation"),
+        )
+        .is_none());
+
+        let key = SigningKey::from_bytes((&[17u8; 32]).into()).unwrap();
+        let point = key.verifying_key().to_sec1_bytes();
+        let public_key_xy = point[1..].to_vec();
+        let public_key_b64 = B64.encode(&public_key_xy);
+
+        // A valid bearer and key still cannot mutate state without the exact
+        // out-of-band host confirmation.
+        assert!(complete_pairing(
+            &ctx,
+            &peer_hex,
+            token.clone(),
+            "unconfirmed phone".into(),
+            peer_hex.clone(),
+            Some("cred-9".into()),
+            Some(public_key_b64.clone()),
+            |candidate| {
+                assert_eq!(candidate.peer_node_id, peer_hex);
+                assert_eq!(candidate.fingerprint.len(), 64);
+                false
+            },
+        )
+        .is_none());
+        assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
+        assert!(ctx.state.lock().unwrap().pairing_token_matches(&token));
+
+        // Exact host confirmation -> PairAck carries host identity + E2EE key.
         let ack = complete_pairing(
             &ctx,
             &peer_hex,
@@ -1241,7 +1351,18 @@ mod tests {
             "Jons iPhone".into(),
             peer_hex.clone(),
             Some("cred-9".into()),
-            Some("cHVia2V5".into()),
+            Some(public_key_b64.clone()),
+            |candidate| {
+                assert_eq!(
+                    candidate.fingerprint,
+                    sudo_touch_protocol::pairing_fingerprint(
+                        &peer_hex,
+                        "cred-9",
+                        &public_key_xy,
+                    )
+                );
+                true
+            },
         )
         .expect("valid pairing must produce an ack");
         let IrohMessage::PairAck { host_id, hostname, e2ee_key_b64 } = ack else {
@@ -1259,8 +1380,21 @@ mod tests {
         drop(state);
         let reloaded = crate::state::State::load(&path).unwrap();
         assert!(reloaded.find_peer(&peer_hex).is_some());
-        // The token stays active so more devices can pair until reset.
-        assert!(reloaded.pairing_token_matches(&token));
+        assert!(!reloaded.pairing_token_matches(&token));
+
+        // A confirmed token is one-time; replay cannot reach confirmation or
+        // obtain another PairAck.
+        assert!(complete_pairing(
+            &ctx,
+            &peer_hex,
+            token,
+            "replay".into(),
+            peer_hex.clone(),
+            Some("cred-9".into()),
+            Some(public_key_b64),
+            |_| panic!("consumed token must not request confirmation"),
+        )
+        .is_none());
     }
 
     #[tokio::test]
