@@ -21,14 +21,27 @@ use sudo_touch_protocol::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::Ctx;
 
-/// Hard frame ceiling matching `sudo-touch-agent::ipc::MAX_FRAME_BYTES` (8 MiB),
-/// preventing an unprivileged agent from exhausting daemon memory.
+/// Hard per-frame ceiling matching `sudo-touch-agent::ipc::MAX_FRAME_BYTES` (8 MiB).
+/// Aggregate body allocations are separately bounded by the shared semaphore.
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
+/// Bound accepted clients before spawning connection tasks. The desktop agent
+/// reconnects after a dropped session, so a small amount of overlap is enough.
+const MAX_AGENT_CONNECTIONS: usize = 4;
+/// At most two maximum-sized frames may be allocated across all clients.
+const MAX_IN_FLIGHT_FRAME_BYTES: usize = 2 * MAX_FRAME_BYTES as usize;
+/// An idle client cannot hold a connection slot without completing a header.
+const FRAME_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Local Unix-socket frames must acquire their budget and arrive promptly.
+const FRAME_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Read bounded bodies in chunks so the body deadline covers incremental I/O.
+const FRAME_READ_CHUNK_BYTES: usize = 64 * 1024;
+const AGENT_UID_ENV: &str = "SUDO_TOUCH_AGENT_UID";
 
 /// Encode one `AgentIpcMessage` as a 4-byte little-endian length prefix
 /// followed by JSON bytes (shared contract with `crates/agent/src/ipc.rs`).
@@ -62,19 +75,60 @@ pub async fn write_frame<W: AsyncWriteExt + Unpin>(
 pub async fn read_frame<R: AsyncReadExt + Unpin>(
     reader: &mut R,
 ) -> anyhow::Result<Option<AgentIpcMessage>> {
+    let frame_budget = Semaphore::new(MAX_FRAME_BYTES as usize);
+    read_frame_with_budget(reader, &frame_budget).await
+}
+
+async fn read_frame_with_budget<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    frame_budget: &Semaphore,
+) -> anyhow::Result<Option<AgentIpcMessage>> {
     let mut header = [0u8; 4];
-    match reader.read_exact(&mut header).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+    match timeout(FRAME_HEADER_TIMEOUT, reader.read_exact(&mut header)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Ok(Err(e)) => return Err(e.into()),
+        Err(_) => anyhow::bail!("timed out reading agent IPC frame header"),
     }
     let len = u32::from_le_bytes(header);
     if len == 0 || len > MAX_FRAME_BYTES {
         anyhow::bail!("refusing agent IPC frame of {len} bytes");
     }
-    let mut body = vec![0u8; len as usize];
-    reader.read_exact(&mut body).await?;
-    Ok(Some(serde_json::from_slice(&body)?))
+
+    let message = timeout(FRAME_BODY_TIMEOUT, async {
+        // Hold the global byte permit through parsing so concurrent clients
+        // cannot multiply maximum-sized partial-body allocations.
+        let _frame_permit = frame_budget.acquire_many(len).await?;
+        let mut body = vec![0u8; len as usize];
+        for chunk in body.chunks_mut(FRAME_READ_CHUNK_BYTES) {
+            reader.read_exact(chunk).await?;
+        }
+        Ok::<AgentIpcMessage, anyhow::Error>(serde_json::from_slice(&body)?)
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("timed out reading agent IPC frame body"))??;
+    Ok(Some(message))
+}
+
+fn expected_agent_uid() -> anyhow::Result<u32> {
+    match std::env::var(AGENT_UID_ENV) {
+        Ok(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| anyhow::anyhow!("{AGENT_UID_ENV} must be a numeric UID, got {raw:?}")),
+        Err(std::env::VarError::NotPresent) => {
+            // A manually launched daemon without installer configuration
+            // fails closed to its own UID (normally root), not the socket group.
+            use std::os::unix::fs::MetadataExt;
+            let uid = std::fs::metadata("/proc/self")?.uid();
+            warn!("{AGENT_UID_ENV} is unset; agent socket accepts only daemon UID {uid}");
+            Ok(uid)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn peer_uid_allowed(expected_uid: u32, peer_uid: u32) -> bool {
+    expected_uid == peer_uid
 }
 
 /// Decoded `ContextResponse` payload delivered to a waiting sudo decision.
@@ -195,14 +249,38 @@ impl AgentBus {
 
 /// Accept loop for the agent socket.
 pub async fn serve(ctx: std::sync::Arc<Ctx>, path: &Path) -> anyhow::Result<()> {
+    let expected_uid = expected_agent_uid()?;
     let listener = crate::bind_unix_socket(path, 0o660)?;
-    info!("agent socket listening at {}", path.display());
+    let client_slots = std::sync::Arc::new(Semaphore::new(MAX_AGENT_CONNECTIONS));
+    let frame_budget = std::sync::Arc::new(Semaphore::new(MAX_IN_FLIGHT_FRAME_BYTES));
+    info!(
+        "agent socket listening at {} for uid {expected_uid}",
+        path.display()
+    );
     loop {
+        // Acquire before accept/spawn so userspace connection tasks are
+        // bounded even when the socket backlog is flooded.
+        let client_permit = client_slots.clone().acquire_owned().await?;
         match listener.accept().await {
             Ok((stream, _addr)) => {
+                let peer_uid = match stream.peer_cred() {
+                    Ok(cred) => cred.uid(),
+                    Err(e) => {
+                        warn!("rejecting agent connection without peer credentials: {e:#}");
+                        continue;
+                    }
+                };
+                if !peer_uid_allowed(expected_uid, peer_uid) {
+                    warn!(
+                        "rejecting agent connection from uid {peer_uid}; expected {expected_uid}"
+                    );
+                    continue;
+                }
                 let ctx = ctx.clone();
+                let frame_budget = frame_budget.clone();
                 tokio::spawn(async move {
-                    handle_agent_conn(ctx, stream).await;
+                    handle_agent_conn(ctx, stream, &frame_budget).await;
+                    drop(client_permit);
                 });
             }
             Err(e) => {
@@ -213,7 +291,7 @@ pub async fn serve(ctx: std::sync::Arc<Ctx>, path: &Path) -> anyhow::Result<()> 
     }
 }
 
-async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
+async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream, frame_budget: &Semaphore) {
     let (conn_id, mut writer_rx) = ctx.agent.register();
     let (mut read_half, mut write_half) = stream.into_split();
 
@@ -232,7 +310,7 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
         .broadcast(&AgentIpcMessage::RulesUpdated(ctx.rules()));
 
     loop {
-        let msg = match read_frame(&mut read_half).await {
+        let msg = match read_frame_with_budget(&mut read_half, frame_budget).await {
             Ok(Some(msg)) => msg,
             Ok(None) => break,
             Err(e) => {
@@ -456,6 +534,21 @@ mod tests {
         let disabled = QuietHours { enabled: false, start_hour: 0, end_hour: 24 };
         assert!(!quiet_hours_active_at(Some(&disabled), 12));
         assert!(!quiet_hours_active_at(None, 12));
+    }
+
+    #[test]
+    fn agent_peer_uid_must_match_exactly() {
+        assert!(peer_uid_allowed(1000, 1000));
+        assert!(!peer_uid_allowed(1000, 1001));
+        assert!(!peer_uid_allowed(1000, 0));
+    }
+
+    #[test]
+    fn agent_resource_limits_cover_maximum_frames() {
+        assert_eq!(MAX_AGENT_CONNECTIONS, 4);
+        assert_eq!(MAX_IN_FLIGHT_FRAME_BYTES, 2 * MAX_FRAME_BYTES as usize);
+        assert_eq!(FRAME_READ_CHUNK_BYTES, 64 * 1024);
+        assert!(FRAME_BODY_TIMEOUT < FRAME_HEADER_TIMEOUT);
     }
 
     // ---- full socket round trip against a fake agent ----

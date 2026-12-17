@@ -12,7 +12,7 @@
    - Sole authority capable of answering `sudo-touch-pam` (`{ approved: true }`).
 3. **Unprivileged Desktop Agent (`crates/agent`) — Untrusted Advisory Producer**
    - Runs as the logged-in desktop user inside the graphical session so it can observe notifications (`org.freedesktop.Notifications`), Hyprland active windows, and Wayland frames.
-   - Communicates over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`, preventing unbounded-line OOM attacks against the root daemon.
+   - Communicates over `/run/sudo-touch/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`. The daemon also verifies the installer's pinned desktop UID, caps active clients and aggregate frame bytes, and applies header/body deadlines before decoding untrusted frames.
 4. **Phone Browser PWA (`crates/app`) — Pinned P2P Verifier**
    - Runs `iroh` 1.7 WASM (`tls-ring`), Rune UI, and `sudo-touch-policy` inside the origin sandbox, authenticating approvals with platform WebAuthn (Face ID / Touch ID / Passkey ES256).
 

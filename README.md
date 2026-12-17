@@ -158,6 +158,7 @@ Configure `/etc/sudo-touch/env` (or systemd drop-ins) as needed:
 | `SUDO_TOUCH_DATA_DIR` | `sudo-touchd` | `/var/lib/sudo-touch` | Directory storing `state.json` (`0600`) |
 | `SUDO_TOUCH_SOCKET` | `sudo-touchd`, `sudo-touch-pam` | `/run/sudo-touch/pam.sock` | Root-owned PAM approval Unix socket (`0600`) |
 | `SUDO_TOUCH_AGENT_SOCKET` | `sudo-touchd`, `sudo-touch-agent` | `/run/sudo-touch/agent.sock` | Advisory context & notification Unix socket (`0660`) |
+| `SUDO_TOUCH_AGENT_UID` | `sudo-touchd` | daemon UID; installer pins desktop user | Numeric UID allowed to connect to the advisory agent socket |
 | `SUDO_TOUCH_HOSTNAME` | `sudo-touchd` | system hostname | Override display hostname for audit & feed cards |
 | `SUDO_TOUCH_DISARMED` | `sudo-touchd` | `false` | Immediately fall back to local PAM auth without remote prompt |
 | `SUDO_TOUCH_VOXL_WS` | `sudo-touch-agent` | unset | Loopback WebSocket URL for optional local `voxl-server` capture |
