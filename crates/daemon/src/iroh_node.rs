@@ -1119,8 +1119,8 @@ async fn relay_transfer_chunk(
 
 /// Validate a pairing attempt: the token must match the active one (constant
 /// time) and the claimed NodeID must equal the connection's authenticated
-/// NodeID. On success the peer is enrolled and a `PairAck` (with the E2EE key)
-/// is returned; `None` rejects.
+/// NodeID. On success the peer enrollment and token consumption are persisted
+/// together before a `PairAck` (with the E2EE key) is returned; `None` rejects.
 fn complete_pairing(
     ctx: &std::sync::Arc<Ctx>,
     peer_hex: &str,
@@ -1144,21 +1144,29 @@ fn complete_pairing(
         return None;
     }
 
-    state.upsert_peer(PairedPeer {
+    // Build and persist the peer enrollment and token consumption as one
+    // state transition.  Keeping the live state unchanged until the atomic
+    // save succeeds prevents either a usable, unpersisted peer or a PairAck
+    // from escaping when persistence fails.
+    let mut paired_state = state.clone();
+    paired_state.upsert_peer(PairedPeer {
         peer_node_id: claimed,
         device_name,
         webauthn_cred_id,
         webauthn_pubkey_b64,
         capabilities: PeerCapabilities::default(),
     });
+    paired_state.active_pairing_token = None;
     let ack = IrohMessage::PairAck {
-        host_id: state.host_id.clone(),
-        hostname: state.hostname.clone(),
-        e2ee_key_b64: state.e2ee_key_b64.clone(),
+        host_id: paired_state.host_id.clone(),
+        hostname: paired_state.hostname.clone(),
+        e2ee_key_b64: paired_state.e2ee_key_b64.clone(),
     };
-    if let Err(e) = state.save(&ctx.state_path) {
-        warn!("persisting newly paired peer failed: {e:#}");
+    if let Err(e) = paired_state.save(&ctx.state_path) {
+        warn!("persisting paired peer and consumed token failed; pairing rejected: {e:#}");
+        return None;
     }
+    *state = paired_state;
     info!("device paired over iroh plane: {peer_hex}");
     Some(ack)
 }
@@ -1231,7 +1239,10 @@ mod tests {
             None,
         )
         .is_none());
-        assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
+        let state = ctx.state.lock().unwrap();
+        assert!(state.paired_peers.is_empty());
+        assert!(state.pairing_token_matches(&token));
+        drop(state);
 
         // Correct pairing -> PairAck carries host identity + E2EE key.
         let ack = complete_pairing(
@@ -1254,13 +1265,96 @@ mod tests {
         let stored = state.find_peer(&peer_hex).unwrap();
         assert_eq!(stored.device_name, "Jons iPhone");
         assert_eq!(stored.webauthn_cred_id.as_deref(), Some("cred-9"));
+        assert_eq!(stored.capabilities, PeerCapabilities::default());
+        assert!(!state.pairing_token_matches(&token));
+        drop(state);
 
-        // The enrolment survived to disk.
+        // A completed token cannot enroll another authenticated NodeID.
+        let replay_peer_hex = "ef".repeat(32);
+        assert!(complete_pairing(
+            &ctx,
+            &replay_peer_hex,
+            token.clone(),
+            "Attacker phone".into(),
+            replay_peer_hex.clone(),
+            Some("attacker-cred".into()),
+            Some("YXR0YWNrZXIta2V5".into()),
+        )
+        .is_none());
+        let state = ctx.state.lock().unwrap();
+        assert!(state.find_peer(&replay_peer_hex).is_none());
+        drop(state);
+
+        // A separately generated token still permits an explicit enrollment.
+        let fresh_token = {
+            let mut state = ctx.state.lock().unwrap();
+            let fresh_token = state.new_pairing_token();
+            state.save(&path).unwrap();
+            fresh_token
+        };
+        let second_peer_hex = "12".repeat(32);
+        assert!(complete_pairing(
+            &ctx,
+            &second_peer_hex,
+            fresh_token.clone(),
+            "Second phone".into(),
+            second_peer_hex.clone(),
+            Some("cred-10".into()),
+            Some("cHVia2V5LTI=".into()),
+        )
+        .is_some());
+        let state = ctx.state.lock().unwrap();
+        assert!(state.find_peer(&second_peer_hex).is_some());
+
+        // Both one-token enrollments survived to disk with no active token.
         drop(state);
         let reloaded = crate::state::State::load(&path).unwrap();
         assert!(reloaded.find_peer(&peer_hex).is_some());
-        // The token stays active so more devices can pair until reset.
-        assert!(reloaded.pairing_token_matches(&token));
+        assert!(reloaded.find_peer(&second_peer_hex).is_some());
+        assert!(!reloaded.pairing_token_matches(&token));
+        assert!(!reloaded.pairing_token_matches(&fresh_token));
+    }
+
+    #[test]
+    fn pairing_rejects_when_consumed_token_cannot_be_persisted() {
+        use crate::state::State;
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-iroh-save-failure-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let invalid_data_dir = dir.join("not-a-directory");
+        std::fs::write(&invalid_data_dir, b"blocks state directory creation").unwrap();
+
+        let mut state = State::new("semac").unwrap();
+        let token = state.new_pairing_token();
+        let cfg = crate::Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: invalid_data_dir,
+            worker_url: None,
+            webauthn_rp_id: "localhost".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let ctx = crate::Ctx::new(&cfg, state).unwrap();
+        let peer_hex = "ab".repeat(32);
+
+        assert!(complete_pairing(
+            &ctx,
+            &peer_hex,
+            token.clone(),
+            "phone".into(),
+            peer_hex.clone(),
+            None,
+            None,
+        )
+        .is_none());
+
+        let state = ctx.state.lock().unwrap();
+        assert!(state.find_peer(&peer_hex).is_none());
+        assert!(state.pairing_token_matches(&token));
     }
 
     #[tokio::test]
