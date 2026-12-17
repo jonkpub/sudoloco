@@ -48,6 +48,10 @@ export async function stage(cwd, ids, settings = {}) {
     "crypto.mjs",
     "machine-grant.mjs",
     "transfers.mjs",
+    "nodes.mjs",
+    "history.mjs",
+    "planner.mjs",
+    "policy.mjs",
   ]) {
     await copyFile(source("src/" + name), join(cwd, "src", name));
   }

@@ -234,6 +234,14 @@
       "scope": "Linux (fin) · Node test runner · 50/50 passing",
       "evidence": "All 50 tests passed in 518ms across agents, device, dispatch-clock, nodes, history (FR-016/021: SHA-256 hash chain, tamper detection, redacted export, cancel-ack & unreachable descendants), handover (FR-013/022: agent pause, human takeover, bounded context refresh, observer/expiry isolation), planner (FR-002/012/014: inspect->edit->test DAG, cursor progress + stale detection, comment-driven revisions), and policy (FR-008/009/010: fail-closed allow/deny/ask, monotonic delegation lineage, nonce replay fencing, workspace path confinement). Wired history, progress and cancel-ack routes into worker/mesh/src/index.mjs.",
       "accept": "Deploy the updated mesh Worker, run live multi-host and workerd integration checks, and verify physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave2-launch",
+      "title": "Workerd multi-Worker, display, budgets, GPU and checkpoints",
+      "state": "verified",
+      "scope": "Linux (fin) · workerd + Node · 85/85 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed on Linux (fin), including real local workerd (machine-grant.test.mjs 2/2, worker.test.mjs 4/4 after updating stage.mjs), end-to-end router-integration.test.mjs (2/2), FR-023 display lifecycle with display.observe scope, zero-frame idle suppression and secret-app blocklist (display.test.mjs 11/11), FR-027/FR-028 budget ledger and paid-fallback GPU gating (budgets.test.mjs 8/8), and FR-030/FR-035 isolated writable workspace forks and AES-256-GCM AAD checkpoints (checkpoints.test.mjs 8/8).",
+      "accept": "Deploy updated Workers, verify live multi-host relay and physical iPhone pairing (FR-011)."
     }
   ],
   "requirements": [
@@ -496,9 +504,9 @@
       "title": "Observe a graphical desktop",
       "state": "partial",
       "scope": "P0 · Live Peek · 05 Queued · Display team · Review by Integration · After headless reconnect and independent authorization",
-      "evidence": "Live Peek supports native host viewing. The shared remote VM tests ran headlessly.",
-      "accept": "Attach a viewer to the same VM, see a terminal-created file and stop frames on detach.",
-      "check": "interactive",
+      "evidence": "worker/mesh/volumes/display.mjs implements on-demand display observation requiring display.observe scope, zero-frame idle suppression, case-insensitive secret-window blocklist, per-viewer resolution caps and immediate detach/expiry/revocation cutoffs while leaving headless jobs uninterrupted (11/11 display tests passed on Linux), alongside Live Peek host viewing.",
+      "accept": "Attach a live viewer to a deployed headless VM, see a terminal-created file and confirm zero idle frames on detach.",
+      "check": "wave2-launch",
       "assignment": "05 Queued",
       "owner": "Display team",
       "verifier": "Integration",
@@ -545,10 +553,11 @@
     {
       "id": "FR-027",
       "title": "Enforce resource and spending budgets",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Budgets · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
-      "evidence": "Fixed task, payload and lease limits exist. Workflow cost accounting and aggregate budget enforcement remain open.",
-      "accept": "Block an over-budget allocation and require approval before increasing the limit.",
+      "evidence": "worker/mesh/src/budgets.mjs implements workflow spending, CPU-minute and task-count ledgers, blocks over-budget allocations and requires owner/reviewer revision-bound approval before increasing caps (8/8 budget tests passed on Linux).",
+      "accept": "Enforce spending and CPU budgets against live deployed cloud allocations and verify approval before cap increases.",
+      "check": "wave2-launch",
       "assignment": "Deferred",
       "owner": "Registry team",
       "verifier": "Integration",
@@ -557,10 +566,11 @@
     {
       "id": "FR-028",
       "title": "Schedule work on eligible GPUs",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Scheduling · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
-      "evidence": "The planner uses named endpoints without GPU discovery or memory matching.",
-      "accept": "Match GPU and memory needs to an eligible node and reject paid fallback without approval.",
+      "evidence": "selectGpuNodeWithBudget in worker/mesh/src/budgets.mjs matches GPU count, VRAM, policy and freshness via selectEligibleNode, prefers free local GPUs and rejects paid fallback without explicit approval (8/8 tests passed on Linux).",
+      "accept": "Match GPU and memory needs to a live enrolled GPU node and verify paid fallback rejection on a deployed Worker.",
+      "check": "wave2-launch",
       "assignment": "Deferred",
       "owner": "Registry team",
       "verifier": "Integration",
@@ -581,11 +591,11 @@
     {
       "id": "FR-030",
       "title": "Fork isolated writable workspaces",
-      "state": "planned",
+      "state": "partial",
       "scope": "P1 · Workspaces · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
-      "evidence": "Cloud guests read private inputs and a shared revision. Independent writable forks have not been demonstrated.",
-      "accept": "Fork a baseline twice, isolate edits and exclude inherited credentials and identities.",
-      "check": "shared",
+      "evidence": "forkWorkspace in worker/mesh/src/checkpoints.mjs creates isolated writable workspace clones with canonical baseline digests and strips inherited credentials, keys and identity paths (8/8 checkpoint/fork tests passed on Linux).",
+      "accept": "Fork a live guest workspace twice on a deployed host and confirm edit isolation and credential exclusion.",
+      "check": "wave2-launch",
       "assignment": "Deferred",
       "owner": "Runtime team",
       "verifier": "Access review",
@@ -645,11 +655,11 @@
     {
       "id": "FR-035",
       "title": "Encrypt VM checkpoints",
-      "state": "planned",
+      "state": "partial",
       "scope": "P2 · Recovery · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
-      "evidence": "Persisted SQLite records contain volume data. No encrypted checkpoint of running Linux has been verified.",
-      "accept": "Capture a compatible encrypted checkpoint, exclude secrets and reject tampering.",
-      "check": "shared",
+      "evidence": "sealCheckpoint and openCheckpoint in worker/mesh/src/checkpoints.mjs strip secret fields, encrypt state with AES-256-GCM and AAD bound to checkpointId, machineId and policyRevision, and fail closed on tampering or wrong-machine restore (8/8 tests passed on Linux).",
+      "accept": "Capture and restore an encrypted checkpoint of a live running Linux guest and reject tampered archives.",
+      "check": "wave2-launch",
       "assignment": "Deferred",
       "owner": "Runtime team",
       "verifier": "Access review",
@@ -719,6 +729,20 @@
     }
   ],
   "changes": [
+    {
+      "id": "20261217-181209",
+      "at": "2026-12-17T18:12:09-05:00",
+      "title": "Wave 2 complete: 85/85 mesh + workerd tests passing (FR-023, FR-027, FR-028, FR-030, FR-035)",
+      "note": "Full worker/mesh npm test suite passed 85/85 in 12.3s on Linux (fin), including real workerd (machine-grant 2/2, multi-Worker wrangler 4/4 after stage.mjs update), end-to-end router integration (2/2), FR-023 display lifecycle (11/11), FR-027/028 budgets & GPU paid-fallback gating (8/8), and FR-030/035 isolated workspace forks & AES-256-GCM checkpoints (8/8). Remaining launch gates: push/PR wip/local-snapshot, deploy Workers, and physical iPhone pairing (FR-011).",
+      "refs": [
+        "checks/wave2-launch",
+        "goals/FR-023",
+        "goals/FR-027",
+        "goals/FR-028",
+        "goals/FR-030",
+        "goals/FR-035"
+      ]
+    },
     {
       "id": "20261217-171806",
       "at": "2026-12-17T17:18:06-05:00",
@@ -861,5 +885,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T17:18:06-05:00"
+  "publishedAt": "2026-12-17T18:12:09-05:00"
 }
