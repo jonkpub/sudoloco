@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <title>Browser node · SudoLoco</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      color: #faf3e8;
+      background: #0a0b11;
+      font: 17px/1.55 system-ui;
+      margin: 0 auto;
+      width: min(90%, 35rem);
+      padding: 9vh 0;
+    }
+    h1 {
+      font-size: clamp(36px, 9vw, 58px);
+      line-height: 1.05;
+      margin: 0.4em 0;
+    }
+    small,
+    a {
+      color: #ff6688;
+    }
+    p {
+      color: #c1bfca;
+    }
+    input,
+    button {
+      border: 1px solid #45424f;
+      color: inherit;
+      background: #171922;
+      display: block;
+      width: 100%;
+      padding: 13px;
+      font: inherit;
+      border-radius: 6px;
+      margin: 0.35rem 0 1.3rem;
+    }
+    button {
+      color: #18101b;
+      background: #ff6688;
+      font-weight: bold;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.4;
+    }
+    output {
+      display: block;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: 15px/1.7 monospace;
+      margin: 2rem 0;
+    }
+  </style>
+  <main>
+    <small>SUDOLOCO　 /　 BROWSER NODE</small>
+    <h1>Run in Alpine</h1>
+    <p>
+      This tab verifies a digest or receives one approved public artifact in a
+      disposable Linux guest. Keep it open until the coordinator confirms the
+      result.
+    </p>
+    <form autocomplete="off">
+      <label
+        >Workflow ID<input
+          name="workflow"
+          required
+          maxlength="128"
+          pattern="[a-zA-Z0-9_\-]+"
+      /></label>
+      <label
+        >Browser node key<input
+          type="password"
+          name="secret"
+          required
+          minlength="32"
+          autocomplete="off"
+      /></label>
+      <details>
+        <summary>Receive a release file</summary>
+        <p>
+          Use the approved source, task and digest. The guest and its file are
+          discarded after verification.
+        </p>
+        <label>Transfer ID<input name="transferId" /></label>
+        <label>Source node<input name="source" /></label>
+        <label>Source task<input name="taskId" /></label>
+        <label>SHA-256<input name="sha256" pattern="[a-f0-9]{64}" /></label>
+        <label
+          >Bytes<input name="bytes" type="number" min="1" max="1024"
+        /></label>
+      </details>
+      <button>Connect browser</button>
+    </form>
+    <button hidden id="stop" style="display: none">Disconnect</button>
+    <output role="status"></output><a href="/app/">Open the phone app ↗</a>
+  </main>
+  <script type="module" src="/connect.js"></script>
+</html>

@@ -90,6 +90,7 @@ struct BusInner {
     next_id: u64,
     /// One sender per connected agent (each feeds a per-connection writer).
     writers: HashMap<u64, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    shell_agents: HashMap<String, u64>,
     context_slots: HashMap<String, oneshot::Sender<ContextResponseData>>,
     vault_slots: HashMap<String, oneshot::Sender<(bool, String)>>,
 }
@@ -116,8 +117,46 @@ impl AgentBus {
         (id, rx)
     }
 
-    pub fn unregister(&self, id: u64) {
-        self.inner.lock().unwrap().writers.remove(&id);
+    fn unregister(&self, id: u64) -> Vec<String> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.writers.remove(&id);
+        let mut disconnected = Vec::new();
+        inner.shell_agents.retain(|session, owner| {
+            if *owner == id { disconnected.push(session.clone()); }
+            *owner != id
+        });
+        disconnected
+    }
+
+    /// Never broadcast commands or keyboard input to other login sessions.
+    /// Until an explicit desktop selector exists, refuse an ambiguous open.
+    pub fn route_shell(&self, msg: &AgentIpcMessage) -> bool {
+        let Ok(frame) = encode_frame(msg) else { return false };
+        let mut inner = self.inner.lock().unwrap();
+        match msg {
+            AgentIpcMessage::ShellOpen { session_id, .. } => {
+                if inner.writers.len() != 1 || inner.shell_agents.contains_key(session_id) {
+                    return false;
+                }
+                let (&id, tx) = inner.writers.iter().next().unwrap();
+                if tx.send(frame).is_err() { return false; }
+                inner.shell_agents.insert(session_id.clone(), id);
+                true
+            }
+            AgentIpcMessage::ShellInput { session_id, .. }
+            | AgentIpcMessage::ShellResize { session_id, .. }
+            | AgentIpcMessage::ShellClose { session_id } => inner.shell_agents.get(session_id)
+                .and_then(|id| inner.writers.get(id))
+                .is_some_and(|tx| tx.send(frame).is_ok()),
+            _ => false,
+        }
+    }
+
+    fn accepts_output(&self, session: &str, id: u64, exited: bool) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.shell_agents.get(session) != Some(&id) { return false; }
+        if exited { inner.shell_agents.remove(session); }
+        true
     }
 
     /// Is any agent connected?
@@ -277,7 +316,9 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
             }
             // Quick Shell output from the unprivileged user session -> stream lane.
             AgentIpcMessage::ShellOutput { session_id, data_b64, exited } => {
-                crate::iroh_node::forward_shell_output(&ctx, session_id, data_b64, exited);
+                if ctx.agent.accepts_output(&session_id, conn_id, exited.is_some()) {
+                    crate::iroh_node::forward_shell_output(&ctx, session_id, data_b64, exited);
+                }
             }
             // The agent never sends these over its own socket; ignore.
             AgentIpcMessage::ContextRequest { .. }
@@ -293,7 +334,14 @@ async fn handle_agent_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) {
         }
     }
 
-    ctx.agent.unregister(conn_id);
+    // Lost IPC means there is no reliable exit status. The client marks
+    // affected sessions unconfirmed on stream closure and never replays them.
+    for id in ctx.agent.unregister(conn_id) {
+        let owner = ctx.shell_sessions.lock().unwrap().remove(&id);
+        if let Some(conn) = owner.and_then(|peer| ctx.stream_peers.find_by_hex(&peer)) {
+            conn.close(0u32.into(), b"terminal agent lost");
+        }
+    }
     writer.abort();
     debug!("agent connection {conn_id} closed");
 }
@@ -397,6 +445,31 @@ mod tests {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
     use sudo_touch_protocol::ScreenshotMode;
+
+    #[test]
+    fn shell_delivery_stays_with_one_desktop() {
+        let bus = AgentBus::new();
+        let open = AgentIpcMessage::ShellOpen {
+            session_id: "a".into(), cols: 80, rows: 24, command: None,
+        };
+        assert!(!bus.route_shell(&open));
+        let (first, mut commands) = bus.register();
+        assert!(bus.route_shell(&open));
+        assert!(commands.try_recv().is_ok());
+        let (second, mut other) = bus.register();
+        assert!(!bus.route_shell(&AgentIpcMessage::ShellOpen {
+            session_id: "b".into(), cols: 80, rows: 24, command: None,
+        }));
+        assert!(bus.route_shell(&AgentIpcMessage::ShellClose { session_id: "a".into() }));
+        assert!(commands.try_recv().is_ok());
+        assert!(other.try_recv().is_err());
+        assert!(!bus.accepts_output("a", second, true));
+        assert!(bus.accepts_output("a", first, false));
+        assert_eq!(bus.unregister(first), vec!["a".to_string()]);
+        assert!(bus.route_shell(&open));
+        assert!(bus.accepts_output("a", second, true));
+        assert!(bus.unregister(second).is_empty());
+    }
 
     fn rules_with(f: impl FnOnce(&mut NotificationRules)) -> NotificationRules {
         let mut rules = NotificationRules::default();

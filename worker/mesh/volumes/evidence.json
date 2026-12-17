@@ -1,0 +1,98 @@
+{
+  "testedAt": "2026-12-16T10:49:35.475Z",
+  "results": {
+    "machine": {
+      "os": "Linux 7.3.8+ aarch64",
+      "shells": [
+        {
+          "role": "writer",
+          "pid": 67,
+          "tty": "/dev/pts/0"
+        },
+        {
+          "role": "reader",
+          "pid": 70,
+          "tty": "/dev/pts/1"
+        }
+      ],
+      "reattached": true,
+      "processes": [
+        {
+          "pid": 1,
+          "name": "busybox"
+        },
+        {
+          "pid": 67,
+          "name": "sh"
+        },
+        {
+          "pid": 70,
+          "name": "sh"
+        }
+      ],
+      "files": [
+        {
+          "path": "/root/Desktop/hello.txt",
+          "type": "regular empty file",
+          "bytes": 0
+        }
+      ],
+      "policy": {
+        "allowed": [
+          "host/machine.boot",
+          "host/machine.inspect",
+          "writer/terminal.spawn",
+          "writer/terminal.read",
+          "reader/terminal.spawn",
+          "reader/terminal.read",
+          "host/process.observe",
+          "writer/terminal.attach",
+          "writer/filesystem.touch",
+          "writer/terminal.input",
+          "writer/terminal.read",
+          "reader/filesystem.list",
+          "reader/terminal.input"
+        ],
+        "readerWriteDenied": true
+      }
+    },
+    "overlap": {
+      "pair": [
+        {
+          "os": "Linux 7.3.8+ aarch64",
+          "initial": "before",
+          "own": "candidate-A",
+          "proposed": "candidate-A",
+          "result": {
+            "status": "committed",
+            "revision": 2
+          },
+          "final": "candidate-A"
+        },
+        {
+          "os": "Linux 7.3.8+ aarch64",
+          "initial": "before",
+          "own": "candidate-B",
+          "proposed": "candidate-B",
+          "result": {
+            "status": "conflict",
+            "revision": 2
+          },
+          "final": "candidate-A"
+        }
+      ]
+    },
+    "iroh": [
+      {
+        "os": "Linux 7.3.8+ aarch64",
+        "message": "hello",
+        "seen": "hello"
+      },
+      {
+        "os": "Linux 7.3.8+ aarch64",
+        "message": "ack",
+        "seen": "ack"
+      }
+    ]
+  }
+}

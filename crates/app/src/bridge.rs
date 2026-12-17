@@ -9,6 +9,27 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewEntry)]
+    pub fn review_entry() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = openMachine)]
+    pub fn open_machine();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = machineEntry)]
+    pub fn machine_entry() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = ownerAvailable)]
+    pub fn owner_available() -> bool;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = ownerInvite)]
+    pub async fn owner_invite() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewActive)]
+    pub fn review_active() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewPaired)]
+    pub fn review_paired() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetReview)]
+    pub fn forget_review();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewVisible)]
+    pub fn review_visible() -> bool;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = reviewTasks)]
+    pub async fn review_tasks(request: &str) -> Result<JsValue, JsValue>;
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = selectionTick)]
     pub fn selection_tick();
     #[wasm_bindgen(js_namespace = stBridge, js_name = darkMode)]
@@ -31,11 +52,13 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = resumeSetup)]
     pub fn resume_setup() -> bool;
     #[wasm_bindgen(js_namespace = stBridge, js_name = setPhoneToken)]
-    pub fn set_phone_token(token: &str);
+    pub fn set_phone_token(token: &str, node: &str);
     #[wasm_bindgen(catch, js_namespace = stBridge, js_name = pairedHosts)]
     pub fn paired_hosts() -> Result<String, JsValue>;
     #[wasm_bindgen(catch, js_namespace = stBridge, js_name = activateHost)]
     pub fn activate_host(node: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetHost)]
+    pub fn forget_host(node: &str);
     #[wasm_bindgen(catch, js_namespace = stBridge, js_name = deviceSeed)]
     pub fn device_seed(node: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(catch, js_namespace = stBridge, js_name = rememberHost)]
@@ -54,6 +77,11 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "enrollPasskey")]
     fn enroll_passkey_js(rp_id: &str) -> js_sys::Promise;
 
+    #[wasm_bindgen(js_namespace = stBridge, js_name = watchPush)]
+    pub fn watch_push(callback: &js_sys::Function);
+    #[wasm_bindgen(js_namespace = stBridge, js_name = watchWake)]
+    pub fn watch_wake(callback: &js_sys::Function);
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = "pushSubscribe")]
     fn push_subscribe_js() -> js_sys::Promise;
 
@@ -71,6 +99,9 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = stBridge, js_name = "readPairingHash")]
     fn read_pairing_hash_js() -> String;
+
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = readPairClipboard)]
+    pub fn read_pair_clipboard() -> Result<js_sys::Promise, JsValue>;
 
     #[wasm_bindgen(js_namespace = stBridge, js_name = "scanQrCode")]
     fn scan_qr_code_js(x: f32, y: f32) -> js_sys::Promise;

@@ -55,6 +55,33 @@ pub struct HostSummary {
     pub link: Link,
 }
 
+/// A device invitation enrolls one app passkey. The entry point only determines
+/// where to go after registration. Physical hosts keep their own iroh pairing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum PairTarget {
+    #[default]
+    Host,
+    Device { open_machine: bool },
+}
+
+impl PairTarget {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Host => "Pair this device",
+            Self::Device { .. } => "Pair this app",
+        }
+    }
+
+    #[cfg(any(test, all(target_arch = "wasm32", not(site_preview))))]
+    fn invitation(self, raw: &str) -> Option<&str> {
+        let raw = raw.trim();
+        // Bare codes are only meaningful in the explicit app pairing sheet.
+        let code = raw.strip_prefix("sl-device:").or((self != Self::Host).then_some(raw))?;
+        (code.len() == 43 && code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+            .then_some(code)
+    }
+}
+
 /// Decoded host QR pairing payload (`https://.../#/pair?node=...` or compact JSON).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedPairing {
@@ -189,6 +216,9 @@ pub struct ShellLine {
 pub struct ShellState {
     pub target: ShellTarget,
     pub session_id: Option<String>,
+    pub connection_id: Option<usize>,
+    pub interactive: bool,
+    pub terminal_size: (u16, u16),
     pub running: bool,
     pub last_exit: Option<i32>,
     pub lines: Vec<ShellLine>,
@@ -200,6 +230,9 @@ impl Default for ShellState {
         Self {
             target: ShellTarget::HostIroh,
             session_id: None,
+            connection_id: None,
+            interactive: false,
+            terminal_size: (80, 24),
             running: false,
             last_exit: Some(0),
             lines: vec![
@@ -521,7 +554,7 @@ pub struct VaultItem {
     pub revealed: bool,
 }
 
-/// The four bottom tabs.
+/// The bottom tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
@@ -578,6 +611,7 @@ pub struct Toast {
 /// stores the live iroh client handle (`net_wasm::NetHandle`).
 pub struct App {
     pub tab: Tab,
+    pub(crate) tasks: crate::tasks::Dashboard,
     pub devices_open: bool,
     pub focus_device: Option<String>,
     pub knobs: rune_knobs::Knobs,
@@ -597,6 +631,7 @@ pub struct App {
     pub other_requests: BTreeMap<String, Vec<(String, String, u64)>>,
     pub inbox: Inbox,
     pub feed_filter: FeedFilter,
+    pub review_id: Option<String>,
 
     // Audit
     pub audit: Vec<AuditRow>,
@@ -629,8 +664,14 @@ pub struct App {
 
     // QR Pairing & Setup sheet + Quick Shell (Ghostty-style runner)
     pub pairing: Option<ParsedPairing>,
+    pub(crate) pair_target: PairTarget,
+    pub(crate) device_invite: Option<String>,
+    pub(crate) network_pairing: bool,
+    pair_generation: u64,
     pub adding_host: bool,
     pub pairing_busy: bool,
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    pub cancel_pairing: Option<tokio::sync::oneshot::Sender<()>>,
     pub deal_time: f32,
     pub pair_origin: [f32; 2],
     pub pair_sheet: rune_kit::SheetState,
@@ -647,6 +688,13 @@ pub struct App {
     pub peek_close: f32,
     pub peek_idle: u8,
     pub peek_controls: bool,
+    pub peek_chooser: bool,
+    pub peek_secondary: Option<String>,
+    pub peek_epoch: u64,
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    pub peek_sources: BTreeMap<String, iroh::Endpoint>,
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    peek_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     pub peek_upright: bool,
     pub command_number: u64,
 
@@ -657,6 +705,10 @@ pub struct App {
     // Phase 4: paused psychoscript VM gates + the policy script editor.
     pub vm_gates: Vec<VmGate>,
     pub policy_edit: TextEdit,
+    pub policy_conflict: bool,
+    pub policy_saving: bool,
+    // Preserve text only, never a pending decision or snapshot, across a disconnect.
+    gate_drafts: BTreeMap<String, String>,
 
     /// The live iroh client + app handle, on the browser build.
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -855,6 +907,7 @@ pub fn sample() -> App {
 
     App {
         tab: Tab::Feed,
+        tasks: Default::default(),
         devices_open: false,
         focus_device: None,
         knobs: Default::default(),
@@ -887,6 +940,7 @@ pub fn sample() -> App {
         feed,
         inbox: Inbox::default(),
         feed_filter: FeedFilter::All,
+        review_id: None,
         audit_key: None,
         audit: audit
             .into_iter()
@@ -930,8 +984,14 @@ pub fn sample() -> App {
         other_requests: BTreeMap::new(),
         notif_hosts_expanded: BTreeMap::new(),
         pairing: None,
+        pair_target: PairTarget::Host,
+        device_invite: None,
+        network_pairing: false,
+        pair_generation: 0,
         adding_host: false,
         pairing_busy: false,
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        cancel_pairing: None,
         deal_time: 0.,
         pair_origin: [0.; 2],
         pair_sheet: rune_kit::SheetState::new(),
@@ -948,12 +1008,22 @@ pub fn sample() -> App {
         peek_close: 0.,
         peek_idle: 0,
         peek_controls: false,
+        peek_chooser: false,
+        peek_secondary: None,
+        peek_epoch: 0,
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        peek_sources: BTreeMap::new(),
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        peek_cancel: None,
         peek_upright: false,
         command_number: 0,
         stream: StreamState::default(),
         live_peek_sheet: rune_kit::SheetState::new(),
         vm_gates,
         policy_edit: TextEdit::new(SAMPLE_POLICY_SCRIPT),
+        policy_conflict: false,
+        policy_saving: false,
+        gate_drafts: BTreeMap::new(),
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         net: None,
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -1089,6 +1159,22 @@ impl App {
     pub fn with_handle(handle: rune::AppHandle<App>) -> Self {
         let mut s = Self::unpaired();
         s.app_handle = Some(handle.clone());
+        use wasm_bindgen::{JsCast, closure::Closure};
+        let wake_app = handle.clone();
+        let wake = Closure::<dyn Fn(String)>::new(move |id: String| {
+            wake_app.update(move |app,tx| {app.review_wake(id); tx.instant();});
+        });
+        crate::bridge::watch_wake(wake.as_ref().unchecked_ref());
+        wake.forget();
+        let push_app = handle.clone();
+        let on_push = Closure::<dyn Fn(bool)>::new(move |enabled: bool| {
+            push_app.update(move |app, tx| {
+                app.push_subscribed = enabled;
+                tx.instant();
+            });
+        });
+        crate::bridge::watch_push(on_push.as_ref().unchecked_ref());
+        on_push.forget(); // The push watcher lives for this app's lifetime.
         s.pwa_installed = crate::bridge::is_standalone_pwa();
         #[derive(serde::Deserialize)]
         struct Saved { node: String, name: String }
@@ -1107,12 +1193,28 @@ impl App {
             s.passkey_enrolled = true;
             s.net = Some(crate::net_wasm::connect(&h.node_id, handle));
         }
+        let _ = s.restore_policy_draft();
         if crate::bridge::resume_setup() {
             s.browser_override = true;
             drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
         }
         let hash = crate::bridge::read_pairing_hash();
-        if !hash.is_empty() || s.hosts.is_empty() {
+        // Preview installs may use the coordinator and remote machine without a
+        // physical host. This routing hint never establishes reviewer authority.
+        s.tasks.available = crate::bridge::review_entry();
+        s.tasks.enrolled = s.tasks.available && crate::bridge::review_paired();
+        if hash.is_empty() && s.tasks.available {
+            if crate::bridge::machine_entry() {
+                if s.tasks.enrolled && !crate::bridge::review_active() {
+                    // A fresh WebAuthn prompt must start from a user gesture.
+                    s.tasks.message = Some("Tap Machine to sign in and open Linux.");
+                } else {
+                    s.open_machine();
+                }
+            } else if s.tasks.enrolled && crate::bridge::review_active() {
+                s.review("connect", "", 0);
+            }
+        } else if !hash.is_empty() || s.hosts.is_empty() {
             let detent = if s.pwa_installed { rune_kit::SheetDetent::Medium } else { rune_kit::SheetDetent::Large };
             drop(s.pair_sheet.open_at(detent));
             if !hash.is_empty() {
@@ -1142,7 +1244,8 @@ impl App {
     }
 
     pub fn dealing_pair(&self) -> bool {
-        self.in_pwa_pair_stage() && (self.hosts.is_empty() || self.adding_host) && self.pairing.is_none()
+        self.in_pwa_pair_stage() && self.device_invite.is_none() && self.pairing.is_none()
+            && (self.pair_target != PairTarget::Host || self.hosts.is_empty() || self.adding_host)
     }
 
     pub const DEAL_END: f32 = 0.85;
@@ -1189,7 +1292,9 @@ impl App {
         let mut changed = s.advance_deal(dt as f32) || moving;
         #[cfg(all(target_arch = "wasm32", site_preview))]
         { changed |= crate::showcase::pump(s); }
-        let visible_feed = s.tab == Tab::Feed && !s.devices_open && !s.shell_sheet.is_open()
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        { changed |= s.poll_tasks(); }
+        let visible_feed = s.tab == Tab::Feed && !s.devices_open && !s.tasks.detail_open() && !s.shell_sheet.is_open()
             && !s.live_peek_sheet.is_open() && !s.pair_sheet.is_open() && !s.host_switcher_sheet.is_open();
         if !visible_feed && s.inbox.pull.get() != Pull::Loading {
             s.inbox.pull.set(Pull::Idle);
@@ -1201,7 +1306,10 @@ impl App {
                     let (done, result) = tokio::sync::oneshot::channel();
                     if channel.try_send(done).is_ok() { s.inbox.refreshing.push(result); }
                 }
-                if s.inbox.refreshing.is_empty() {
+                if s.tasks.connected {
+                    s.review("refresh", "", 0);
+                }
+                if s.inbox.refreshing.is_empty() && !s.tasks.connected {
                     s.show_toast("Reconnect to refresh activity");
                 } else {
                     s.inbox.pull.set(Pull::Loading);
@@ -1211,15 +1319,16 @@ impl App {
             changed = true;
         }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
-        if !s.inbox.refreshing.is_empty() {
+        if !s.inbox.refreshing.is_empty() || s.inbox.pull.get() == Pull::Loading {
             let mut failed = false;
             s.inbox.refreshing.retain_mut(|result| match result.try_recv() {
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => true,
                 response => { failed |= !matches!(response, Ok(true)); false }
             });
             if failed { s.show_toast("Some activity couldn’t refresh. Pull down to retry."); }
-            if s.inbox.refreshing.is_empty() { s.inbox.pull.set(Pull::Idle); }
-            changed |= failed || s.inbox.refreshing.is_empty();
+            let done = s.inbox.refreshing.is_empty() && s.tasks.sending != Some("refresh");
+            if done { s.inbox.pull.set(Pull::Idle); }
+            changed |= failed || done;
         }
         if visible_feed && s.inbox.pull.get() != Pull::Idle {
             delay = delay.min(33);
@@ -1412,6 +1521,19 @@ impl App {
     }
 
     /// Feed rows under the active filter pill.
+    /// A wake is a navigation hint, never authority to make a decision.
+    pub fn review_wake(&mut self, id: String) {
+        if self.live_peek_sheet.is_open() { self.stop_live_peek(); }
+        self.close_quick_shell();
+        drop(self.host_switcher_sheet.close());
+        self.tab = Tab::Feed;
+        self.devices_open = false;
+        self.tasks.inspect(None);
+        self.review_id = (!id.is_empty()).then_some(id);
+        self.feed_filter = if self.review_id.is_some() { FeedFilter::Approvals } else { FeedFilter::All };
+        self.vm_gates_expanded |= self.review_id.is_some();
+    }
+
     pub fn filtered_feed(&self) -> Vec<&FeedRow> {
         self.feed.iter().filter(|r| {
             let archived = self.inbox.archived(&r.key());
@@ -1596,7 +1718,7 @@ impl App {
     /// True once the user is running inside the installed PWA or explicitly
     /// bypassed Step 1 via `continue_in_browser()`.
     pub fn in_pwa_pair_stage(&self) -> bool {
-        self.pwa_installed || self.browser_override
+        self.pwa_installed || self.browser_override || self.pair_target != PairTarget::Host
     }
 
     /// Allow pairing directly from a browser tab without installing the PWA first.
@@ -1618,9 +1740,140 @@ impl App {
         }
     }
 
+    fn apply_pair_paste(&mut self, epoch: u64, text: Option<&str>) {
+        if epoch != self.pair_generation || !self.pair_sheet.is_open() || self.pairing_busy
+            || self.device_invite.is_some() || self.pairing.is_some()
+            || !self.pair_input.text.trim().is_empty() { return; }
+        match text {
+            None => self.show_toast("Clipboard unavailable. Paste directly into the field."),
+            Some(raw) if raw.len() > 8192 => self.show_toast("Too long. Copy just the pairing code or link."),
+            Some(raw) if raw.trim().is_empty() => self.show_toast("Copy a pairing code or link first."),
+            Some(raw) => {
+                // Filling the field must never start pairing or request a passkey.
+                self.pair_input = TextEdit::new(raw.trim());
+                self.toast = None;
+            }
+        }
+    }
+
+    pub(crate) fn paste_pair_input(&mut self, _tx: &mut Tx) {
+        self.pair_generation = self.pair_generation.wrapping_add(1);
+        let epoch = self.pair_generation;
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        {
+            let Some(handle) = self.app_handle.clone() else { return; };
+            // Start the browser request synchronously, while this tap has user activation.
+            let Ok(read) = crate::bridge::read_pair_clipboard() else {
+                self.apply_pair_paste(epoch, None);
+                return;
+            };
+            wasm_bindgen_futures::spawn_local(async move {
+                let text = wasm_bindgen_futures::JsFuture::from(read).await.ok().and_then(|v| v.as_string());
+                handle.update(move |s, tx| {
+                    s.apply_pair_paste(epoch, text.as_deref());
+                    tx.instant();
+                });
+            });
+        }
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+        _tx.read_clipboard(move |s: &mut App, content, tx| {
+            s.apply_pair_paste(epoch, Some(content.text()));
+            tx.instant();
+        });
+    }
+
+    pub(crate) fn clear_pair_form(&mut self) {
+        self.pair_generation = self.pair_generation.wrapping_add(1);
+        self.network_pairing = false;
+        if self.pair_target != PairTarget::Host { self.pairing_busy = false; }
+        self.adding_host = false;
+        self.pairing = None;
+        self.device_invite = None;
+        self.pair_target = PairTarget::Host;
+        self.pair_input = TextEdit::new("");
+    }
+
+    #[cfg(any(test, all(target_arch = "wasm32", not(site_preview))))]
+    pub(crate) fn open_mesh_pair(&mut self, open_machine: bool) {
+        if !self.tasks.available || self.pairing_busy || self.pairing.is_some() { return; }
+        self.clear_pair_form();
+        self.pair_target = PairTarget::Device { open_machine };
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        { self.network_pairing = crate::bridge::owner_available(); }
+        self.deal_time = 0.;
+        self.toast = None;
+        drop(self.pair_sheet.open_at(rune_kit::SheetDetent::Medium));
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    pub(crate) fn open_machine(&mut self) {
+        if !self.tasks.available || self.pairing_busy || self.tasks.sending.is_some() { return; }
+        if !crate::bridge::review_paired() {
+            self.open_mesh_pair(true);
+        } else if crate::bridge::review_active() {
+            crate::bridge::open_machine();
+        } else {
+            if self.tasks.connected { self.close_tasks(); }
+            self.review("machine-connect", "", 0);
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    pub(crate) fn pair_on_network(&mut self) {
+        if !self.network_pairing || self.pair_target == PairTarget::Host
+            || self.pairing_busy || !self.dealing_pair() { return; }
+        let Some(handle) = self.app_handle.clone() else { return; };
+        self.pair_generation = self.pair_generation.wrapping_add(1);
+        let epoch = self.pair_generation;
+        self.pairing_busy = true;
+        self.toast = None;
+        wasm_bindgen_futures::spawn_local(async move {
+            let invite = crate::bridge::owner_invite().await.ok().and_then(|v| v.as_string());
+            handle.update(move |s, tx| {
+                // A late network response must never populate another sheet.
+                if s.pair_generation != epoch { return; }
+                s.pairing_busy = false;
+                if !s.pair_sheet.is_open() { return; }
+                if let Some(code) = invite.as_deref().and_then(|v| s.pair_target.invitation(v)) {
+                    s.confirm_device_invite(code.to_owned());
+                } else {
+                    s.network_pairing = false;
+                    s.show_toast("Network pairing unavailable. Scan or paste your invitation.");
+                }
+                tx.instant();
+            });
+        });
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    fn confirm_device_invite(&mut self, code: String) {
+        self.pair_input = TextEdit::new("");
+        if self.tasks.connected || crate::bridge::review_paired() {
+            self.show_toast("Already paired. Sign in from Activity.");
+            return;
+        }
+        if self.pair_target == PairTarget::Host {
+            self.pair_target = PairTarget::Device { open_machine: false };
+        }
+        self.device_invite = Some(code);
+        self.toast = None;
+        drop(self.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+    }
+
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub fn pair_from_input(&mut self) {
-        if self.pairing_busy { return; }
+        if self.pairing_busy || self.device_invite.is_some() { return; }
+        if self.tasks.available {
+            if let Some(code) = self.pair_target.invitation(&self.pair_input.text) {
+                self.confirm_device_invite(code.to_owned());
+                return;
+            }
+            if self.pair_target != PairTarget::Host {
+                self.pair_input = TextEdit::new("");
+                self.show_toast("Invalid invitation. Scan a new QR code or paste the full code.");
+                return;
+            }
+        }
         match parse_pairing_payload(&self.pair_input.text) {
             Ok(info) if info.node_id.parse::<iroh::EndpointId>().is_ok() => {
                 self.pairing = Some(info);
@@ -1670,7 +1923,23 @@ impl App {
         Ok((node, parsed.pairing_token, name))
     }
 
+    pub fn pairing_label(&self) -> &'static str {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if self.cancel_pairing.is_some() { return "Cancel pairing"; }
+        if self.pairing_busy { "Pairing…" } else { "Create passkey" }
+    }
+
+    pub fn interrupt_pairing(&mut self, submitted: bool, reason: String) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        { self.cancel_pairing = None; }
+        self.pairing_busy = false;
+        if submitted { self.pairing = None; }
+        self.show_toast(reason);
+    }
+
     pub fn scan_qr(&mut self, _origin: [f32; 2]) {
+        if self.pairing_busy { return; }
+        self.pair_generation = self.pair_generation.wrapping_add(1);
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(handle) = self.app_handle.clone() {
             crate::net_wasm::scan_qr_into_app(handle, _origin);
@@ -1681,7 +1950,14 @@ impl App {
 
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub fn enroll_passkey(&mut self) {
-        if self.pairing_busy { return; }
+        if self.pairing_busy {
+            if let Some(cancel) = self.cancel_pairing.take() { let _ = cancel.send(()); }
+            return;
+        }
+        if self.device_invite.is_some() {
+            self.review("connect", "", 0);
+            return;
+        }
         if let (Some(handle), Some(info)) = (self.app_handle.clone(), self.pairing.clone()) {
             self.pairing_busy = true;
             crate::net_wasm::enroll_passkey_in_app(handle, info);
@@ -1752,6 +2028,88 @@ impl App {
         }
     }
 
+    pub fn fail_shells(&mut self, lane: Option<usize>) {
+        let ids: Vec<_> = std::iter::once(&self.shell).chain(self.other_shells.iter())
+            .filter(|sh| sh.target == ShellTarget::HostIroh && lane.is_none_or(|id| sh.connection_id == Some(id)))
+            .filter_map(|sh| sh.session_id.clone()).collect();
+        for id in ids {
+            self.unconfirmed_session(&id, "Disconnected. Check the host before retrying.");
+        }
+    }
+
+    /// A transport failure or simulated check has no process exit status.
+    pub fn unconfirmed_session(&mut self, id: &str, reason: &str) {
+        let shells = std::iter::once(&mut self.shell).chain(self.other_shells.iter_mut());
+        if let Some(sh) = shells.into_iter().find(|sh| sh.session_id.as_deref() == Some(id)) {
+            sh.lines.push(ShellLine { kind: ShellLineKind::Meta, text: reason.into() });
+            sh.last_exit = None;
+            sh.session_id = None;
+            sh.connection_id = None;
+            if sh.interactive { sh.input = TextEdit::new(""); }
+            sh.interactive = false;
+            sh.running = false;
+        }
+    }
+
+    pub fn resize_terminal(&mut self, w: f32, h: f32) {
+        let size = ((w / 8.5).floor().clamp(40., 240.) as u16,
+                    (h / 19.).floor().clamp(12., 120.) as u16);
+        if self.shell.terminal_size == size { return; }
+        self.shell.terminal_size = size;
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if self.shell.interactive && self.shell.running && !self.view_only
+            && let (Some(net), Some(id)) = (&self.net, &self.shell.session_id)
+        {
+            crate::net_wasm::resize_terminal(net, id, size);
+        }
+    }
+
+    pub fn start_terminal(&mut self) {
+        if self.view_only || !self.link.is_direct() || self.shell.running
+            || self.shell.target != ShellTarget::HostIroh { return; }
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if let Some(net) = self.net.clone() {
+            let (cols,rows) = self.shell.terminal_size;
+            let id = crate::bridge::new_id();
+            if crate::net_wasm::shell_open(net, id.clone(), cols, rows, None) {
+                self.shell.session_id = Some(id);
+                self.shell.interactive = true;
+                self.shell.running = true;
+                self.shell.last_exit = None;
+                self.push_shell_output(format!("Interactive terminal · {}", self.host.hostname),None);
+                return;
+            }
+        }
+        self.show_toast("Interactive terminals require a connected desktop agent.");
+    }
+
+    pub fn send_terminal(&mut self, control: Option<u8>) {
+        if self.view_only || !self.link.is_direct() || !self.shell.running || !self.shell.interactive { return; }
+        let Some(id) = self.shell.session_id.clone() else { return };
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if let Some(net) = &self.net {
+            let data = match control {
+                Some(c @ (3 | 4)) => vec![c],
+                Some(_) => return,
+                None => {
+                    let line = &self.shell.input.text;
+                    if line.len() > 4096 || line.chars().any(char::is_control) {
+                        self.show_toast("Send one line of up to 4096 bytes at a time.");
+                        return;
+                    }
+                    format!("{line}\n").into_bytes()
+                }
+            };
+            // PTY echo belongs to the host. Never mirror typed lines locally.
+            if crate::net_wasm::shell_input(net, &id, &data) {
+                if control.is_none() { self.shell.input = TextEdit::new(""); }
+                return;
+            }
+        }
+        let _ = control;
+        self.unconfirmed_session(&id, "Input not confirmed. Check the computer.");
+    }
+
     pub fn run_shell_command(&mut self) {
         if self.shell.running || (self.view_only && self.shell.target == ShellTarget::HostIroh) { return; }
         let cmd = self.shell.input.text.trim().to_string();
@@ -1771,9 +2129,11 @@ impl App {
         match self.shell.target {
             ShellTarget::HostIroh => {
                 if let Some(net) = self.net.clone() {
-                    let sid = format!("sh-{}-{}", crate::bridge::now_secs(), self.command_number);
+                    let sid = crate::bridge::new_id();
                     self.shell.session_id = Some(sid.clone());
-                    crate::net_wasm::shell_open(net, sid, 80, 24, Some(cmd));
+                    if !self.link.is_direct() || !crate::net_wasm::shell_open(net, sid.clone(), 80, 24, Some(cmd)) {
+                        self.unconfirmed_session(&sid, "Computer disconnected.");
+                    }
                     return;
                 }
             }
@@ -1794,17 +2154,9 @@ impl App {
         }
         #[cfg(all(target_arch = "wasm32", site_preview))]
         if self.shell.target == ShellTarget::HostIroh && crate::showcase::shell(&cmd) {return;}
-        // Native preview / offline simulation so desktop tests exercise the flow.
-        let simulated = match self.shell.target {
-            ShellTarget::HostIroh => format!(
-                "{}: ran `{cmd}` over /sudo-touch/stream/1 (ok)",
-                self.host.hostname
-            ),
-            ShellTarget::EdgeSandbox => format!(
-                "[edge-check unkernel] dry-check `{cmd}`: isolated (no host keys)"
-            ),
-        };
-        self.push_shell_output(simulated, Some(0));
+        // Native and offline previews have no process and no exit code.
+        self.push_shell_output("Simulation only. No command was executed.".into(), None);
+        self.shell.running = false;
     }
 
     /// Append decoded shell stdout/stderr lines and classify diff prefixes for
@@ -1827,6 +2179,9 @@ impl App {
         }
         if let Some(code) = exited {
             self.shell.session_id = None;
+            self.shell.connection_id = None;
+            if self.shell.interactive { self.shell.input = TextEdit::new(""); }
+            self.shell.interactive = false;
             self.shell.running = false;
             self.shell.last_exit = Some(code);
             let lane = match self.shell.target {
@@ -1851,6 +2206,22 @@ impl App {
         }
     }
 
+    pub fn suspend_gates(&mut self) {
+        for gate in self.vm_gates.drain(..) {
+            if !gate.draft.message.text.is_empty() {
+                self.gate_drafts.insert(gate.vm_id, gate.draft.message.text.clone());
+            }
+        }
+    }
+
+    pub fn gate_draft(&mut self, id: &str) -> DecisionDraft {
+        let mut draft = DecisionDraft::default();
+        if let Some(message) = self.gate_drafts.remove(id) {
+            draft.message = TextEdit::new(&message);
+        }
+        draft
+    }
+
     pub fn finish_response(&mut self, key: &RequestKey, accepted: bool, status: String) {
         if accepted {
             match key {
@@ -1865,6 +2236,11 @@ impl App {
     }
 
     pub fn respond(&mut self, key: &RequestKey, action: Response) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if !self.link.is_direct() {
+            self.show_toast("Reconnect before responding");
+            return;
+        }
         let Some(draft) = self.draft_mut(key) else { return };
         if draft.sending.is_some() { return; }
         if draft.message.text.chars().count() > sudo_touch_protocol::MAX_DENY_REASON_CHARS {
@@ -1900,6 +2276,81 @@ impl App {
         }
     }
 
+    pub fn policy_change(&self) -> Result<sudo_touch_protocol::DeliveryChange, &'static str> {
+        if self.view_only || !self.passkey_enrolled {
+            return Err("Pair with approval access to change the host policy.");
+        }
+        if self.policy_conflict { return Err("Review the new host policy before applying."); }
+        if self.policy_saving { return Err("Waiting for the host."); }
+        if !self.policy_dirty() { return Err("No policy changes."); }
+        let draft = &self.policy_edit.text;
+        if draft.len() > 8192 { return Err("The policy must fit in 8192 bytes."); }
+        if !draft.is_empty() && draft.trim().is_empty() {
+            return Err("Delete all text to remove the host policy.");
+        }
+        Ok(sudo_touch_protocol::DeliveryChange::Policy {
+            expected: self.rules.policy_script.clone(),
+            script: (!draft.is_empty()).then(|| draft.clone()),
+        })
+    }
+
+    pub fn apply_policy(&mut self) {
+        let change = match self.policy_change() {
+            Ok(change) => change,
+            Err(reason) => { self.show_toast(reason); return; }
+        };
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if self.link.is_direct() && self.net.as_ref().is_some_and(|n| crate::net_wasm::change_delivery(n, change)) {
+            self.policy_saving = true;
+            self.show_toast("Waiting for host confirmation…");
+            return;
+        }
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+        let _ = change;
+        self.show_toast("Connect directly to this computer to apply your policy.");
+    }
+
+    pub fn policy_dirty(&self) -> bool {
+        self.policy_edit.text != self.rules.policy_script.as_deref().unwrap_or_default()
+    }
+
+    pub fn reset_policy_draft(&mut self) {
+        self.policy_edit = TextEdit::new(self.rules.policy_script.as_deref().unwrap_or_default());
+        self.policy_conflict = false;
+    }
+
+    pub fn receive_rules(&mut self, rules: NotificationRules) {
+        let dirty = self.policy_dirty();
+        let changed = self.rules.policy_script != rules.policy_script;
+        self.rules = rules;
+        if !dirty || !self.policy_dirty() {
+            self.reset_policy_draft();
+        } else if changed {
+            self.policy_conflict = true;
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    fn save_policy_draft(&self) -> Option<()> {
+        if !self.policy_dirty() { return Some(()); }
+        let tab = web_sys::window()?.session_storage().ok()??;
+        let data = serde_json::to_string(&(&self.rules.policy_script, &self.policy_edit.text, self.policy_conflict)).ok()?;
+        tab.set_item(&format!("sl.policy.{}", self.host.node_id), &data).ok()
+    }
+
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    fn restore_policy_draft(&mut self) -> Option<()> {
+        let tab = web_sys::window()?.session_storage().ok()??;
+        let key = format!("sl.policy.{}", self.host.node_id);
+        let data = tab.get_item(&key).ok()??;
+        let (base, draft, conflict): (Option<String>, String, bool) = serde_json::from_str(&data).ok()?;
+        self.rules.policy_script = base;
+        self.policy_edit = TextEdit::new(&draft);
+        self.policy_conflict = conflict;
+        let _ = tab.remove_item(&key);
+        Some(())
+    }
+
     /// Switch the active host or sandbox in the Rex-style switcher.
     pub fn select_host(&mut self, idx: usize) {
         let Some(chosen) = self.hosts.get(idx).cloned() else {
@@ -1907,6 +2358,10 @@ impl App {
         };
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if self.app_handle.is_some() {
+            if self.save_policy_draft().is_none() {
+                self.show_toast("Could not save your draft. Copy or discard it before switching.");
+                return;
+            }
             if crate::bridge::activate_host(&chosen.node_id).is_err() {
                 self.show_toast("Could not switch hosts");
             }
@@ -2006,7 +2461,34 @@ impl App {
         }
     }
 
+    pub fn peek_name(&self) -> &str {
+        if let Some(node) = self.peek_secondary.as_ref() {
+            self.hosts.iter().find(|h| &h.node_id == node).map(|h| h.hostname.as_str()).unwrap_or("Disconnected")
+        } else { self.host.hostname.as_str() }
+    }
+
+    pub fn accepts_peek(&self, node: &str, epoch: u64) -> bool {
+        self.stream.active && self.peek_epoch == epoch
+            && self.peek_secondary.as_deref().unwrap_or(&self.host.node_id) == node
+    }
+
+    pub fn choose_peek_source(&mut self) {
+        self.end_stream(true);
+        self.peek_chooser = true;
+    }
+
+    pub fn select_peek_source(&mut self, idx: usize) {
+        let Some(host) = self.hosts.get(idx) else { return; };
+        let secondary = (host.node_id != self.host.node_id).then(|| host.node_id.clone());
+        self.end_stream(true);
+        self.peek_secondary = secondary;
+        self.start_live_peek();
+    }
+
     pub fn open_live_peek(&mut self) {
+        self.end_stream(true);
+        self.peek_secondary = None;
+        self.peek_chooser = false;
         self.peek_time = 0.;
         self.sip_offset = 0.;
         self.peek_close = 0.;
@@ -2017,6 +2499,9 @@ impl App {
     }
 
     pub fn start_live_peek(&mut self) {
+        self.end_stream(true);
+        self.peek_epoch = self.peek_epoch.wrapping_add(1);
+        self.peek_chooser = false;
         self.peek_controls = false;
         self.peek_upright = false;
         self.peek_idle = 0;
@@ -2024,17 +2509,21 @@ impl App {
         self.sip_offset = 0.;
         self.peek_close = 0.;
         let mode = match self.rules.screenshot_mode {
-            ScreenshotMode::FullDisplay if !self.view_only => StreamMode::FullDisplay,
+            ScreenshotMode::FullDisplay if !self.view_only && self.peek_secondary.is_none() => StreamMode::FullDisplay,
             _ => StreamMode::ActiveWindow,
         };
-        let offline = matches!(self.link, Link::Offline { .. });
-        let disabled = self.rules.screenshot_mode == ScreenshotMode::Off;
+        let offline = match self.peek_secondary.as_deref() {
+            Some(node) => !self.hosts.iter().any(|h| h.node_id == node && !matches!(h.link, Link::Offline { .. })),
+            None => matches!(self.link, Link::Offline { .. }),
+        };
+        let disabled = self.peek_secondary.is_none() && self.rules.screenshot_mode == ScreenshotMode::Off;
         self.stream = StreamState {
             active: !offline && !disabled,
             mode,
             fps: 0,
             codec: String::new(),
-            allow_remote_input: !cfg!(all(target_arch = "wasm32", not(site_preview))) && self.rules.allow_remote_input,
+            allow_remote_input: self.peek_secondary.is_none()
+                && !cfg!(all(target_arch = "wasm32", not(site_preview))) && self.rules.allow_remote_input,
             blocked_reason: if disabled { Some("Screen capture is off on this computer.".into()) }
                 else { offline.then(|| "Reconnect to this computer before viewing its screen.".into()) },
             frame_seq: 0,
@@ -2044,10 +2533,16 @@ impl App {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             crate::bridge::stream_set_input(self.stream.allow_remote_input);
-            if self.stream.active
-                && let Some(net) = self.net.clone()
-            {
-                crate::net_wasm::stream_start(net, mode, 12, 1280);
+            if !self.stream.active { return; }
+            if let Some(node) = self.peek_secondary.clone() {
+                if let (Some(endpoint), Some(app)) = (self.peek_sources.get(&node), self.app_handle.clone()) {
+                    self.peek_cancel = Some(crate::net_wasm::view_secondary(endpoint.clone(), node, self.peek_epoch, app));
+                } else {
+                    self.end_stream(false);
+                    self.stream.blocked_reason = Some("Waiting for this computer to connect.".into());
+                }
+            } else if let Some(net) = self.net.clone() {
+                crate::net_wasm::stream_start(net, self.peek_epoch, mode, 12, 1280);
             }
         }
     }
@@ -2069,6 +2564,7 @@ impl App {
         }
 
         self.stream.active = false;
+        self.stream.allow_remote_input = false;
         self.stream.blocked_reason = None;
         // `notify_host` only gates the browser build's `StreamStop` send.
         #[cfg(any(not(target_arch = "wasm32"), site_preview))]
@@ -2077,10 +2573,10 @@ impl App {
         {
             crate::bridge::stream_set_input(false);
             crate::bridge::stream_hide();
-            if notify_host
-                && let Some(net) = self.net.clone()
-            {
-                crate::net_wasm::stream_stop(net);
+            if self.peek_secondary.is_some() {
+                if let Some(stop) = self.peek_cancel.take() { let _ = stop.send(()); }
+            } else {
+                crate::net_wasm::stream_stop(self.net.as_ref().filter(|_| notify_host));
             }
         }
     }
@@ -2093,7 +2589,7 @@ impl App {
         use sudo_touch_policy::{SudoPolicyAction, evaluate_notification_policy, evaluate_sudo_policy};
 
         let script = self.policy_edit.text.clone();
-        self.rules.policy_script = Some(script.clone());
+
 
         let notif = self
             .feed
@@ -2642,6 +3138,133 @@ mod tests {
     }
 
     #[test]
+    fn peek_switch_is_view_only_does_not_retarget_commands_and_rejects_late_frames() {
+        let mut s = sample();
+        let primary = s.host.node_id.clone();
+        let other = s.hosts[1].node_id.clone();
+        s.rules.screenshot_mode = ScreenshotMode::FullDisplay;
+        s.start_live_peek();
+        let epoch = s.peek_epoch;
+        s.stream.allow_remote_input = true;
+        assert!(s.accepts_peek(&primary, epoch));
+        s.choose_peek_source();
+        assert!(!s.accepts_peek(&primary, epoch));
+        assert!(!s.stream.allow_remote_input);
+        s.select_peek_source(1);
+        let second = s.peek_epoch;
+        assert!(s.accepts_peek(&other, second));
+        assert!(!s.accepts_peek(&primary, second));
+        assert_eq!(s.host.node_id, primary);
+        assert_eq!(s.stream.mode, StreamMode::ActiveWindow);
+        assert!(!s.stream.allow_remote_input);
+        s.select_peek_source(0);
+        assert!(!s.accepts_peek(&other, second));
+        assert!(!s.accepts_peek(&primary, epoch));
+        assert!(s.accepts_peek(&primary, s.peek_epoch));
+    }
+
+    #[test]
+    fn wake_preserves_editor_and_never_responds_to_a_request() {
+        let mut s = sample();
+        s.policy_edit = TextEdit::new("draft");
+        let id = s.pending[0].request.id.clone();
+        s.review_wake(id.clone());
+        assert_eq!(s.review_id.as_ref(),Some(&id));
+        assert_eq!(s.policy_edit.text,"draft");
+        assert!(s.pending[0].draft.sending.is_none());
+        assert_eq!(s.feed_filter, FeedFilter::Approvals);
+    }
+
+    #[test]
+    fn interactive_terminal_keeps_size_and_input_on_its_own_tab() {
+        let mut app = sample();
+        app.shell.session_id = Some("live".into());
+        app.shell.interactive = true;
+        app.shell.running = true;
+        app.resize_terminal(850., 380.);
+        assert_eq!(app.shell.terminal_size, (100,20));
+        app.shell.input.text = "unfinished".into();
+        app.new_console(ShellTarget::HostIroh);
+        app.shell.input.text = "other".into();
+        app.route_output("live", "goodbye".into(), Some(0));
+        assert_eq!(app.shell.input.text,"other");
+        assert!(!app.other_shells[0].interactive);
+        assert!(app.other_shells[0].input.text.is_empty());
+        assert_eq!(app.other_shells[0].last_exit,Some(0));
+    }
+
+    #[test]
+    fn session_failure_is_scoped_to_the_closed_lane() {
+        let mut s = sample();
+        s.shell.session_id = Some("active".into());
+        s.shell.connection_id = Some(3);
+        s.shell.running = true;
+        s.new_console(ShellTarget::EdgeSandbox);
+        s.shell.session_id = Some("check".into());
+        s.shell.running = true;
+        s.fail_shells(Some(4));
+        assert!(s.other_shells[0].running);
+        s.fail_shells(Some(3));
+        assert!(s.shell.running);
+        assert!(!s.other_shells[0].running);
+        assert_eq!(s.other_shells[0].last_exit, None);
+    }
+
+    #[test]
+    fn reconnect_recovers_gate_text_without_a_decision() {
+        let mut s = sample();
+        let id = s.vm_gates[0].vm_id.clone();
+        s.vm_gates[0].draft.message.text = "why?".into();
+        s.vm_gates[0].draft.sending = Some(Response::Reply);
+        s.suspend_gates();
+        assert!(s.vm_gates.is_empty());
+        let draft = s.gate_draft(&id);
+        assert_eq!(draft.message.text, "why?");
+        assert!(draft.sending.is_none());
+        assert!(s.gate_draft(&id).message.text.is_empty());
+    }
+
+    #[test]
+    fn apply_is_revision_bound_and_explicit_removal_is_distinct_from_spaces() {
+        let mut s = sample();
+        s.passkey_enrolled = true;
+        s.view_only = false;
+        s.rules.policy_script = Some("old".into());
+        s.policy_edit = TextEdit::new("  ");
+        assert!(s.policy_change().is_err());
+        s.policy_edit = TextEdit::new("");
+        let remove = s.policy_change().unwrap();
+        assert_eq!(s.rules.policy_script.as_deref(),Some("old"));
+        let mut remote = s.rules.clone();
+        remote.policy_script = Some("another edit".into());
+        assert!(!remove.clone().apply(&mut remote));
+        assert!(remove.apply(&mut s.rules));
+        assert!(s.rules.policy_script.is_none());
+        s.policy_edit = TextEdit::new("draft");
+        s.view_only = true;
+        assert!(s.policy_change().is_err());
+    }
+
+    #[test]
+    fn changing_host_rules_preserves_the_local_draft() {
+        let mut s = sample();
+        let old = s.rules.policy_script.clone();
+        s.policy_edit.text = "draft".into();
+        s.dry_run_policy();
+        assert_eq!(s.rules.policy_script, old);
+        s.receive_rules(s.rules.clone());
+        assert!(!s.policy_conflict);
+        let mut rules = s.rules.clone();
+        rules.policy_script = Some("new".into());
+        s.receive_rules(rules);
+        assert!(s.policy_conflict);
+        assert_eq!(s.policy_edit.text, "draft");
+        s.reset_policy_draft();
+        assert_eq!(s.policy_edit.text, "new");
+        assert!(!s.policy_dirty());
+    }
+
+    #[test]
     fn failed_submission_keeps_the_message() {
         let mut s = sample();
         let key = RequestKey::Gate(s.vm_gates[0].vm_id.clone());
@@ -2666,6 +3289,63 @@ mod tests {
         assert_eq!(s.host.hostname, "edge-check");
         assert!(!s.vault_unlocked);
         assert_eq!(s.vault_ttl_secs, 0);
+    }
+
+    #[test]
+    fn pair_paste_only_fills_the_current_empty_field() {
+        let mut s = sample();
+        s.tasks.available = true;
+        s.open_mesh_pair(true);
+        let epoch = s.pair_generation;
+        s.pair_input = TextEdit::new("  ");
+        let long = "a".repeat(8193);
+        for invalid in [None, Some(" "), Some(long.as_str())] {
+            s.apply_pair_paste(epoch, invalid);
+            assert!(s.pair_input.text.trim().is_empty());
+            assert!(s.toast.is_some());
+        }
+        let code = "x".repeat(43);
+        s.apply_pair_paste(epoch, Some(&format!("  {code}\n")));
+        assert_eq!(s.pair_input.text, code);
+        assert!(s.dealing_pair() && !s.pairing_busy && s.toast.is_none());
+        s.apply_pair_paste(epoch, Some("replacement"));
+        assert_eq!(s.pair_input.text, code);
+        s.open_mesh_pair(false);
+        s.apply_pair_paste(epoch, Some("stale"));
+        assert!(s.pair_input.text.is_empty());
+    }
+
+    #[test]
+    fn shared_device_invite_preserves_physical_host_and_clears_on_close() {
+        use PairTarget::*;
+        let code = "x".repeat(43);
+        let tagged = format!("sl-device:{code}");
+        assert_eq!(Host.invitation(&tagged), Some(code.as_str()));
+        assert!(Host.invitation(&code).is_none());
+        assert!(Host.invitation("#/pair?node=host&token=abc").is_none());
+        for open_machine in [false, true] {
+            let target = Device { open_machine };
+            assert_eq!(target.invitation(&code), Some(code.as_str()));
+            assert_eq!(target.invitation(&tagged), Some(code.as_str()));
+            assert!(target.invitation(&format!("sl-review:{code}")).is_none());
+            assert!(target.invitation(&format!("{}.{}", "1a".repeat(16), "_-".repeat(16))).is_none());
+            let mut s = sample();
+            let host = s.host.clone();
+            let enrolled = s.passkey_enrolled;
+            s.tasks.available = true;
+            s.open_mesh_pair(open_machine);
+            assert!(s.dealing_pair());
+            assert_eq!(s.pair_target, target);
+            let epoch = s.pair_generation;
+            s.device_invite = Some(code.clone());
+            assert!(!s.dealing_pair());
+            s.clear_pair_form();
+            assert_ne!(epoch, s.pair_generation);
+            assert!(s.device_invite.is_none());
+            assert_eq!(s.pair_target, Host);
+            assert_eq!(s.host, host);
+            assert_eq!(s.passkey_enrolled, enrolled);
+        }
     }
 
     #[test]
@@ -2713,18 +3393,38 @@ mod tests {
     }
 
     #[test]
-    fn quick_shell_runs_commands_on_host_and_edge_sandbox() {
-        let mut s = sample();
-        s.open_quick_shell(ShellTarget::HostIroh);
-        s.shell.input.text = "uname -a".into();
-        s.run_shell_command();
-        assert!(s.shell.lines.iter().any(|l| l.text.contains("$ uname -a")));
-        assert!(s.shell.lines.iter().any(|l| l.text.contains("/sudo-touch/stream/1")));
+    fn preview_commands_never_report_a_real_exit() {
+        for target in [ShellTarget::HostIroh, ShellTarget::EdgeSandbox] {
+            let mut s = sample();
+            s.shell.lines.clear();
+            s.open_quick_shell(target);
+            s.shell.input.text = "uname -a".into();
+            s.run_shell_command();
+            assert_eq!(s.shell.target, target);
+            assert_eq!(s.shell.lines[0].text, "$ uname -a");
+            assert!(s.shell.lines[1].text.contains("No command was executed"));
+            assert!(!s.shell.lines.iter().any(|l| l.text.contains("exit 0")));
+            assert!(s.shell.last_exit.is_none());
+            assert!(!s.shell.running);
+        }
+    }
 
-        s.set_shell_target(ShellTarget::EdgeSandbox);
-        s.shell.input.text = "id".into();
-        s.run_shell_command();
-        assert!(s.shell.lines.iter().any(|l| l.text.contains("Sandbox check")));
+    #[test]
+    fn interrupted_pairing_only_keeps_an_unused_code() {
+        let mut s = sample();
+        let selected_host = s.host.node_id.clone();
+        s.pairing = Some(parse_pairing_payload(
+            r#"{"iroh_node_id":"newnode","host_pubkey_b64":"cHVi","pairing_token":"dG9r"}"#
+        ).unwrap());
+        s.pairing_busy = true;
+        s.interrupt_pairing(false, "Cancelled".into());
+        assert!(!s.pairing_busy);
+        assert!(s.pairing.is_some());
+        s.pairing_busy = true;
+        s.interrupt_pairing(true, "Check the host".into());
+        assert!(!s.pairing_busy);
+        assert!(s.pairing.is_none());
+        assert_eq!(s.host.node_id, selected_host);
     }
 
     #[test]

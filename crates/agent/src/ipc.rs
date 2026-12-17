@@ -325,8 +325,8 @@ async fn dispatch(
         AgentIpcMessage::ShellInput { session_id, data_b64 } => {
             shell_manager.send_input(&session_id, &data_b64).await;
         }
-        AgentIpcMessage::ShellResize { .. } => {
-            // Best-effort pipe mode does not hold a kernel TIOCSWINSZ ioctl.
+        AgentIpcMessage::ShellResize { session_id, cols, rows } => {
+            shell_manager.resize(&session_id, cols, rows);
         }
         AgentIpcMessage::ShellClose { session_id } => {
             shell_manager.close(&session_id);

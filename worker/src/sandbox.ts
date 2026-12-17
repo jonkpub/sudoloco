@@ -61,12 +61,16 @@ export async function handleSandboxCheck(request: Request, env: Env): Promise<Re
       } catch {
         payload = { stdout: text };
       }
+      const exit = typeof payload.exit_code === "number" && Number.isSafeInteger(payload.exit_code)
+        ? payload.exit_code : null;
+      const executed = upstreamRes.ok && payload.executed !== false && payload.engine !== "edge-stub" && exit !== null;
       return json({
-        ok: upstreamRes.ok,
+        ok: executed && exit === 0 && payload.ok !== false,
+        executed,
         box_id: boxId,
         engine: "unkernel",
-        exit_code: typeof payload.exit_code === "number" ? payload.exit_code : upstreamRes.ok ? 0 : 1,
-        stdout: typeof payload.stdout === "string" ? payload.stdout : text,
+        exit_code: executed ? exit : null,
+        stdout: typeof payload.stdout === "string" ? payload.stdout : "",
         stderr: typeof payload.stderr === "string" ? payload.stderr : "",
         duration_ms: Date.now() - started,
       });
@@ -78,11 +82,12 @@ export async function handleSandboxCheck(request: Request, env: Env): Promise<Re
   }
 
   return json({
-    ok: true,
+    ok: false,
+    executed: false,
     box_id: boxId,
     engine: "edge-stub",
-    exit_code: 0,
-    stdout: `[${boxId} unkernel dry-check] $ ${command}\nisolated edge check ready (no host keys, no vault, no sudo access).`,
+    exit_code: null,
+    stdout: "",
     stderr: "",
     duration_ms: 1,
     note: "Set UNKERNEL_SANDBOX_URL to route edge checks to a live Spore / unkernel Linux 7.x Durable Object.",

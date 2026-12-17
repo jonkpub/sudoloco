@@ -1,0 +1,2 @@
+set -eu
+node_modules/.bin/esbuild guest.mjs --bundle --format=esm --platform=browser '--define:import.meta.url="https://guest.invalid/"' --outfile=vm-bundle.mjs

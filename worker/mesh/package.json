@@ -1,0 +1,13 @@
+{
+  "name": "sudoloco-mesh",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261210.0",
+    "wrangler": "4.174.0"
+  }
+}

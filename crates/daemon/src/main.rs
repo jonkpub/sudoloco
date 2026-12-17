@@ -1,4 +1,4 @@
-//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `reset`, `vm-gate`.
+//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`, `vm-gate`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -60,6 +60,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Revoke one direct pairing by its full NodeID. Requires a running daemon.
+    Revoke { node_id: String },
     /// Wipe the persisted state: unpairs every device and rotates all keys.
     Reset,
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
@@ -96,6 +98,11 @@ async fn main() -> anyhow::Result<()> {
         Command::Qr { png, json } => qr(&cfg, png, json),
         Command::Toggle { armed, forward, screenshots } => {
             toggle(&cfg, armed, forward, screenshots.as_deref())
+        }
+        Command::Revoke { node_id } => {
+            sudo_touchd::admin::request(&cfg, &node_id).await?;
+            println!("Direct pairing revoked. Retire any worker grants and notification subscriptions separately.");
+            Ok(())
         }
         Command::Reset => reset(&cfg),
         Command::Pair => run(cfg, Mode::Pair).await,
@@ -226,6 +233,14 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     // ---- local sockets ----
     {
         let ctx = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sudo_touchd::admin::serve(ctx).await {
+                tracing::error!("local revocation service unavailable: {e:#}");
+            }
+        });
+    }
+    {
+        let ctx = ctx.clone();
         let path = cfg.agent_socket.clone();
         tokio::spawn(async move {
             if let Err(e) = sudo_touchd::agent::serve(ctx, &path).await {
@@ -332,8 +347,8 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     for peer in &state.paired_peers {
         println!(
             "  - {} ({}) passkey: {}",
-            peer.device_name,
-            &peer.peer_node_id[..16.min(peer.peer_node_id.len())],
+            peer.device_name.escape_default(),
+            peer.peer_node_id,
             if peer.webauthn_cred_id.is_some() { "enrolled" } else { "none" }
         );
     }

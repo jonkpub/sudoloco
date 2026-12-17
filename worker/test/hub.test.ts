@@ -1108,10 +1108,11 @@ describe("ephemeral unkernel edge check (/api/sandbox/check)", () => {
       body: JSON.stringify({ command: "uname -a", box_id: "edge-check" }),
     });
     expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.executed).toBe(false);
     expect(res.body.engine).toBe("edge-stub");
     expect(res.body.box_id).toBe("edge-check");
-    expect(res.body.exit_code).toBe(0);
-    expect(String(res.body.stdout)).toContain("uname -a");
+    expect(res.body.exit_code).toBeNull();
+    expect(res.body.stdout).toBe("");
   });
 });

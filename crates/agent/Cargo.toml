@@ -13,6 +13,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
 base64 = { workspace = true }
+libc = "0.2"
 
 # Passive session-bus mirroring via BecomeMonitor. The tokio runtime feature
 # matches the rest of the workspace; we never claim org.freedesktop.Notifications.

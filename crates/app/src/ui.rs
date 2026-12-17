@@ -14,7 +14,7 @@ use rune_theme_opencode::icons as ic;
 use sudo_touch_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
 
 use crate::state::{
-    self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, PrefsPane, ShellLineKind,
+    self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, PairTarget, PrefsPane, ShellLineKind,
     ShellTarget, Tab, VmGate,
 };
 use crate::theme;
@@ -51,6 +51,7 @@ fn brand_icon() -> &'static rune::Image {
 }
 
 mod marks;
+mod dashboard;
 mod peek;
 mod arrival;
 mod notice;
@@ -81,6 +82,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if s.live_peek_sheet.is_open() {
         let tk = theme::terminal_kit();
+        if s.peek_chooser {
+            return rune_kit::root(peek_sources(s,tk,[top,right,bottom,left]), vec![]);
+        }
         if s.stream.active && s.stream.frame_seq > 0 {
             return rune_kit::root(peek_viewer(s,tk,[vw,vh],[top,right,bottom,left]),vec![]);
         }
@@ -95,8 +99,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .child(back_button("peek-close","Close Live Peek",tk,App::stop_live_peek))
                 .child(col().grow(1.0).shrink().gap(3.0)
                     .child(text("Live Peek").font(tk.ty.body_medium).color(tk.c.text_base))
-                    .child(text(format!("{} · {}",s.host.hostname,stream_mode_label(s.stream.mode)))
-                        .font(tk.ty.small).color(tk.c.text_muted).truncate())));
+                    .child(text(format!("{} · {}",s.peek_name(),stream_mode_label(s.stream.mode)))
+                        .font(tk.ty.small).color(tk.c.text_muted).truncate()))
+                .child(peek_source_button(s,tk)));
         let screen = if !cx.is_reduced_motion() && !s.stream.active && s.peek_time < 1.78 {
             screen.child(arrival::lids(s.peek_time,vw,vh))
         } else {screen};
@@ -107,6 +112,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let body = match s.tab {
         Tab::Feed if s.devices_open => devices::view(s, k),
+        Tab::Feed if s.tasks.detail_open() => dashboard::view(s, k),
         Tab::Feed => feed_view(s, k, vh - top, cx.is_reduced_motion()),
         Tab::Audit => audit_view(s, k),
         Tab::Deadbolt => deadbolt_view(s, k, cx.is_reduced_motion()),
@@ -178,11 +184,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let available = vh - cx.keyboard_inset();
     let mut content = pair_sheet_body(s, k, deal, bottom, available, vw);
     if !pairing { content = content.px(16.).pb(14.); }
-    Sheet::new("pair-sheet",&pair).label(if pairing {"Pair this device"} else {"Setup"})
+    Sheet::new("pair-sheet",&pair).label(if pairing {s.pair_target.title()} else {"Setup"})
         .grabber(true).padding(0.).motion(motion).child(measure(content,1))
         .bind(|s: &mut App| &mut s.pair_sheet)
         .on_close_tx(|s: &mut App, tx: &mut Tx| {
-            if !s.pairing_busy { s.adding_host = false; s.pairing = None; s.pair_input.text.clear(); }
+            if !s.pairing_busy || s.pair_target != PairTarget::Host { s.clear_pair_form(); }
             tx.animated();
         })
         .build(&glass,cx,&mut overlays);
@@ -192,6 +198,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 /// The status header: wordmark, link pill, vault state.
 fn header(s: &App, k: &rune_kit::Kit, width: f32) -> El {
+    if s.tab == Tab::Feed && !s.devices_open && s.tasks.detail_open() { return dashboard::header(s,k); }
     let detail = s.tab == Tab::Settings && s.prefs_pane != PrefsPane::List;
     let mark = el()
         .key("brand-icon")
@@ -260,17 +267,28 @@ fn header(s: &App, k: &rune_kit::Kit, width: f32) -> El {
 
 /// Clickable Rex-inspired Host Switcher + Direct P2P latency pill.
 fn host_switcher_pill(s: &App, k: &rune_kit::Kit, compact: bool) -> El {
-    let dot = match s.link {
-        Link::Direct { .. } => k.c.success.fg,
-        Link::Relay => k.c.warning.fg,
-        Link::Offline { .. } => k.c.danger.fg,
+    // The mesh passkey and a direct physical-host link are independent.
+    let mesh_only = s.tasks.available && s.hosts.is_empty();
+    let (name, dot, label) = if mesh_only {
+        let paired = s.tasks.enrolled;
+        let live = s.tasks.connected && !s.tasks.stale && !s.tasks.paused;
+        let dot = if live { k.c.success.fg } else { k.c.icon_muted };
+        let name = if paired { "Paired" } else { "Hosts" };
+        (name.to_owned(), dot, format!("{name} · Manage physical hosts"))
+    } else {
+        let dot = match s.link {
+            Link::Direct { .. } => k.c.success.fg,
+            Link::Relay => k.c.warning.fg,
+            Link::Offline { .. } => k.c.danger.fg,
+        };
+        let name = s.host.hostname.clone();
+        let label = format!("Switch host ({} · {})", name, s.link.label());
+        (name, dot, label)
     };
-    let name = s.host.hostname.clone();
-    let rtt = format!("{} · {}",name,s.link.label());
     let button = row().shrink()
         .key("link-pill")
         .role("button")
-        .label(format!("Switch host ({rtt})"))
+        .label(label)
         .h(44.)
         .px(8.0)
 
@@ -289,6 +307,10 @@ fn host_switcher_pill(s: &App, k: &rune_kit::Kit, compact: bool) -> El {
 
 fn host_switcher_body(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().w_full().gap(10.0);
+    if s.tasks.available && s.hosts.is_empty() {
+        body = body.child(text("Pair a physical host for Quick Shell and Live Peek. Open Machine in Activity for temporary Linux.")
+            .font(k.ty.small).color(k.c.text_muted).w_full().wrap());
+    }
     for (idx, h) in s.hosts.iter().enumerate() {
         let active = idx == s.active_host_idx;
         let kind_label = match h.kind {
@@ -409,7 +431,7 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
         .child(col().grow(1.0).shrink().gap(2.0)
             .child(text(if s.overview { "Terminals" } else { console_name(sh) }.to_owned())
                 .font(k.ty.body_medium).color(white).truncate())
-            .child(text(if local || s.overview { s.host.hostname.clone() } else { "Sandbox · dry run".into() })
+            .child(text(if local || s.overview { s.host.hostname.clone() } else { "Sandbox".into() })
                 .font(k.ty.small).color(muted).truncate()))
         .child(round_control("console-grid", "Toggle terminal overview", if s.overview { &ic::CHEVRON_LEFT } else { &ic::DOT_GRID },
             |s| s.overview = !s.overview));
@@ -463,7 +485,7 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
             .child(text("Use Sandbox to check a command without running it on your computer.")
                 .font(k.ty.ui).color(muted).wrap());
     } else if !local {
-        lines = lines.child(text("Dry run only. Commands here don’t run on your computer.").font(k.ty.ui).color(muted).wrap());
+        lines = lines.child(text("Commands may run in a remote sandbox. Keep secrets out of your input.").font(k.ty.ui).color(muted).wrap());
     } else if sh.lines.is_empty() {
         lines = lines.child(el().w_full().center().py(8.).child(marks::pop(&TERMINAL_ICON,60.,theme::c("#E8B649"))))
             .child(text("Run a command on this computer").font(k.ty.ui).color(muted));
@@ -473,17 +495,33 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
         if line.kind == ShellLineKind::Prompt { item = item.pt(10.0); }
         lines = lines.child(item);
     }
-    page = page.child(col().grow(1.0).shrink().w_full().scroll(ScrollSpec { stick_bottom:true }).child(lines));
+    page = page.child(col().grow(1.0).shrink().w_full()
+        .on_layout_tx(|s:&mut App, [_,_,w,h], tx| { s.resize_terminal(w,h); tx.live_only(); })
+        .scroll(ScrollSpec { stick_bottom:true }).child(lines));
     if !locked {
         let mut actions = row().w_full().center_y().gap(9.0);
         if sh.running {
-            actions = actions.child(text("Running…").font(k.ty.mono).color(muted).grow(1.0));
+            if sh.interactive {
+                actions = actions.child(TextInput::new(&sh.input).placeholder("Terminal input")
+                    .on_edit(|s: &mut App| &mut s.shell.input)
+                    .on_submit(|s:&mut App, tx:&mut Tx| { s.send_terminal(None); tx.instant(); })
+                    .width(None).build(k).key("terminal-input").grow(1.0).shrink())
+                    .child(round_control("terminal-send","Send line",&ic::ARROW_UP, |s| s.send_terminal(None)));
+            } else {
+                actions = actions.child(text("Running…").font(k.ty.mono).color(muted).grow(1.0));
+            }
             if local {
                 actions = actions.child(round_control("console-stop","Stop command",&ic::STOP,|s| {
                     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
                     if let (Some(net),Some(id)) = (s.net.clone(),s.shell.session_id.clone()) {
-                        crate::net_wasm::shell_close(net,id);
+                        if crate::net_wasm::shell_close(net,id.clone()) {
+                            s.push_shell_output("Waiting for the host to stop the command…".into(), None);
+                        } else {
+                            s.unconfirmed_session(&id, "Stop unconfirmed. Check the computer.");
+                        }
+                        return;
                     }
+                    #[cfg(any(not(target_arch = "wasm32"), site_preview))]
                     s.push_shell_output("Stopped".into(),Some(130));
                 }));
             }
@@ -503,6 +541,20 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
             .child(text(label).font(k.ty.small_medium).color(if sh.target == target { white } else { muted }))
             .on_press(move |s: &mut App, tx: &mut Tx| { s.set_shell_target(target); tx.instant(); }));
     }
+    if local && !locked {
+        if sh.interactive {
+            for (caption, code) in [("Ctrl-C", 3), ("EOF", 4)] {
+                controls = controls.child(el().role("button").label(caption).h(44.).px(5.).center()
+                    .child(text(caption).font(k.ty.mono).color(white))
+                    .on_press(move |s:&mut App,tx:&mut Tx| {s.send_terminal(Some(code));tx.instant();}));
+            }
+        } else if !sh.running {
+            controls = controls.child(el().role("button").label("Start interactive shell")
+                .key("terminal-open").h(44.).px(5.).center()
+                .child(text("Start shell").font(k.ty.small_medium).color(white))
+                .on_press(|s:&mut App,tx:&mut Tx| {s.start_terminal();tx.instant();}));
+        }
+    }
     if !sh.running {
         controls = controls.child(round_control("console-remove","Close this terminal",&ic::TRASH,|s| {
             if let Some(next) = s.other_shells.pop() { s.shell = next; }
@@ -510,6 +562,24 @@ fn console_view(s: &App, safe: [f32;4]) -> El {
         }));
     }
     page.child(controls)
+}
+
+fn pair_action(s: &App, k: &rune_kit::Kit, size: ControlSize) -> El {
+    let paste = s.pair_input.text.trim().is_empty();
+    Button::new(if paste { "Paste" } else { "Connect" })
+        .disabled(s.pairing_busy)
+        .variant(ButtonVariant::Neutral)
+        .control_size(size)
+        .expanded(true)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            // Keep the displayed action authoritative if a clipboard read just finished.
+            if s.pairing_busy || paste != s.pair_input.text.trim().is_empty() { return; }
+            if paste { s.paste_pair_input(tx); } else { s.pair_from_input(); }
+            tx.blur();
+            tx.instant();
+        })
+        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+        .key("pair-submit-btn")
 }
 
 /// Guided two-step phone onboarding sheet:
@@ -525,7 +595,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             body = body.gap(4.).py(0.);
         }
         body = body.px(16.).pb(if compact { 6. } else { 16. })
-            .child(text("Pair this device").font(k.ty.body_medium).color(k.c.text_base));
+            .child(text(s.pair_target.title()).font(k.ty.body_medium).color(k.c.text_base));
     }
     if let Some(t) = &s.toast && !t.text.starts_with("Reconnecting") {
         body = body.child(text(t.text.clone()).font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap());
@@ -533,8 +603,10 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     // Compact centered hero mark + step pill.
     let step_badge = if !s.in_pwa_pair_stage() {
         "Step 1 of 4"
-    } else if (s.hosts.is_empty() || s.adding_host) && s.pairing.is_none() {
+    } else if s.dealing_pair() {
         "Step 2 of 4"
+    } else if s.device_invite.is_some() {
+        "Device access"
     } else if !s.passkey_enrolled || s.pairing.is_some() {
         "Step 3 of 4"
     } else if !s.push_subscribed && !s.skip_alerts {
@@ -593,25 +665,19 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     }
 
     // Step 2: Connect to Remote Host (only shown until a host is paired).
-    if (s.hosts.is_empty() || s.adding_host) && s.pairing.is_none() {
-        let paste = TextInput::new(&s.pair_input)
-            .placeholder("Or paste the pairing link")
-            .on_edit(|s: &mut App| &mut s.pair_input)
+    if s.dealing_pair() {
+        let mesh = s.pair_target != PairTarget::Host;
+        let placeholder = if mesh { "Or paste the one-time code" } else { "Or paste the pairing link" };
+        let field = TextInput::new(&s.pair_input).placeholder(placeholder).label(placeholder);
+        let field = if s.tasks.available { field.secure().spellcheck(false) } else { field };
+        let paste = field
+            .on_edit_opt(|s: &mut App| (!s.pairing_busy).then_some(&mut s.pair_input))
             .on_submit(|_: &mut App, tx: &mut Tx| tx.blur())
             .width(None)
             .build(k)
             .h(44.).radius(14.).max_w(294.).self_center().key("pair-url-input")
             .w_full();
-        let submit = Button::new("Connect with link")
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Regular)
-            .expanded(true)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.pair_from_input();
-                tx.instant();
-            })
-            .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-            .key("pair-submit-btn");
+        let submit = pair_action(s, k, ControlSize::Regular);
         // The landscape software keyboard can leave less than 160 pt visible.
         if available < 365. && width >= 540. {
             return col().w_full().px(16.).py(4.).child(
@@ -622,18 +688,33 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                 )
             );
         }
-        let step = col()
-            .key("pair-host-step")
-            .w_full()
-            .gap(if compact { 5. } else { 9. }).items_center()
-            .child(
-                text("Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr.")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .align(rune::Align::Center).wrap(),
-            )
-            .child(
+        let mut step = col().key("pair-host-step").w_full()
+            .gap(if compact { 5. } else { 9. }).items_center();
+        if mesh && s.network_pairing {
+            step = step.child(
+                Button::new(if s.pairing_busy { "Connecting…" } else { "Pair on this network" })
+                    .variant(ButtonVariant::Neutral)
+                    .disabled(s.pairing_busy)
+                    .control_size(ControlSize::Regular)
+                    .expanded(true)
+                    .on_press(|_s: &mut App, tx: &mut Tx| {
+                        tx.blur();
+                        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                        _s.pair_on_network();
+                        tx.instant();
+                    })
+                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                    .key("pair-network-btn"),
+            );
+        } else if !mesh || s.toast.is_none() {
+            let hint = if mesh { "Use the invitation from your private pairing page." }
+                else { "Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr." };
+            step = step.child(text(hint).font(k.ty.small).color(k.c.text_muted)
+                .align(rune::Align::Center).wrap());
+        }
+        let step = step.child(
                 Button::new("Pair via QR Code")
+                    .disabled(s.pairing_busy)
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .icon(&QR_ICON)
@@ -655,7 +736,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     }
 
     // Step 3: Enroll Face ID Passkey (only shown until enrolled).
-    if !s.passkey_enrolled || s.pairing.is_some() {
+    if !s.passkey_enrolled || s.pairing.is_some() || s.device_invite.is_some() {
         let step = col()
             .key("enroll-faceid-step")
             .w_full()
@@ -667,7 +748,9 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .align(rune::Align::Center).wrap(),
             )
             .child(
-                text(if let Some(info) = &s.pairing {
+                text(if s.device_invite.is_some() {
+                    "This passkey lets you review all workflows in Activity and use the terminal and files on a temporary Linux machine. You'll confirm each approval with your passkey.".into()
+                } else if let Some(info) = &s.pairing {
                     format!("Confirm host {}… with your passkey. Only continue if you requested this pairing.", info.node_id.chars().take(12).collect::<String>())
                 } else { "Use your passkey to approve requests and unlock Deadbolt.".into() })
                     .font(k.ty.small)
@@ -675,7 +758,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .align(rune::Align::Center).wrap(),
             )
             .child(
-                Button::new(if s.pairing_busy { "Pairing…" } else { "Create passkey" })
+                Button::new(s.pairing_label())
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
                     .icon(&FACE_ID)
@@ -773,18 +856,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                 .key("pair-scan-btn"),
         )
         .child(paste)
-        .child(
-            Button::new("Connect with link")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .expanded(true)
-                .on_press(|s: &mut App, tx: &mut Tx| {
-                    s.pair_from_input();
-                    tx.instant();
-                })
-                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                .key("pair-submit-btn"),
-        );
+        .child(pair_action(s, k, ControlSize::Small));
     body.child(card(ready, k))
 }
 
@@ -902,7 +974,11 @@ fn tab_bar(s: &App, k: &rune_kit::Kit, [_, right, safe_bottom, left]: [f32; 4]) 
     let tabs = sliding_bar(s,k,"tab-bar","Primary",s.tab.index(),&[
         ("nav-0","Activity",Some(&marks::SAUCE)), ("nav-1","Audit",Some(&marks::RECEIPT)),
         ("nav-2","Vault",Some(if s.vault_unlocked && s.link.is_direct() { &marks::SAFE_OPEN } else { &marks::SAFE })), ("nav-3","Settings",Some(&marks::MIXER))
-    ], |s,i,_| {s.devices_open=false;s.tab=Tab::from_index(i);});
+    ], |s,i,_| {
+        if s.tab == Tab::Feed && i == 0 { s.tasks.inspect(None); }
+        s.devices_open=false;
+        s.tab=Tab::from_index(i);
+    });
     // The glass can overlap the upper safe inset. Leave the home gesture clear.
     let lift = nav_lift(s, safe_bottom);
     col().pin(Some(left + 12.), None, Some(right + 12.), Some(lift))
@@ -925,7 +1001,12 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
     }
 
     // The prominent hero: the pending sudo challenge, above everything else.
-    for p in &s.pending {
+    let mut pending = s.pending.iter().collect::<Vec<_>>();
+    pending.sort_by_key(|p| s.review_id.as_ref() != Some(&p.request.id));
+    for p in pending {
+        if s.review_id.as_ref() == Some(&p.request.id) {
+            body = body.child(text("From your notification").font(k.ty.small_medium).color(k.c.text_accent));
+        }
         body = body.child(approval_card(s, p, k));
     }
 
@@ -945,7 +1026,11 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
         }
     }
 
-    if s.feed_filter == FeedFilter::All && s.pending.is_empty() && s.feed.is_empty() && s.other_requests.values().all(Vec::is_empty) {
+    let agent_activity = dashboard::activity(s, k);
+    let has_requests = agent_activity.is_some() || !s.pending.is_empty() || s.other_requests.values().any(|v| !v.is_empty());
+    if let Some(activity) = agent_activity { body = body.child(activity); }
+
+    if s.feed_filter == FeedFilter::All && !has_requests && s.feed.is_empty() {
         body = body.child(
             col()
                 .key("all-quiet")
@@ -991,7 +1076,7 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
     // host's icon + name head the section, its rows sit beneath), each
     // collapsed behind its own tappable disclosure row.
 
-    if (!s.feed.is_empty() || s.feed_filter != FeedFilter::All) && s.filtered_feed().is_empty() {
+    if !has_requests && (!s.feed.is_empty() || s.feed_filter != FeedFilter::All) && s.filtered_feed().is_empty() {
         body = body.child(text("Nothing matches this filter.").font(k.ty.small).color(k.c.text_muted));
     }
     for (host_id, rows) in s.feed_by_host() {
@@ -1557,6 +1642,39 @@ fn vm_metadata_rows(g: &VmGate, k: &rune_kit::Kit) -> El {
 
 /// The decoded picture occupies the viewport. The only persistent control is
 /// the grabber, positioned above the home indicator even in landscape.
+fn peek_source_button(s: &App, k: &rune_kit::Kit) -> El {
+    if s.hosts.len() < 2 { return el().size(0.,0.); }
+    Button::new("Source").variant(ButtonVariant::GhostMuted)
+        .on_press(|s:&mut App, tx:&mut Tx| { s.choose_peek_source(); tx.instant(); })
+        .build(k).h(44.).radius(14.).key("peek-source")
+}
+
+fn peek_sources(s: &App, k: &rune_kit::Kit, [top,right,bottom,left]: [f32;4]) -> El {
+    let mut body = col().w_full().gap(10.)
+        .child(text("Choose a computer to view. Other computers share their active window in view-only mode. Your terminal and requests stay on the current computer.")
+            .font(k.ty.ui).color(k.c.text_muted).wrap());
+    for (i,h) in s.hosts.iter().enumerate() {
+        let current = h.node_id == s.host.node_id;
+        let mode = if !current || s.view_only { "Active window · View only" }
+            else if s.rules.screenshot_mode == sudo_touch_protocol::ScreenshotMode::FullDisplay { "Full display" }
+            else { "Active window" };
+        let id: String = h.node_id.chars().take(10).collect();
+        let link = if current {s.link} else {h.link};
+        body = body.child(col().w_full().gap(4.).px(14.).py(14.).radius(16.).fill(k.c.layer_01)
+            .role("button").key(format!("peek-host-{i}")).label(format!("View {} {id}",h.hostname))
+            .on_press(move |s: &mut App, tx:&mut Tx| {s.select_peek_source(i);tx.instant();})
+            .child(text(h.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate_middle())
+            .child(text(format!("{mode} · {}",link.label())).font(k.ty.small).color(k.c.text_muted).wrap())
+            .child(text(id).font(k.ty.mono).color(k.c.text_muted)));
+    }
+    col().w_full().h_full().fill(theme::c("#050608"))
+        .pt(top+10.).pb(bottom+12.).pl(left+12.).pr(right+12.).gap(12.)
+        .child(row().w_full().center_y().gap(12.)
+            .child(back_button("peek-close","Close Live Peek",k,App::stop_live_peek))
+            .child(text("Live Peek sources").font(k.ty.body_medium).color(k.c.text_base)))
+        .child(scroll_panel(body))
+}
+
 fn peek_viewer(s: &App, k: &rune_kit::Kit, [w,h]: [f32;2], [_,right,bottom,left]: [f32;4]) -> El {
     let expanded = s.peek_controls;
     let upright = s.peek_upright;
@@ -1597,12 +1715,13 @@ fn peek_viewer(s: &App, k: &rune_kit::Kit, [w,h]: [f32;2], [_,right,bottom,left]
         let mode = Button::new(if upright {"Auto rotate"} else {"Keep upright"})
             .on_press(|s:&mut App,tx:&mut Tx| {s.peek_upright = !s.peek_upright; tx.instant();})
             .build(k).h(44.).radius(15.).key("peek-orientation");
-        let info = format!("{} · {} fps",s.host.hostname,s.stream.fps);
+        let info = format!("{} · {} fps",s.peek_name(),s.stream.fps);
         let panel = col().key("peek-controls").absolute(0.,y+44.)
             .size(w,panel_h+bottom).pl(left+12.).pr(right+12.).gap(10.)
             .fill(theme::c("#151418"))
             .child(row().w_full().center_y().gap(8.)
                 .child(text(info).font(k.ty.small_medium).color(k.c.text_muted).grow(1.).shrink().truncate())
+                .child(peek_source_button(s,k))
                 .child(mode))
             .child(live_peek_footer(s,k));
         screen = screen.child(panel);
@@ -1623,7 +1742,7 @@ fn live_peek_body(s: &App, k: &rune_kit::Kit, reduced: bool, space: [f32;2]) -> 
     if let Some(reason) = &s.stream.blocked_reason {
         body = body.child(text(reason.clone()).key("live-peek-blocked").font(k.ty.ui).color(k.c.text_base).wrap());
     }
-    if s.view_only {
+    if s.view_only || s.peek_secondary.is_some() {
         body = body.child(text("View only. The picture follows the focused window until you stop or close Live Peek.")
             .font(k.ty.ui).color(k.c.text_muted).wrap());
     }
@@ -1706,7 +1825,10 @@ fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
         .grow(1.0).h(46.).radius(15.)
         .key("live-peek-stop");
 
-    if s.view_only { return row().w_full().child(stop); }
+    if s.view_only || s.peek_secondary.is_some() {
+        return row().w_full().center_y().gap(12.).child(stop)
+            .child(text("View only").font(k.ty.small_medium).color(k.c.text_muted));
+    }
     let checked = s.stream.allow_remote_input;
     let remote = Switch::new(checked)
         .label("Remote Input (opt-in)")
@@ -1752,6 +1874,7 @@ fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
     ], move |s,i,_| {
         s.inbox.open = None;
         s.inbox.swipe = rune_kit::SwipeState::new();
+        s.review_id = None;
         s.feed_filter = filters[i];
     });
     let bar = theme::glass(s,col().w_full().px(3.).py(3.).child(control),22.);
@@ -1761,6 +1884,16 @@ fn filter_pills(s: &App, k: &rune_kit::Kit) -> El {
             .child(text("Devices").font(k.ty.small_medium).color(k.c.text_accent))
             .on_press(|s:&mut App,tx:&mut Tx| {s.devices_open=true;tx.animated();}))
         .child(el().grow(1.));
+    if s.tasks.available {
+        actions=actions.child(row().role("button").key("open-machine").label("Open machine").center_y().gap(5.).h(44.)
+            .child(icon(&TERMINAL_ICON,16.).color(k.c.text_accent))
+            .child(text("Machine").font(k.ty.small_medium).color(k.c.text_accent))
+            .on_press(|_s:&mut App,tx:&mut Tx| {
+                #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                _s.open_machine();
+                tx.animated();
+            }));
+    }
     if s.unread_count()>0 {
         actions=actions.child(text(format!("{} unread",s.unread_count())).font(k.ty.small).color(k.c.text_muted).shrink().truncate())
             .child(el().role("button").key("feed-badge-clear").label("Mark all read").h(44.).center()
@@ -2572,6 +2705,21 @@ fn prefs_hosts(s: &App, k: &rune_kit::Kit) -> El {
                     .h(48.).radius(15.).w_full().max_w(294.).self_center().key("settings-switch-host-btn"),
             ),
     );
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    if s.app_handle.is_some() && !s.host.node_id.is_empty() && !s.hosts.is_empty() {
+        let node = s.host.node_id.clone();
+        let removal = col().w_full().gap(8.)
+            .child(text("Remove access").font(k.ty.ui_medium).color(k.c.text_base))
+            .child(text("Forgetting this computer only removes its profile from this phone. Your passkeys and notification subscriptions stay in place.").font(k.ty.small).color(k.c.text_muted).wrap())
+            .child(Button::new("Forget this computer").variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Large).expanded(true)
+                .on_press(move |_: &mut App, _: &mut Tx| crate::bridge::forget_host(&node))
+                .build(k).h(46.).radius(15.).w_full().key("forget-host"))
+            .child(text("To revoke this phone’s direct access, run these on the computer as the daemon owner. Use the phone’s full 64-character ID from the first command.").font(k.ty.small).color(k.c.text_muted).wrap())
+            .child(text("sudo-touchd status").font(k.ty.mono).color(k.c.text_base).wrap())
+            .child(text("sudo-touchd revoke <phone-id>").font(k.ty.mono).color(k.c.text_base).wrap());
+        body = body.child(card(removal,k));
+    }
     scroll_panel(body)
 }
 
@@ -2760,7 +2908,7 @@ fn prefs_face_id(s: &App, k: &rune_kit::Kit) -> El {
             ),
     );
 
-    let enroll_label = if enrolled { "Re-enroll Face ID" } else { "Create passkey" };
+    let enroll_label = if enrolled && !s.pairing_busy { "Re-enroll Face ID" } else { s.pairing_label() };
     let enroll = Button::new(enroll_label)
         .variant(if enrolled {
             ButtonVariant::GhostMuted
@@ -2800,15 +2948,15 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
         ScreenshotMode::ActiveWindow => 1,
         ScreenshotMode::FullDisplay => 2,
     };
-    let mode = sliding_bar(s,k,"screenshot-mode","Screenshot capture mode",mode_idx,&[
+    let mode = if cfg!(all(target_arch = "wasm32", not(site_preview))) {
+        let state = ["Off", "Active window", "Full display"][mode_idx];
+        text(format!("{state} · Read only. Change capture settings on {}.", s.host.hostname))
+            .font(k.ty.ui).color(k.c.text_muted).wrap()
+    } else { sliding_bar(s,k,"screenshot-mode","Screenshot capture mode",mode_idx,&[
         ("capture-off","Off",None),("capture-window","Window",None),("capture-display","Display",None)
     ],|s,i,_| {
-            if cfg!(all(target_arch = "wasm32", not(site_preview))) {
-                s.show_toast("Change capture mode on the host");
-                return;
-            }
             s.rules.screenshot_mode = [ScreenshotMode::Off,ScreenshotMode::ActiveWindow,ScreenshotMode::FullDisplay][i];
-        });
+        }) };
 
     let mut blocklist = row().w_full().gap(5.0).flex_wrap();
     for pattern in &s.rules.screenshot_blocklist {
@@ -2887,12 +3035,7 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
         .rows(8)
         .auto_grow(4, 16)
         .return_inserts_newline(true)
-        .on_edit(|s: &mut App| {
-            // Keep the synced rules blob identical to the editor.
-            let text = s.policy_edit.text.clone();
-            s.rules.policy_script = Some(text);
-            &mut s.policy_edit
-        })
+        .on_edit(|s: &mut App| &mut s.policy_edit)
         .width(None)
         .build(k)
         .key("policy-editor")
@@ -2909,7 +3052,7 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
         .build(k).h(48.).radius(15.).w_full().max_w(276.).self_center()
         .key("policy-dry-run");
 
-    let policy = col()
+    let mut policy = col()
         .key("policy-card")
         .w_full()
         .gap(10.0)
@@ -2920,6 +3063,33 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
                 .child(dry_run)
                 .child(el().grow(1.0)),
         );
+    if s.policy_saving {
+        policy = policy.child(text("Awaiting host confirmation…").font(k.ty.small).color(k.c.text_muted));
+    } else if s.policy_dirty() {
+        let status = if s.policy_conflict {
+            "The host policy changed. Your draft is still here."
+        } else { "Local draft. Dry runs do not change the host policy." };
+        policy = policy.child(text(status).font(k.ty.small).color(k.c.text_muted).wrap())
+            .child(Button::new("Discard draft").on_press(|s: &mut App, tx: &mut Tx| {
+                s.reset_policy_draft();
+                tx.instant();
+            }).build(k).key("policy-discard"));
+        if s.policy_conflict {
+            let active = s.rules.policy_script.as_deref().unwrap_or("No active script");
+            policy = policy.child(text(format!("Current host policy\n{active}")).font(k.ty.mono).wrap())
+                .child(Button::new("Keep draft against this version")
+                    .on_press(|s:&mut App,tx:&mut Tx| {s.policy_conflict=false; tx.instant();})
+                    .build(k).key("policy-rebase"));
+        } else if !s.view_only && s.passkey_enrolled {
+            let label = if s.policy_edit.text.is_empty() { "Remove host policy" } else { "Apply to host" };
+            policy = policy.child(Button::new(label).variant(ButtonVariant::Submit)
+                .on_press(|s:&mut App,tx:&mut Tx| {s.apply_policy(); tx.instant();})
+                .build(k).key("policy-apply").h(48.));
+        }
+    } else {
+        policy = policy.child(text(if s.rules.policy_script.is_some() {"Active on host"} else {"No host script"})
+            .font(k.ty.small).color(k.c.text_muted));
+    }
     body = body.child(card(policy, k));
 
     scroll_panel(body)
@@ -3008,6 +3178,13 @@ fn switch_row(
     toggle: impl Fn(&mut App, bool) + Clone + 'static,
     k: &rune_kit::Kit,
 ) -> El {
+    if cfg!(all(target_arch = "wasm32", not(site_preview))) && !matches!(key, "quiet-hours" | "forward-notifications") {
+        let state = if checked { "On" } else { "Off" };
+        return col().key(format!("managed-{key}")).w_full().gap(3.)
+            .child(text(format!("{label} · {state}")).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+            .child(text(format!("{description} Read only. Change this in the computer’s desktop controls."))
+                .font(k.ty.small).color(k.c.text_muted).wrap());
+    }
     let key = key.to_string();
     let toggle_key = key.clone();
     // The title and description stack on the left at full width; the switch
@@ -3017,10 +3194,6 @@ fn switch_row(
         .label(label)
         .hide_label()
         .on_toggle_tx(move |s: &mut App, _tx: &mut Tx| {
-            if cfg!(all(target_arch = "wasm32", not(site_preview))) && !matches!(toggle_key.as_str(), "quiet-hours" | "forward-notifications") {
-                s.show_toast("Managed on the host. Use the desktop controls.");
-                return;
-            }
             let next = !checked_of(s, &toggle_key);
             toggle(s, next);
         })

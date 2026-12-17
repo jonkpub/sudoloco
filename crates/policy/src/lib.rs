@@ -62,6 +62,40 @@ fn base_runtime() -> Runtime {
     Runtime::make().limits(sandboxed_limits())
 }
 
+/// Smoke-test both hooks in the same bounded runtime used at decision time.
+/// These synthetic inputs cannot prove that every branch is safe. Each real
+/// action is still checked against its allowlist on every invocation.
+pub fn validate_policy(script: &str) -> Result<(), PolicyError> {
+    let invalid = || PolicyError::Execution("invalid policy".into());
+    if script.trim().is_empty() || script.len() > 8192 {
+        return Err(invalid());
+    }
+    // Invoke separately, with the same global ctx binding as each live call.
+    // A missing hook uses its safe runtime default. A hook that actually runs
+    // must return a recognized string, including when both hooks are defined.
+    let mut found_hook = false;
+    for (hook, ctx, allowed) in [
+        ("routeNotification", "{app:'Mail',summary:'Build',body:'Test',urgency:1,hour:14}",
+            &["normal", "mute", "muted", "priority"][..]),
+        ("evaluateSudo", "{command:'id',user:'root',ruser:'user',cwd:'/',process_chain:['sh'],active_window:null}",
+            &["deny", "require_faceid", "faceid", "require_faceid_and_screenshot", "screenshot"][..]),
+    ] {
+        let wrapper = format!(
+            "const ctx = {ctx};\n{script}\n\
+             if (typeof {hook} !== 'function') return null;\n\
+             return [{hook}(ctx)];"
+        );
+        let result = base_runtime().execute(wrapper.as_str()).json().map_err(|_| invalid())?;
+        if result.is_null() { continue; }
+        let Some([answer]) = result.as_array().map(Vec::as_slice) else { return Err(invalid()); };
+        let decision = answer.as_str().ok_or_else(invalid)?.trim().to_ascii_lowercase();
+        if !allowed.contains(&decision.as_str()) { return Err(invalid()); }
+        found_hook = true;
+    }
+    if !found_hook { return Err(invalid()); }
+    Ok(())
+}
+
 /// Evaluates a user-supplied PsychoScript notification routing policy:
 /// `function routeNotification(ctx)` (or top-level return) returning
 /// `"priority" | "normal" | "mute"`.
@@ -325,6 +359,18 @@ mod tests {
             expires_at: 160,
             webauthn_challenge_b64: "Y2g".into(),
         }
+    }
+
+    #[test]
+    fn policy_commit_requires_valid_bounded_hooks() {
+        assert!(validate_policy("function routeNotification(c) { return 'mute'; }").is_ok());
+        assert!(validate_policy("function evaluateSudo(c) { return 'deny'; }").is_ok());
+        assert!(validate_policy("const n='mute'; function routeNotification() { return n; }").is_ok());
+        for script in ["", "invalid syntax !", "return ['normal', 'deny'];", "function evaluateSudo(){return null;}", "function evaluateSudo(c){ return 'allow'; }",
+            "function routeNotification(c){return 1;}", "function evaluateSudo(c){return 'unknown';}"] {
+            assert!(validate_policy(script).is_err());
+        }
+        assert!(validate_policy(&"x".repeat(8193)).is_err());
     }
 
     #[test]

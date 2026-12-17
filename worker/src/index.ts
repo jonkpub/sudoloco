@@ -401,6 +401,13 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ public_key: env.VAPID_PUBLIC_KEY ?? null });
   }
 
+  // Host relay token only. accountFor supplies the hub, never the body.
+  if (pathname === "/api/environments" && method === "POST") {
+    const body = await readJsonObject(request, 4096);
+    if (!body.ok) return body.response;
+    return stub.environmentRequest(body.value);
+  }
+
   // -- Isolated Spore / unkernel edge check (no UserHubDO access) -----------
   if (pathname === "/api/sandbox/check" && method === "POST") {
     return handleSandboxCheck(request, env);

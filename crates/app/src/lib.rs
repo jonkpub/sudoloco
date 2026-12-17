@@ -12,8 +12,8 @@
 //!   element-tree dumps, and `cargo test` drives the same view through Rune's
 //!   [`Runtime`](rune::Runtime).
 //!
-//! The Cloudflare plane never sees a secret: this app talks to the Worker/DO
-//! only for E2EE history and blind push wakes.
+//! The paired-host path uses E2EE history and blind push wakes. The optional
+//! coordinator sees workflow content and comments. Host pairing grants no review rights.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +21,7 @@
 mod showcase;
 pub mod state;
 pub mod theme;
+mod tasks;
 pub mod ui;
 
 /// Browser JS bridge (WebAuthn / Web Push / WebCrypto) and the iroh wasm client.

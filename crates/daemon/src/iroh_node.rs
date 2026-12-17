@@ -406,6 +406,36 @@ impl ProtocolHandler for LaneHandler {
     }
 }
 
+/// Drop all per-peer resources. Called under the state lock after durable removal.
+pub(crate) fn close_device(ctx: &std::sync::Arc<Ctx>, node: &str) {
+    // The registries track the latest auth and stream connection only.
+    // Also notify superseded connections and every vault lane.
+    let _ = ctx.revocations.send(node.to_owned());
+    for registry in [&ctx.peers, &ctx.stream_peers] {
+        if let Some(c) = registry.find_by_hex(node) {
+            c.close(0u32.into(), b"device revoked");
+        }
+    }
+    ctx.vault_sessions.lock(node);
+    ctx.transfers.inner.lock().unwrap()
+        .retain(|_, route| route.from_hex != node && route.to_hex != node);
+    stop_peer_sessions(ctx, node);
+}
+
+fn stop_peer_sessions(ctx: &std::sync::Arc<Ctx>, peer_hex: &str) {
+    crate::stream::stop(ctx, peer_hex);
+    let closed: Vec<String> = {
+        let mut shells = ctx.shell_sessions.lock().unwrap();
+        let owned = shells.iter().filter(|(_, owner)| *owner == peer_hex)
+            .map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        for id in &owned { shells.remove(id); }
+        owned
+    };
+    for session_id in closed {
+        ctx.agent.route_shell(&AgentIpcMessage::ShellClose { session_id });
+    }
+}
+
 /// Keep the connection in its lane registry while it lives, dispatch inbound
 /// streams on that lane, and tear down lane state on disconnect.
 async fn run_lane_connection(
@@ -415,6 +445,11 @@ async fn run_lane_connection(
     conn: Connection,
 ) {
     let peer_hex = peer.to_string();
+    let mut revoked = ctx.revocations.subscribe();
+    if lane != IrohLane::Auth && !ctx.paired_node_ids().contains(&peer_hex) {
+        conn.close(0u32.into(), b"unpaired");
+        return;
+    }
     match lane {
         IrohLane::Auth => {
             ctx.peers.insert(peer, conn.clone());
@@ -443,28 +478,18 @@ async fn run_lane_connection(
     tokio::select! {
         _ = closed => {},
         _ = accept_loop => {},
+        _ = async {
+            while let Ok(node) = revoked.recv().await {
+                if node == peer_hex { break; }
+            }
+        } => conn.close(0u32.into(), b"device revoked"),
     }
 
     match lane {
         IrohLane::Auth => { ctx.peers.remove_current(&peer, &conn); }
         IrohLane::Stream => {
             if !ctx.stream_peers.remove_current(&peer, &conn) { return; }
-            crate::stream::stop(&ctx, &peer_hex);
-            let closed_shells: Vec<String> = {
-                let mut shells = ctx.shell_sessions.lock().unwrap();
-                let owned: Vec<String> = shells
-                    .iter()
-                    .filter(|(_, owner)| *owner == &peer_hex)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for id in &owned {
-                    shells.remove(id);
-                }
-                owned
-            };
-            for session_id in closed_shells {
-                ctx.agent.broadcast(&AgentIpcMessage::ShellClose { session_id });
-            }
+            stop_peer_sessions(&ctx, &peer_hex);
         }
         IrohLane::Vault => {
             ctx.vault_sessions.lock(&peer_hex);
@@ -537,7 +562,30 @@ async fn handle_lane_message(
         }
         IrohMessage::ChangeDelivery { change } => {
             if lane != IrohLane::Auth || !can_receive_activity(ctx, peer_hex) { return Ok(()); }
-            let rules = Box::new(ctx.change_delivery(change)?);
+            let host = ctx.clone();
+            let node = peer_hex.to_owned();
+            // Program evaluation is bounded but CPU-bound. Keep it off the async scheduler.
+            let policy = matches!(change, sudo_touch_protocol::DeliveryChange::Policy { .. });
+            let result = tokio::task::spawn_blocking(move || host.change_delivery(&node, change))
+                .await?;
+            if !can_receive_activity(ctx, peer_hex) { return Ok(()); }
+            let rules = match result {
+                // No success response on validation, base, or persistence errors.
+                // Give this still-paired editor the authoritative policy to reconcile.
+                Err(_) if policy => return sink.send(&host_status(ctx)).await,
+                other => Box::new(other?),
+            };
+            if policy {
+                let snapshot = host_status(ctx);
+                for (peer, conn) in ctx.connected_paired_conns() {
+                    if peer == peer_hex || !can_receive_activity(ctx, &peer) { continue; }
+                    let snapshot = snapshot.clone();
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(Duration::from_secs(4),
+                            send_to_peer(&conn, &snapshot)).await;
+                    });
+                }
+            }
             sink.send(&IrohMessage::DeliverySaved { rules }).await
         }
         IrohMessage::DeliverySaved { .. } => Ok(()),
@@ -735,7 +783,11 @@ async fn handle_lane_message(
             }
             let inserted = {
                 let mut shells = ctx.shell_sessions.lock().unwrap();
-                if shells.len() >= 16 && !shells.contains_key(&session_id) {
+                if shells.len() >= 16 || shells.contains_key(&session_id)
+                    || !ctx.agent.route_shell(&AgentIpcMessage::ShellOpen {
+                        session_id: session_id.clone(), cols, rows, command,
+                    })
+                {
                     false
                 } else {
                     shells.insert(session_id.clone(), peer_hex.to_string());
@@ -751,12 +803,6 @@ async fn handle_lane_message(
                     })
                     .await;
             }
-            ctx.agent.broadcast(&AgentIpcMessage::ShellOpen {
-                session_id,
-                cols,
-                rows,
-                command,
-            });
             Ok(())
         }
         IrohMessage::ShellInput { session_id, data_b64 } => {
@@ -764,7 +810,7 @@ async fn handle_lane_message(
                 return Ok(());
             }
             ctx.agent
-                .broadcast(&AgentIpcMessage::ShellInput { session_id, data_b64 });
+                .route_shell(&AgentIpcMessage::ShellInput { session_id, data_b64 });
             Ok(())
         }
         IrohMessage::ShellResize { session_id, cols, rows } => {
@@ -772,14 +818,15 @@ async fn handle_lane_message(
                 return Ok(());
             }
             ctx.agent
-                .broadcast(&AgentIpcMessage::ShellResize { session_id, cols, rows });
+                .route_shell(&AgentIpcMessage::ShellResize { session_id, cols, rows });
             Ok(())
         }
         IrohMessage::ShellClose { session_id } => {
             if lane == IrohLane::Stream && owns_shell_session(ctx, &session_id, peer_hex) {
-                ctx.shell_sessions.lock().unwrap().remove(&session_id);
+                // Keep the owner until forward_shell_output relays the final
+                // exit status. Delivery of the close command is not an exit.
                 ctx.agent
-                    .broadcast(&AgentIpcMessage::ShellClose { session_id });
+                    .route_shell(&AgentIpcMessage::ShellClose { session_id });
             }
             Ok(())
         }
@@ -1433,6 +1480,50 @@ mod tests {
         assert_eq!(crate::state::State::load(&ctx.state_path).unwrap().rules, expected);
         assert!(matches!(replies.first(), Some(IrohMessage::DeliverySaved { .. })));
 
+        let update = |expected: Option<String>, script: Option<String>| IrohMessage::ChangeDelivery {
+            change: sudo_touch_protocol::DeliveryChange::Policy { expected, script },
+        };
+        let script = Some("function evaluateSudo(ctx) { return 'deny'; }".to_string());
+        let mut ack = Vec::new();
+        handle_lane_message(&ctx, IrohLane::Auth, "unknown", &mut ReplySink::Buffer(&mut ack),
+            update(None, script.clone())).await.unwrap();
+        assert!(ack.is_empty());
+        let valid = ctx.state.lock().unwrap().find_peer(&peer_hex).unwrap().clone();
+        for case in ["bad_key", "read_only", "no_passkey"] {
+            let mut peer = valid.clone();
+            match case {
+                "bad_key" => peer.webauthn_pubkey_b64 = Some("invalid".into()),
+                "read_only" => peer.capabilities.can_sudo = false,
+                _ => peer.webauthn_cred_id = None,
+            }
+            ctx.state.lock().unwrap().upsert_peer(peer);
+            let mut replies = vec![];
+            handle_lane_message(&ctx, IrohLane::Auth, &peer_hex, &mut ReplySink::Buffer(&mut replies),
+                update(None, script.clone())).await.unwrap();
+            assert!(!replies.iter().any(|r| matches!(r, IrohMessage::DeliverySaved { .. })));
+            assert_eq!(ctx.rules(), expected);
+            assert_eq!(crate::state::State::load(&ctx.state_path).unwrap().rules, expected);
+        }
+        ctx.state.lock().unwrap().upsert_peer(valid);
+        handle_lane_message(&ctx, IrohLane::Auth, &peer_hex, &mut ReplySink::Buffer(&mut ack),
+            update(None, script.clone())).await.unwrap();
+        assert!(matches!(ack.as_slice(), [IrohMessage::DeliverySaved { rules }] if rules.policy_script == script));
+        for change in [
+            update(None, None), // stale base
+            update(script.clone(), Some("function evaluateSudo(c) { return 'allow'; }".into())),
+        ] {
+            let mut rejected = Vec::new();
+            handle_lane_message(&ctx, IrohLane::Auth, &peer_hex,
+                &mut ReplySink::Buffer(&mut rejected), change).await.unwrap();
+            assert!(matches!(rejected.as_slice(),
+                [IrohMessage::HostStatus { rules, .. }] if rules.policy_script == script));
+        }
+        assert_eq!(ack.len(), 1);
+        assert_eq!(crate::state::State::load(&ctx.state_path).unwrap().rules.policy_script, script);
+        handle_lane_message(&ctx, IrohLane::Auth, &peer_hex, &mut ReplySink::Buffer(&mut ack),
+            update(script, None)).await.unwrap();
+        assert_eq!(ctx.rules(), expected);
+
         // A direct-only host returns an empty page, exclusively on a paired auth lane.
         for (lane, peer, allowed) in [
             (IrohLane::Auth, peer_hex.as_str(), true),
@@ -1607,6 +1698,7 @@ mod tests {
         ));
         assert!(!ctx.shell_sessions.lock().unwrap().contains_key("sh-auth"));
 
+        let (_agent, _messages) = ctx.agent.register();
         out.clear();
         handle_lane_message(
             &ctx,
@@ -1631,5 +1723,15 @@ mod tests {
                 .map(String::as_str),
             Some(peer_hex.as_str())
         );
+        handle_lane_message(
+            &ctx,
+            IrohLane::Stream,
+            &peer_hex,
+            &mut ReplySink::Buffer(&mut out),
+            IrohMessage::ShellClose { session_id: "sh-stream".into() },
+        ).await.unwrap();
+        assert!(owns_shell_session(&ctx, "sh-stream", &peer_hex));
+        forward_shell_output(&ctx, "sh-stream".into(), String::new(), Some(137));
+        assert!(!owns_shell_session(&ctx, "sh-stream", &peer_hex));
     }
 }

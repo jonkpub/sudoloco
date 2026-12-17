@@ -14,6 +14,7 @@
 //!   passkey, offline with no reachable wake), the PAM helper is answered
 //!   immediately so local fallback auth happens without a 60s hang.
 
+pub mod admin;
 pub mod agent;
 pub mod decision;
 pub mod iroh_node;
@@ -135,6 +136,8 @@ pub struct Ctx {
     pub peers: Arc<iroh_node::PeerRegistry>,
     /// Peers connected specifically over `/sudo-touch/stream/1`.
     pub stream_peers: Arc<iroh_node::PeerRegistry>,
+    /// One listener per connection, including vault and superseded lanes.
+    pub(crate) revocations: tokio::sync::broadcast::Sender<String>,
     /// Short-lived WebAuthn unlock sessions for `/sudo-touch/vault/1`.
     pub vault_sessions: Arc<iroh_node::VaultSessions>,
     pub pending: Arc<Mutex<HashMap<String, decision::PendingEntry>>>,
@@ -178,6 +181,7 @@ impl Ctx {
             state: Arc::new(Mutex::new(st)),
             peers: Arc::new(iroh_node::PeerRegistry::new()),
             stream_peers: Arc::new(iroh_node::PeerRegistry::new()),
+            revocations: tokio::sync::broadcast::channel(64).0,
             vault_sessions: Arc::new(iroh_node::VaultSessions::new(DEFAULT_VAULT_TTL)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             agent: Arc::new(agent::AgentBus::new()),
@@ -232,14 +236,27 @@ impl Ctx {
     /// Persist the current state back to disk (tiny JSON write; call after any
     /// mutation that must survive restarts).
     pub fn persist_state(&self) -> anyhow::Result<()> {
-        self.persist_fields(false)
+        self.persist_fields()
     }
 
-    fn change_delivery(&self, change: sudo_touch_protocol::DeliveryChange) -> anyhow::Result<NotificationRules> {
+    fn change_delivery(&self, node: &str, change: sudo_touch_protocol::DeliveryChange) -> anyhow::Result<NotificationRules> {
+        let policy = matches!(change, sudo_touch_protocol::DeliveryChange::Policy { .. });
+        let authorized = |s: &state::State| s.find_peer(node).is_some_and(|p| {
+            p.capabilities.can_sudo && (!policy || (
+                p.webauthn_cred_id.as_ref().is_some_and(|id| !id.trim().is_empty()) &&
+                p.webauthn_pubkey_b64.as_deref().is_some_and(|key| webauthn::parse_passkey_pubkey(key).is_ok()) &&
+                std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() != Ok("1")
+            ))
+        });
+        anyhow::ensure!(authorized(&self.state.lock().unwrap()), "permission denied");
+        if let sudo_touch_protocol::DeliveryChange::Policy { script: Some(script), .. } = &change {
+            sudo_touch_policy::validate_policy(script)?;
+        }
         let mut st = self.state.lock().unwrap();
         let _guard = state_lock(&self.state_path)?;
         let mut current = state::State::load(&self.state_path)?;
         anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+        anyhow::ensure!(authorized(&current) && authorized(&st), "device no longer authorized");
         anyhow::ensure!(change.apply(&mut current.rules), "invalid delivery preference");
         current.save(&self.state_path)?;
         st.rules = current.rules;
@@ -247,7 +264,22 @@ impl Ctx {
         Ok(st.rules.clone())
     }
 
-    fn persist_fields(&self, update_rules: bool) -> anyhow::Result<()> {
+    // A worker refresh can change preferences, but never replace the local
+    // policy. Publish only the durable result after a successful write.
+    fn save_worker_rules(&self, mut rules: NotificationRules) -> anyhow::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        let _guard = state_lock(&self.state_path)?;
+        let mut current = state::State::load(&self.state_path)?;
+        anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+        rules.policy_script = current.rules.policy_script;
+        current.rules = rules;
+        current.save(&self.state_path)?;
+        st.rules = current.rules;
+        self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
+        Ok(())
+    }
+
+    fn persist_fields(&self) -> anyhow::Result<()> {
         let mut st = self.state.lock().unwrap();
         let _guard = state_lock(&self.state_path)?;
         if self.state_path.try_exists()? {
@@ -255,7 +287,7 @@ impl Ctx {
             anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
             st.active_pairing_token = current.active_pairing_token;
             st.disarmed = current.disarmed;
-            if !update_rules { st.rules = current.rules; }
+            st.rules = current.rules;
         }
         st.save(&self.state_path)
     }
@@ -304,6 +336,7 @@ impl Ctx {
             state: base.state.clone(),
             peers: base.peers.clone(),
             stream_peers: base.stream_peers.clone(),
+            revocations: base.revocations.clone(),
             vault_sessions: base.vault_sessions.clone(),
             pending: base.pending.clone(),
             agent: base.agent.clone(),

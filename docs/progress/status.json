@@ -1,0 +1,830 @@
+{
+  "updated": "2026-12-17",
+  "milestones": [
+    {
+      "id": "identity",
+      "title": "Machine identity and pairing",
+      "state": "partial",
+      "goal": "Enroll one Linux machine with a short-lived invitation. Pairing identifies a device. Each interface then needs its own expiring grant.",
+      "evidence": "Hosted mobile Chromium used QR, paste or private network invitation to enroll one virtual credential for Activity and temporary Linux. Activity-only credentials stayed restricted. Installed iPhone verification and independent service grants remain open.",
+      "accept": "Pair a real iPhone PWA to a remote guest via QR and WebAuthn. Reject reused invitations and deny every service without an explicit grant."
+    },
+    {
+      "id": "terminal",
+      "title": "Independent and detachable terminals",
+      "state": "partial",
+      "goal": "Support separate PTYs and a shared PTY with multiple observers. Give one controller a time-limited input lease.",
+      "evidence": "The hosted baseline retained one boot on immediate reload. The new local build ran two independent shells, reattached to a completed job at the original PID and rejected observer writes. A stale shell ID requires a deliberate new selection.",
+      "accept": "Run two shells with distinct working directories, detach one during a job and reattach from a second device. Restore scrollback, negotiate resize and reject input from observers."
+    },
+    {
+      "id": "files",
+      "title": "Structured filesystem access",
+      "state": "partial",
+      "goal": "Let a phone browse a project using paths, file metadata and contents from the same Linux instance as the terminal.",
+      "evidence": "Mobile browsers read a real terminal-created file from the hosted guest. Files lists /root and reads small UTF-8 files. Write access currently uses the shell.",
+      "accept": "Expose the structured list to a paired device. Verify safe writes, conflict handling and denial outside the workspace."
+    },
+    {
+      "id": "events",
+      "title": "Processes, logs and events",
+      "state": "partial",
+      "goal": "Subscribe to process statistics, task progress, incremental logs and file changes without opening a desktop.",
+      "evidence": "One cloud VM returned PID 1 and both running shell PIDs from /proc. The Mac reports artifact progress as Tasks comments. Resumable subscriptions are still pending.",
+      "accept": "Inspect a live process and resource usage. Disconnect and recover events from a cursor. Check redaction and stop delivery when read authority expires."
+    },
+    {
+      "id": "policy",
+      "title": "PsychoScript at every interface",
+      "state": "partial",
+      "goal": "Build policy checks alongside every service. Bound grants by task, peer, operation, resource, time and quantity. Keep agent processes isolated from personal files and secrets.",
+      "evidence": "Local workerd and real Unkernel rejected unauthorized input, socket replay and cross-machine reuse. The host closed four sockets on removal. Both shells still run as guest root. Native artifact peers enforce policy separately.",
+      "accept": "Exercise allow, deny, ask, expiry and revocation per service. Confirm that an agent shell cannot exceed its filesystem or network bounds through Linux itself."
+    },
+    {
+      "id": "lifecycle",
+      "title": "Background work and checkpoints",
+      "state": "partial",
+      "goal": "Keep jobs independent of viewers and persist enough state to recover after interruption. Distinguish a disconnected machine from a stopped process.",
+      "evidence": "SQLite volume data survived a Worker redeploy and changed object instances. Active Linux process memory and terminal sessions have no proven recovery path yet.",
+      "accept": "Close every viewer, interrupt the host, then restore a compatible checkpoint or explicitly report lost execution. Verify that recovery cannot duplicate side effects or credentials."
+    },
+    {
+      "id": "display",
+      "title": "Optional wland desktop",
+      "state": "planned",
+      "goal": "Launch a graphical interface on demand over the same filesystem and process tree. Keep headless tasks independent of the compositor.",
+      "evidence": "Remote Linux checks ran headlessly. Existing Live Peek provides a separate foundation for display access.",
+      "accept": "Attach a display, see a file created from a phone, detach, and confirm the underlying job continues. Verify zero display frames with no authorized viewer."
+    },
+    {
+      "id": "surfaces",
+      "title": "Window streaming and multiple viewers",
+      "state": "planned",
+      "goal": "Stream selected surfaces only when visual interaction helps. Optimize each viewer independently and isolate audio, capture and input permissions.",
+      "evidence": "Deferred until the headless machine services and basic display lifecycle work together.",
+      "accept": "Show one authorized window to two viewers at different resolutions. Verify that hidden surfaces stay private and that only the lease holder can send input."
+    }
+  ],
+  "checks": [
+    {
+      "id": "pair-reuse",
+      "title": "Original card table and scanner",
+      "scope": "Rune · Mobile Chromium and WebKit",
+      "state": "verified",
+      "evidence": "Hosted Chromium passed the Rune QR, Paste and Connect, secure field paste and private network flows. The tests used synthetic QR camera and clipboard data and a virtual authenticator. Earlier 320 and 390 px tests covered empty or denied clipboard reads. Removing just the test credential denied its session.",
+      "accept": "Confirm focus, camera permission, scan and passkey approval on the installed physical iPhone."
+    },
+    {
+      "id": "agent-access",
+      "title": "Agent requests in Activity",
+      "scope": "Rune · WebAuthn · Worker",
+      "state": "partial",
+      "evidence": "A signed preview adapter requested one digest. Hosted Chromium registered a virtual passkey and approved the exact revision. A verified receipt matched the expected SHA-256 result. Local tests rejected bearer-only approval, altered requests and replay.",
+      "accept": "Verify the installed iPhone and extend the boundary to provider-specific delegated actions. Keep third-party passwords and session cookies out of agent messages."
+    },
+    {
+      "id": "interactive",
+      "title": "Pair, type, browse",
+      "state": "partial",
+      "scope": "iPhone PWA · Remote machine",
+      "accept": "Verify on an installed physical iPhone. Create a file in Terminal, open the same file in Files, reconnect and confirm the boot ID.",
+      "evidence": "Mobile Chromium on the hosted preview used one virtual passkey for Activity and the remote Linux guest. A terminal-created file remained readable in Files after reload with the same boot ID. Returning to Activity reused the session. Logout required a fresh sign-in. Removal returned 401 on reuse. Physical iPhone remains unverified."
+    },
+    {
+      "id": "headless",
+      "title": "Two terminals, one machine",
+      "scope": "Cloudflare · headless Linux",
+      "state": "verified",
+      "evidence": "One VM ran two shell processes. After PTY takeover, the writer created hello.txt. The reader inspected it through the same filesystem. The host listed both processes and rejected a prohibited write. No display was started.",
+      "accept": "Pair separate devices, restore scrollback after disconnect and enforce guest operating-system isolation."
+    },
+    {
+      "id": "cloud",
+      "title": "Concurrent cloud Linux guests",
+      "state": "verified",
+      "scope": "Cloudflare · Unkernel",
+      "evidence": "Two different Cloudflare objects each booted a headless 64 MiB Linux 7.3.8+ aarch64 VM. Both reached a rendezvous after reading their mounts and before either could commit. No custom kernel compilation was required.",
+      "accept": "Measure repeated cold boots and recovery after interruption. Initial requests during deployment sometimes failed. Runtime continuity across requests remains open."
+    },
+    {
+      "id": "shared",
+      "title": "Shared persistent volume",
+      "state": "verified",
+      "scope": "SQLite · Durable Object RPC",
+      "evidence": "Two remote guests read the same revision and distinct private inputs. Each proposed its own update through a mounted output file. The shared SQLite volume accepted one, rejected the stale write, and both guests read the winner. A separate test verified persistence across redeploy and denial after detach.",
+      "accept": "Extend the single-record adapter to multi-file storage with quotas and cleanup. There is no coherent shared RAM or automatically synchronized writable disk."
+    },
+    {
+      "id": "iroh",
+      "title": "Authenticated cloud host exchange",
+      "state": "verified",
+      "scope": "iroh · Remote",
+      "evidence": "Each remote Durable Object booted Linux and opened an ephemeral iroh endpoint. The hosts signaled public IDs via Durable Object RPC and exchanged hello and ack over the n0 relay. Both guests read their received value. Three consecutive repeat runs passed after an initial HTTP 500.",
+      "accept": "Verify a fresh guest-created payload across pinned endpoints. Reject unexpected peers and replay. Then enroll stable node identities and confirm reconnect."
+    },
+    {
+      "id": "blobs",
+      "title": "Signed artifact delivery",
+      "state": "verified",
+      "scope": "iroh-blobs · Native loopback",
+      "evidence": "Two native processes transferred 33 MiB plus one byte in ordered windows with a pause after 8 MiB. A separate run revoked the transfer after the first window. BLAKE3, receipt signatures and a single-use ledger guard publication.",
+      "accept": "Repeat on separate physical machines. Measure multi-gigabyte transfer and interruption recovery before claiming support at that scale."
+    },
+    {
+      "id": "guest",
+      "title": "Verified browser guest handoff",
+      "state": "verified",
+      "scope": "Mac · Chromium · Unkernel",
+      "evidence": "A native host passed a 4 MiB artifact to a disposable Alpine guest. Linux verified SHA-256 before the receiver signed. The Mac task was tracked remotely and approved via the reviewer API.",
+      "accept": "Move the iroh endpoint into the browser host and repeat with a physical iPhone reviewer."
+    },
+    {
+      "id": "planning",
+      "title": "Distributed planning and execution",
+      "state": "partial",
+      "scope": "Agents · Workers · Cloud",
+      "evidence": "An OpenCode plan backed by Codex ran the same digest across three Workers, browser Linux, Mac, Azure and Oracle. A Grok Bot plan matched three Workers through a manual handoff. These were bounded sample checks. The temporary cloud jobs ended.",
+      "accept": "Run a project change and tests on independently enrolled machines. Show a human comment changing the plan, scoped approval and an auditable result. Verify automated agent connections separately."
+    },
+    {
+      "id": "phone",
+      "title": "Physical phone and Linux workstation",
+      "state": "blocked",
+      "scope": "Hardware · End to end",
+      "evidence": "WebKit exercised Activity and Machine in the same PWA. The physical iPhone and personal Linux workstation still need a paired run.",
+      "accept": "Use the installed iPhone PWA to pair, review and revoke an actual operation against the enrolled workstation."
+    },
+    {
+      "id": "device-auth",
+      "title": "Credential isolation and removal",
+      "state": "verified",
+      "scope": "Local workerd · SQLite · Access review",
+      "evidence": "Seven tests passed. Independent invitations expire and only one of two concurrent redemptions succeeds. Device IDs differ across credentials and persist on sign-in. Removing one credential invalidates all its sessions and outstanding proofs. A legacy reviewer cannot attach. The unbound host fails closed.",
+      "accept": "Repeat with live service grants. Deny an observer write and cross-machine reuse. Check revocation during an active session."
+    },
+    {
+      "id": "audit-access",
+      "title": "App audit · Pairing and host policy",
+      "state": "partial",
+      "scope": "A01–A04 · R01–R05 · Transport and Notifications · Integration review",
+      "evidence": "A02 documents the embedded demo boundary. R02 and R05 passed draft and host control checks. A01, R01 and R03 have local checks. A03 covers local forgetting and host CLI revocation separately. The preview does not prove production pairing or PAM.",
+      "accept": "Test interrupted pairing and decision retry, host policy rejection and persistence, then remote removal. A04 and R04 require a physical iPhone and a disposable Linux host with fallback login."
+    },
+    {
+      "id": "audit-push",
+      "title": "App audit · Delivery and notification recovery",
+      "state": "partial",
+      "scope": "N01–N06 · Notifications · Device QA",
+      "evidence": "N01, N03 and N05 passed registration failure, badge restart and scanner fallback tests. N02 and N04 have browser coverage. N06 awaits installed-device delivery.",
+      "accept": "After A04, test opt-in after restart, correct client routing after unlock, secondary hosts, locked-phone delivery and revocation."
+    },
+    {
+      "id": "audit-shell",
+      "title": "App audit · Environments, grants and Live Peek",
+      "state": "partial",
+      "scope": "S01–S07 · Transport · Access review",
+      "evidence": "S01, S02 and S04 have local shell and sandbox checks. S03, S05, S06 and S07 still need lifecycle integration, endpoint file enforcement, scoped secret resolution and multi-host observation. Temporary Linux in the preview is a separate path.",
+      "accept": "Test disconnect, Stop confirmation and failure reporting on a paired host. Check independent environments, deny cross-environment access and verify two live windows and input release."
+    },
+    {
+      "id": "audit-web",
+      "title": "Website audit · Navigation and setup",
+      "state": "verified",
+      "scope": "W01–W06 · Site · Prior browser QA",
+      "evidence": "Recorded Chromium and WebKit checks covered keyboard release, deferred mobile boot, feature routes, menu focus, setup links and exploration. Desktop paste-to-QR took 7.33 and 10.38 seconds. The landing-page demo uses an embedded phone.",
+      "accept": "Recheck the six routes and measure cold and cached QR latency after the next website build. Physical pairing is tracked independently."
+    },
+    {
+      "id": "local-pty",
+      "title": "Reattach to the selected shell",
+      "state": "verified",
+      "scope": "Local Unkernel and PsychoScript · Terminal team · Independent QA",
+      "evidence": "Two Linux shells kept separate directories and environment variables. A detached job completed and reattached at the original PID. Three viewers shared one shell. Observer writes, resize, oversize input and stale writes failed. An independent test found stale reconnects silently selecting another shell. The fix returned no shell, writer lease or history for unknown IDs.",
+      "accept": "Repeat on the hosted preview across network loss. Confirm shell ID, PID, scrollback and boot ID after reconnect. Test process loss during eviction separately."
+    },
+    {
+      "id": "local-grants",
+      "title": "Machine service permissions and control",
+      "state": "verified",
+      "scope": "Local workerd · Unkernel · Synthetic ES256 · Independent QA",
+      "evidence": "The coordinator issued signed grants through a service binding. Terminal and Files shared one guest. A files-only viewer received no terminal data. Observer input, wrong origin, wrong machine and ticket reuse failed. A second login did not inherit a fresh control approval. After handoff the old writer lost input. Credential removal closed four live sockets and invalidated an unredeemed ticket.",
+      "accept": "Repeat with separate deployed Workers and a physical device. Guest root remains broad. These interface checks do not isolate unrestricted shells from personal data."
+    },
+    {
+      "id": "node-registry",
+      "title": "Authenticated node enrollment, resources and selection",
+      "state": "verified",
+      "scope": "Local Node · SQLite · Ed25519 · Worker router",
+      "evidence": "Three suites in worker/mesh/test/nodes.test.mjs passed alongside existing agent, device and dispatch-clock tests (9/9). One-use owner invitations enrolled durable 64-hex Ed25519 iroh identities, rejected reused invitations, replayed nonces, unregistered peers and key mismatches, and blocked revoked nodes. Resource advertisements expired to stale after their TTL and were excluded from scheduling. The selector ranked candidates by locality, cost, policy tags and CPU/memory/GPU capacity and bound auto-selected workflow tasks or failed closed with HTTP 409.",
+      "accept": "Exercise the same enrollment, check-in and selection endpoints against a deployed Worker with a live iroh peer over a relay and verify real task claim and completion."
+    }
+  ],
+  "requirements": [
+    {
+      "id": "FR-001",
+      "title": "Create and persist user objectives",
+      "state": "verified",
+      "scope": "P0 · Coordinator",
+      "evidence": "The owner API saves an objective and its validated plan in SQLite. Local restart tests recovered the workflow.",
+      "accept": "Repeat from a phone with a newly entered objective and restore it after restart.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-002",
+      "title": "Decompose an objective into tasks",
+      "state": "partial",
+      "scope": "P0 · Planning · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "OpenCode with Codex proposed titles, order and dependencies. The adapter fixed the nodes, operation and sample input.",
+      "accept": "Turn a project request into validated inspection, edit and test tasks.",
+      "check": "planning",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-003",
+      "title": "Keep an independent record for each task",
+      "state": "verified",
+      "scope": "P0 · TaskDO",
+      "evidence": "Each task has a versioned SQLite mirror with its events. Local tests recovered task records across restart.",
+      "accept": "Exercise delayed and failed updates during a hosted restart.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-004",
+      "title": "Execute dependent and parallel tasks",
+      "state": "verified",
+      "scope": "P0 · Scheduling",
+      "evidence": "A baseline digest released parallel Worker tasks. Tests checked their ordering and blocked dependent work after denial.",
+      "accept": "Repeat with different operations and compare the combined result.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-005",
+      "title": "Register authenticated iroh nodes",
+      "state": "partial",
+      "scope": "P0 · Identity · 01 In progress · Transport team · Review by Terminal team · Start with the two-host iroh probe and pinned IDs",
+      "evidence": "Two cloud hosts exchanged authenticated messages with ephemeral iroh identities. NodeRegistryDO now implements one-use owner invitations, Ed25519 durable EndpointId enrollment, signed reconnect check-ins, replay fencing and revocation in SQLite, verified locally in worker/mesh/test/nodes.test.mjs.",
+      "accept": "Enroll a durable endpoint against a deployed Worker, reconnect it over a live relay and reject an unregistered peer.",
+      "check": "node-registry",
+      "assignment": "01 In progress",
+      "owner": "Transport team",
+      "verifier": "Terminal team",
+      "depends": "Start with the two-host iroh probe and pinned IDs"
+    },
+    {
+      "id": "FR-006",
+      "title": "Advertise resources and availability",
+      "state": "partial",
+      "scope": "P0 · Registry · 02 Queued · Registry team · Review by Access review · After authenticated enrollment, reject stale resources before scheduling",
+      "evidence": "Signed node check-ins now advertise CPU, memory, available memory, GPU inventory, supported operations, locality, cost tier and bounded TTLs in NodeRegistryDO. Expired advertisements are marked stale and excluded from scheduling in local SQLite and router tests.",
+      "accept": "Publish live resource limits from an enrolled remote host and confirm stale advertisements are rejected on a deployed Worker.",
+      "check": "node-registry",
+      "assignment": "02 Queued",
+      "owner": "Registry team",
+      "verifier": "Access review",
+      "depends": "After authenticated enrollment, reject stale resources before scheduling"
+    },
+    {
+      "id": "FR-007",
+      "title": "Select eligible execution nodes",
+      "state": "partial",
+      "scope": "P0 · Scheduling · 02 Queued · Registry team · Review by Access review · After authenticated enrollment, reject stale resources before scheduling",
+      "evidence": "NodeRegistryDO and POST /v1/workflows now support eligible node selection by capacity, GPU, policy tags, locality, cost ceiling and freshness, failing closed with HTTP 409 when no online node qualifies. Verified locally in worker/mesh/test/nodes.test.mjs.",
+      "accept": "Schedule a multi-host workflow across independently enrolled online nodes and confirm stale or over-budget nodes are rejected.",
+      "check": "node-registry",
+      "assignment": "02 Queued",
+      "owner": "Registry team",
+      "verifier": "Access review",
+      "depends": "After authenticated enrollment, reject stale resources before scheduling"
+    },
+    {
+      "id": "FR-008",
+      "title": "Evaluate PsychoScript before protected work",
+      "state": "partial",
+      "scope": "P0 · Policy · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "The remote host denied a restricted file write. Native blob peers evaluate policy separately. Coverage varies by service.",
+      "accept": "Exercise allow, deny, ask and policy failure before every protected operation.",
+      "check": "headless",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-009",
+      "title": "Issue signed, scoped capabilities",
+      "state": "partial",
+      "scope": "P0 · Grants · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "The coordinator signs digest, transfer and preview machine grants. Local machine grants bound the credential, session, action, authorized interfaces, expiry and nonce. General task and delegation lineage remain open.",
+      "accept": "Bind grants to authenticated principals, resources, policy revisions and delegation limits.",
+      "check": "local-grants",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-010",
+      "title": "Enforce capabilities at the executor",
+      "state": "partial",
+      "scope": "P0 · Execution · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "Local workerd enforced scoped read, write, session and replay checks on a live guest. Native endpoints validate transfers. Both operator shells remain guest root, so Linux isolation is pending.",
+      "accept": "Deny wrong peers, stale grants and access outside the workspace at every executor.",
+      "check": "local-grants",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-011",
+      "title": "Pair by QR and approve with WebAuthn",
+      "state": "partial",
+      "scope": "P0 · Enrollment · 01 Hardware check · Device QA · Review by Integration · Needs a physical iPhone, then an enrolled Linux peer for a separate native test",
+      "evidence": "The hosted preview passed QR, clipboard, manual entry and private network invitation checks in Chromium. One virtual credential opened Activity, Terminal and Files. Local WebKit used a Chromium authenticator. Legacy reviewer credentials stayed Activity-only.",
+      "accept": "Complete machine enrollment and an approved action on the installed iPhone PWA.",
+      "check": "pair-reuse",
+      "assignment": "01 Hardware check",
+      "owner": "Device QA",
+      "verifier": "Integration",
+      "depends": "Needs a physical iPhone, then an enrolled Linux peer for a separate native test"
+    },
+    {
+      "id": "FR-012",
+      "title": "Display live task progress",
+      "state": "partial",
+      "scope": "P0 · Activity · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "Activity polls task revisions. A Mac transfer published progress as comments. Structured resumable events remain open.",
+      "accept": "Track an active job across reconnect and label stale progress clearly.",
+      "check": "agent-access",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-013",
+      "title": "Display authorized terminal output",
+      "state": "partial",
+      "scope": "P0 · Terminal · 01 In progress · Terminal team · Review by Independent QA · Read-only output depends on separate input and output grants",
+      "evidence": "Local workerd and real Unkernel enforced independent terminal output, input and file grants. Observer input failed and a Files-only viewer received no terminal history.",
+      "accept": "Verify separate readers and writers over a hosted device connection and stop output on expiry.",
+      "check": "local-grants",
+      "assignment": "01 In progress",
+      "owner": "Terminal team",
+      "verifier": "Independent QA",
+      "depends": "Read-only output depends on separate input and output grants"
+    },
+    {
+      "id": "FR-014",
+      "title": "Receive human comments during execution",
+      "state": "partial",
+      "scope": "P0 · Intervention · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "Mobile comments persisted and queued work returned to review. An active transfer recorded progress through the same API.",
+      "accept": "Send a human instruction during execution and verify that the agent revises its next step.",
+      "check": "agent-access",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-015",
+      "title": "Approve or deny pending operations",
+      "state": "verified",
+      "scope": "P0 · Decisions",
+      "evidence": "Mobile browser tests approved and denied digests. A signed adapter request required a fresh passkey assertion for its exact revision.",
+      "accept": "Repeat with the installed iPhone and a provider-specific action.",
+      "check": "agent-access"
+    },
+    {
+      "id": "FR-016",
+      "title": "Cancel tasks and revoke descendant grants",
+      "state": "partial",
+      "scope": "P0 · Revocation · 03 Queued · Orchestration team · Review by Access review · Capture cancellation acknowledgments and recovery evidence during a real workflow",
+      "evidence": "Cancellation blocks dependent work and late results. A running process can remain unconfirmed.",
+      "accept": "Revoke nested grants, obtain executor acknowledgments and report unreachable descendants.",
+      "check": "blobs",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Access review",
+      "depends": "Capture cancellation acknowledgments and recovery evidence during a real workflow"
+    },
+    {
+      "id": "FR-017",
+      "title": "Launch browser-hosted Unkernel Linux",
+      "state": "verified",
+      "scope": "P0 · Browser",
+      "evidence": "Chromium booted a disposable Alpine guest and Linux verified a 4 MiB artifact.",
+      "accept": "Measure cold and cached launch times on more devices.",
+      "check": "guest"
+    },
+    {
+      "id": "FR-018",
+      "title": "Attach to an existing terminal",
+      "state": "verified",
+      "scope": "P0 · Terminal",
+      "evidence": "A hosted proof reattached to a live PTY. In a separate local VM test a detached job finished on the original PID. Reattaching restored history. An unknown ID returned no shell or history after the stale-ID fix.",
+      "accept": "Exercise reattachment from a second device with restored history and resize.",
+      "check": "local-pty"
+    },
+    {
+      "id": "FR-019",
+      "title": "Transfer one authorized blob",
+      "state": "verified",
+      "scope": "P0 · Native loopback",
+      "evidence": "Two native iroh-blobs processes sent one approved artifact in bounded windows. The largest tested payload was 33 MiB plus one byte.",
+      "accept": "Repeat across separate enrolled machines with a physical phone reviewer.",
+      "check": "blobs"
+    },
+    {
+      "id": "FR-020",
+      "title": "Verify the artifact and consume its grant",
+      "state": "verified",
+      "scope": "P0 · Integrity",
+      "evidence": "The native ledger checked BLAKE3 and a signed receipt before publication. The Worker fixture rejected a second claim.",
+      "accept": "Interrupt receipt delivery and confirm recovery publishes at most one copy.",
+      "check": "blobs"
+    },
+    {
+      "id": "FR-021",
+      "title": "Persist auditable execution history",
+      "state": "partial",
+      "scope": "P0 · History · 03 Queued · Orchestration team · Review by Access review · Capture cancellation acknowledgments and recovery evidence during a real workflow",
+      "evidence": "SQLite records task revisions, actors and decisions. Preview events are plaintext and lack an independently verifiable history chain.",
+      "accept": "Recover and verify a redacted history and detect a changed event.",
+      "check": "planning",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Access review",
+      "depends": "Capture cancellation acknowledgments and recovery evidence during a real workflow"
+    },
+    {
+      "id": "FR-022",
+      "title": "Hand control between a human and agent",
+      "state": "partial",
+      "scope": "P0 · Control · 04 Queued · Terminal team · Review by Access review · Requires separate observers and writers plus agent pause and resume",
+      "evidence": "Local exclusive control and expiry passed with two viewers. Only one simultaneous claimant won. A fresh proof allowed explicit handover and the old writer lost input. Agent pause, context refresh and return remain open.",
+      "accept": "Pause agent input, give the user control and refresh agent context on return.",
+      "check": "local-grants",
+      "assignment": "04 Queued",
+      "owner": "Terminal team",
+      "verifier": "Access review",
+      "depends": "Requires separate observers and writers plus agent pause and resume"
+    },
+    {
+      "id": "FR-023",
+      "title": "Observe a graphical desktop",
+      "state": "partial",
+      "scope": "P0 · Live Peek · 05 Queued · Display team · Review by Integration · After headless reconnect and independent authorization",
+      "evidence": "Live Peek supports native host viewing. The shared remote VM tests ran headlessly.",
+      "accept": "Attach a viewer to the same VM, see a terminal-created file and stop frames on detach.",
+      "check": "interactive",
+      "assignment": "05 Queued",
+      "owner": "Display team",
+      "verifier": "Integration",
+      "depends": "After headless reconnect and independent authorization"
+    },
+    {
+      "id": "FR-024",
+      "title": "Send remote keyboard, pointer and touch input",
+      "state": "partial",
+      "scope": "P1 · Remote input · Deferred · Display team · Review by Device QA · After FR-023 and input leases",
+      "evidence": "Live Peek defines input events. The mobile guest controls a terminal, with no attached graphical session.",
+      "accept": "Verify input ownership, touch mapping and immediate release on disconnect.",
+      "assignment": "Deferred",
+      "owner": "Display team",
+      "verifier": "Device QA",
+      "depends": "After FR-023 and input leases"
+    },
+    {
+      "id": "FR-025",
+      "title": "Host an iroh-compatible relay on Cloudflare",
+      "state": "planned",
+      "scope": "P1 · Transport · Deferred · Transport team · Review by Access review · After enrolled iroh endpoints pass interception and replay tests",
+      "evidence": "Cloud hosts used Durable Object RPC for discovery and the n0 relay for iroh traffic.",
+      "accept": "Test native and browser clients through a Cloudflare relay with authenticated admission.",
+      "check": "iroh",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Access review",
+      "depends": "After enrolled iroh endpoints pass interception and replay tests"
+    },
+    {
+      "id": "FR-026",
+      "title": "Provision authorized cloud compute",
+      "state": "partial",
+      "scope": "P1 · Cloud · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "Short Azure and Oracle jobs ran bounded digest checks. Operators handled resource creation and cleanup.",
+      "accept": "Bind allocation, deadline and teardown to an approved task and verify cleanup on failure.",
+      "check": "planning",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-027",
+      "title": "Enforce resource and spending budgets",
+      "state": "planned",
+      "scope": "P1 · Budgets · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "Fixed task, payload and lease limits exist. Workflow cost accounting and aggregate budget enforcement remain open.",
+      "accept": "Block an over-budget allocation and require approval before increasing the limit.",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-028",
+      "title": "Schedule work on eligible GPUs",
+      "state": "planned",
+      "scope": "P1 · Scheduling · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "The planner uses named endpoints without GPU discovery or memory matching.",
+      "accept": "Match GPU and memory needs to an eligible node and reject paid fallback without approval.",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-029",
+      "title": "Run speculative branches in parallel",
+      "state": "planned",
+      "scope": "P1 · Forks · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "Current parallel tasks have explicit dependencies. They do not compete from a shared starting revision.",
+      "accept": "Compare two isolated variants, select one and retire the other without external side effects.",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-030",
+      "title": "Fork isolated writable workspaces",
+      "state": "planned",
+      "scope": "P1 · Workspaces · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "Cloud guests read private inputs and a shared revision. Independent writable forks have not been demonstrated.",
+      "accept": "Fork a baseline twice, isolate edits and exclude inherited credentials and identities.",
+      "check": "shared",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-031",
+      "title": "Resume interrupted artifact transfers",
+      "state": "partial",
+      "scope": "P1 · Transfers · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "A native transfer paused after 8 MiB and resumed on the same connection. Loss of the connection still ends the attempt.",
+      "accept": "Reconnect and request only verified missing ranges within the original grant.",
+      "check": "blobs",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-032",
+      "title": "Visualize the compute mesh",
+      "state": "planned",
+      "scope": "P1 · Mesh · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "Activity exposes node status and transfer details. An interactive view of live links and grants remains open.",
+      "accept": "Select a link, inspect its purpose, progress and expiry, then revoke it.",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-033",
+      "title": "Persist browser-local guest workspaces",
+      "state": "planned",
+      "scope": "P1 · Browser storage · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "The browser guest is disposable. Cloud SQLite volume persistence was tested separately.",
+      "accept": "Restore browser workspace files after a cold launch and verify deletion and quota behavior.",
+      "check": "shared",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-034",
+      "title": "Expose application-specific structured interfaces",
+      "state": "partial",
+      "scope": "P1 · Machine services · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "Files displays guest directory entries and small text files without a desktop. The host also inspected process IDs.",
+      "accept": "Add scoped process, log and change views with subscription recovery.",
+      "check": "interactive",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-035",
+      "title": "Encrypt VM checkpoints",
+      "state": "planned",
+      "scope": "P2 · Recovery · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "Persisted SQLite records contain volume data. No encrypted checkpoint of running Linux has been verified.",
+      "accept": "Capture a compatible encrypted checkpoint, exclude secrets and reject tampering.",
+      "check": "shared",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-036",
+      "title": "Restore environments on compatible nodes",
+      "state": "planned",
+      "scope": "P2 · Portability · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "Immediate reconnect reused a live guest. Restoring execution on another host remains open.",
+      "accept": "Restore a compatible checkpoint elsewhere without reusing identities or duplicating work.",
+      "check": "interactive",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-037",
+      "title": "Run independent graphical sessions",
+      "state": "planned",
+      "scope": "P2 · Display · Deferred · Display team · Review by Device QA · After FR-023 and input leases",
+      "evidence": "Multiple PTYs shared one guest. Independent desktop sessions have yet to be tested.",
+      "accept": "Attach two desktops with separate input and display state to the same machine.",
+      "check": "headless",
+      "assignment": "Deferred",
+      "owner": "Display team",
+      "verifier": "Device QA",
+      "depends": "After FR-023 and input leases"
+    },
+    {
+      "id": "FR-038",
+      "title": "Share resources across an organization",
+      "state": "planned",
+      "scope": "P2 · Teams · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "The preview has a single workspace owner. Enrolled reviewers see the entire workspace.",
+      "accept": "Restrict another member to one resource and verify revocation and audit isolation.",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    },
+    {
+      "id": "FR-039",
+      "title": "Load external policy bundles and templates",
+      "state": "planned",
+      "scope": "P2 · Policy · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "The preview evaluates bounded local rules. External bundle distribution and version management remain open.",
+      "accept": "Verify bundle provenance, pin a version and reject invalid updates with a safe rollback.",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    },
+    {
+      "id": "FR-040",
+      "title": "Attest executor identity in hardware",
+      "state": "planned",
+      "scope": "P2 · Attestation · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "Signed receipts identify a signing key. Hardware identity and execution measurements remain unverified.",
+      "accept": "Validate fresh hardware evidence against an approved policy and reject replayed evidence.",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    }
+  ],
+  "changes": [
+    {
+      "id": "20261217-163218",
+      "at": "2026-12-17T16:32:18-05:00",
+      "title": "Added authenticated iroh node enrollment, resource TTLs and node selection",
+      "note": "Implemented Ed25519 node invitations, durable EndpointId enrollment, signed check-ins with resource TTLs, revocation, and policy/cost/capacity/locality selection in NodeRegistryDO and POST /v1/workflows. Local SQLite and router tests passed (9/9). Deployed Worker and live relay verification remain open.",
+      "refs": [
+        "checks/node-registry",
+        "goals/FR-005",
+        "goals/FR-006",
+        "goals/FR-007"
+      ]
+    },
+    {
+      "id": "20261216-065615",
+      "at": "2026-12-16T06:56:15-05:00",
+      "title": "Local Linux sessions and service limits passed independent checks",
+      "note": "A stale reconnect used to display another shell. It now waits for a selection. Local Unkernel passed same-PID reattachment, observer denial, scoped Files access and explicit control handover. Removing the credential closed four sockets. The combined test used a synthetic passkey. Hosted and physical verification remain separate.",
+      "refs": [
+        "checks/local-pty",
+        "checks/local-grants",
+        "goals/FR-013",
+        "goals/FR-022"
+      ]
+    },
+    {
+      "id": "20261216-064913",
+      "at": "2026-12-16T06:49:13-05:00",
+      "title": "P0 work and the app audit now have a review queue",
+      "note": "Start with terminal reconnect, separate service permissions and an authenticated guest message. Next come node selection, a real project workflow, control handover and desktop observation. Fifteen P0 goals remain open. The earlier 28 app and website checks had 12 passes, 8 pending integration tests, 5 partial items and 3 hardware blockers. Hosted QR and paste passed with virtual credentials.",
+      "refs": [
+        "goals/FR-013",
+        "goals/FR-010",
+        "goals/FR-005",
+        "checks/device-auth",
+        "checks/pair-reuse",
+        "checks/audit-access",
+        "checks/audit-push",
+        "checks/audit-shell",
+        "checks/audit-web"
+      ]
+    },
+    {
+      "id": "20261216-064309",
+      "at": "2026-12-16T06:43:09-05:00",
+      "title": "Verified the return from Linux to Activity",
+      "note": "Full Chromium passed with the service worker enabled. Sign-out invalidated the session and the same passkey signed back in. The earlier crash came from a missing badge service in the headless test shell. Physical iPhone verification remains open.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive"
+      ]
+    },
+    {
+      "id": "20261216-064102",
+      "at": "2026-12-16T06:41:02-05:00",
+      "title": "One pairing for Activity, Terminal and Files",
+      "note": "Use Paste for an empty field and Connect after entering a code. Hosted Chromium opened the same Linux guest with one passkey. Physical iPhone checks and a return-navigation issue remain open.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive",
+        "checks/pair-reuse"
+      ]
+    },
+    {
+      "id": "20261216-062127",
+      "at": "2026-12-16T06:21:27-05:00",
+      "title": "All 40 requirements now have a status",
+      "note": "Eight of 23 P0 requirements passed in the recorded test environments. Fifteen still need work. The next hardware check is pairing the installed iPhone and confirming a shared terminal and file browser.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive"
+      ]
+    },
+    {
+      "id": "pair",
+      "at": "2026-12-16T06:19:00-05:00",
+      "title": "The card scanner is back",
+      "note": "Machine and Activity now open the original Rune card table. Mobile WebKit and Chromium scanned QR pixels and accepted pasted codes. The camera and passkey were virtual. Physical iPhone testing is still open.",
+      "refs": [
+        "checks/pair-reuse",
+        "goals/FR-011"
+      ]
+    },
+    {
+      "id": "pty",
+      "at": "2026-12-16T06:12:00-05:00",
+      "title": "Fixed the terminal dropping characters",
+      "note": "A cursor report could swallow the first keystrokes. Both mobile browsers now create a file in the remote shell and read it from Files after reconnecting to the same boot.",
+      "refs": [
+        "checks/interactive",
+        "goals/FR-018"
+      ]
+    },
+    {
+      "id": "passkey",
+      "at": "2026-12-16T06:08:00-05:00",
+      "title": "Agent requests moved into Activity",
+      "note": "A signed adapter requested a single digest. A virtual passkey approved it on the hosted preview. The receipt matched an independent hash. Agent access to external accounts remains open.",
+      "refs": [
+        "checks/agent-access",
+        "goals/FR-015"
+      ]
+    },
+    {
+      "id": "guest",
+      "at": "2026-12-16T06:01:00-05:00",
+      "title": "Connected the phone UI to hosted Linux",
+      "note": "The Unkernel guest now serves one interactive shell and a structured file browser. The phone uses an authenticated WebSocket. Guest memory is temporary.",
+      "refs": [
+        "checks/interactive",
+        "plan/files"
+      ]
+    },
+    {
+      "id": "headless",
+      "at": "2026-12-16T05:51:00-05:00",
+      "title": "Two shells shared one guest",
+      "note": "A hosted Unkernel guest exposed two PTYs. A new attachment retained the writer PID and terminal. This experiment used a separate test harness.",
+      "refs": [
+        "checks/headless",
+        "plan/terminal"
+      ]
+    }
+  ],
+  "publishedAt": "2026-12-17T16:32:18-05:00"
+}

@@ -488,16 +488,10 @@ fn parse_rules_response(ctx: &Arc<Ctx>, text: &str) -> Option<NotificationRules>
 }
 
 fn apply_rules_update(ctx: &Arc<Ctx>, rules: NotificationRules) {
-    {
-        let mut state = ctx.state.lock().unwrap();
-        state.rules = rules.clone();
-    }
-    if let Err(e) = ctx.persist_fields(true) {
+    if let Err(e) = ctx.save_worker_rules(rules) {
         warn!("persisting rules update failed: {e:#}");
+        return;
     }
-    use sudo_touch_protocol::AgentIpcMessage;
-    ctx.agent
-        .broadcast(&AgentIpcMessage::RulesUpdated(rules));
     info!("notification rules updated from worker plane");
 }
 
@@ -739,6 +733,9 @@ mod tests {
     #[test]
     fn rules_response_blob_decodes_and_applies() {
         let ctx = test_ctx("rulesresp");
+        let active = Some("function evaluateSudo(c) { return 'deny'; }".to_string());
+        ctx.state.lock().unwrap().rules.policy_script = active.clone();
+        ctx.persist_state().unwrap();
 
         let rules = NotificationRules {
             forward_enabled: false,
@@ -758,6 +755,7 @@ mod tests {
 
         // Applying persists to state and notifies the agent bus.
         apply_rules_update(&ctx, decoded);
+        assert_eq!(ctx.rules().policy_script, active);
         assert!(!ctx.rules().forward_enabled);
         assert!(
             !crate::state::State::load(&ctx.state_path)

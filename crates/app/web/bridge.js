@@ -88,6 +88,7 @@
     });
   }
   function shut() {
+    if (meshEntry()) forgetReview();
     generation++;
     candidate = session = null;
     phoneToken = '';
@@ -189,6 +190,9 @@
       if (e.key === PROFILE || e.key === null) shut();
       if (e.key === 'sl.appearance') paintShell();
     });
+    // Activity and the terminal share this tab's short session. A page
+    // transition is not a sign-out. Never restore a stale feed from bfcache.
+    addEventListener('pageshow',e=>{ if(e.persisted && meshEntry()) location.reload(); });
     const leave = () => {
       if (session || vaultOpen) shut();
       else if (candidate) dialog().close();
@@ -212,6 +216,34 @@
     }
     location.reload();
   }
+  async function forgetHost(node) {
+    try {
+      const before = stored();
+      const [active,...others] = profiles();
+      if (!node || node !== active?.node) throw new Error('Profile changed');
+      const lock = lockEnabled()
+        ? (others.length ? ' Keep your App Lock passkey for the other profiles.' : ' This also turns off App Lock.')
+        : '';
+      if (!confirm('Forget ' + active.name + ' on this phone? This deletes its local pairing and draft. You will need to pair again. Host access, notification subscriptions and stored passkeys are unchanged.' + lock)) return;
+      if (before !== stored() || profiles()[0]?.node !== node) throw new Error('Profile changed');
+      // An encrypted record must always hold at least one profile. Rotate the
+      // IV and keep the existing lock key for every remaining device.
+      if (others.length) await saveProfiles(others);
+      else localStorage.removeItem(PROFILE);
+    } catch {
+      alert('Could not forget this computer. Unlock the current profile and try again.');
+      return;
+    }
+    try { sessionStorage.removeItem('sl.policy.' + node); } catch {}
+    try {
+      const key = 'sl.feed.marks.v1';
+      const marks = JSON.parse(localStorage.getItem(key) || '{}');
+      const prefix = node.length + ':' + node + ':';
+      for (const id of Object.keys(marks)) if (id.startsWith(prefix)) delete marks[id];
+      localStorage.setItem(key, JSON.stringify(marks));
+    } catch {}
+    shut();
+  }
   async function rememberHost(node, name, seed, credential, rp, auditKey) {
     const hosts = profiles().filter(h => h.node !== node);
     return saveProfiles([{node, name, seed, credential, rp, auditKey}, ...hosts]);
@@ -224,8 +256,10 @@
   async function webauthnAssert(challengeB64, node) {
     const host = profiles().find(h => h.node === node);
     if (!host) throw new Error('Pair this device first');
-    const rpId = host.rp;
-    const allow = { id: b64.dec(host.credential) };
+    return assertCredential(challengeB64, host.rp, host.credential);
+  }
+  async function assertCredential(challengeB64, rpId, credentialId) {
+    const allow = { id: b64.dec(credentialId) };
     const assertion = await navigator.credentials.get({
       publicKey: {
         challenge: b64.dec(challengeB64),
@@ -244,7 +278,7 @@
     });
   }
 
-  let phoneToken = '';
+  let phoneToken = '', phoneNode;
   function relay(path, options = {}) {
     if (!phoneToken) throw new Error('Wait for the host to connect. If this continues, check the host’s notification service.');
     const headers = new Headers(options.headers);
@@ -253,8 +287,99 @@
   }
 
   // # Web Push (blind wakes only)
+  let notifyPush, pushVersion = 0;
+  // Register before unlock so notification clicks that resume a locked PWA
+  // reach Rune once it starts. Never navigate a tab containing a draft.
+  let routeWake, pendingWake;
+  const reviewId = /^[a-zA-Z0-9_-]{1,128}$/;
+  globalThis.navigator?.serviceWorker?.addEventListener?.('message', e => {
+    if (e.data?.type !== 'review-wake') return;
+    const id = e.data.id;
+    if (typeof id !== 'string' || (id && !reviewId.test(id))) return;
+    if (routeWake) routeWake(id);
+    else pendingWake = id;
+  });
+  function watchWake(callback) {
+    routeWake = callback;
+    const fromUrl = /^#review\/([a-zA-Z0-9_-]{1,128})$/.exec(location.hash || '');
+    if (fromUrl) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+    }
+    const id = pendingWake ?? fromUrl?.[1];
+    pendingWake = undefined;
+    if (id !== undefined) queueMicrotask(() => callback(id));
+  }
+  async function readyForPush(retry = false) {
+    const service = navigator.serviceWorker;
+    let timer;
+    try {
+      // ready never rejects when the initial worker installation fails.
+      return await Promise.race([
+        (async () => {
+          if (retry && service.getRegistration && !(await service.getRegistration())) {
+            await service.register('sw.js');
+          }
+          return service.ready;
+        })(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Worker unavailable')), 8000);
+        }),
+      ]);
+    } catch {
+      throw new Error('Notification service unavailable. Retry or continue without alerts.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function registerPush(subscription, token) {
+    if (!token || token !== phoneToken) throw new Error('Host changed. Retry on the connected host.');
+    const { endpoint, keys } = subscription.toJSON();
+    const res = await relay('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint, p256dh: keys.p256dh, auth: keys.auth }),
+    });
+    if (!res.ok) throw new Error(`subscribe: ${res.status}`);
+  }
+
+  // Permission is origin-wide. Only restore a host for which this profile
+  // explicitly enabled alerts. Never auto-enroll a newly paired host.
+  async function reconcilePush() {
+    if (!notifyPush) return;
+    const version = ++pushVersion;
+    const token = phoneToken;
+    let active = false;
+    try {
+      if (!token || notificationStatus() !== 'granted') return;
+      const host = profiles()[0];
+      if (!host?.alerts || host.node !== phoneNode) return;
+      const registration = await readyForPush();
+      const sub = await registration.pushManager.getSubscription();
+      if (!sub || version !== pushVersion) return;
+      await registerPush(sub, token);
+      active = Notification.permission === 'granted';
+    } catch { /* A rejected registration must not be marked active. */ }
+    finally {
+      if (version === pushVersion) notifyPush(active);
+    }
+  }
+
+  function watchPush(callback) {
+    notifyPush = callback;
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) reconcilePush();
+    });
+    navigator.permissions?.query({ name: 'notifications' })
+      .then(status => status.addEventListener('change', reconcilePush))
+      .catch(() => {}); // Safari also checks on foreground.
+    reconcilePush();
+  }
+
   async function pushSubscribe() {
-    if (!phoneToken) throw new Error('Wait for the host to connect, then try again. The host needs a notification service.');
+    const token = phoneToken;
+    const node = phoneNode;
+    if (!token) throw new Error('Wait for the host to connect, then try again. The host needs a notification service.');
     if (!('Notification' in window) || !navigator.serviceWorker || !('PushManager' in window)) {
       throw new Error('Open sudoLoco from your Home Screen to enable notifications.');
     }
@@ -262,7 +387,7 @@
     if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
       throw new Error('Allow notifications for sudoLoco in Settings, then try again.');
     }
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await readyForPush(true);
     const keyRes = await relay('/api/push/vapid');
     if (!keyRes.ok) throw new Error(`vapid: ${keyRes.status}`);
     const { public_key: publicKey } = await keyRes.json();
@@ -275,13 +400,16 @@
         applicationServerKey,
       });
     }
-    const { endpoint, keys } = subscription.toJSON();
-    const res = await relay('/api/push/subscribe', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ endpoint, p256dh: keys.p256dh, auth: keys.auth }),
-    });
-    if (!res.ok) throw new Error(`subscribe: ${res.status}`);
+    if (node !== phoneNode || node !== profiles()[0]?.node) throw new Error('Host changed. Retry on the connected host.');
+    await registerPush(subscription, token);
+    const hosts = profiles();
+    if (token !== phoneToken || node !== phoneNode || node !== hosts[0]?.node) {
+      throw new Error('Host changed. Check alerts on the connected host.');
+    }
+    if (hosts[0] && !hosts[0].alerts) {
+      await saveProfiles([{...hosts[0], alerts: true}, ...hosts.slice(1)]);
+    }
+    pushVersion++;
     return `endpoint ${new URL(subscription.endpoint).host}`;
   }
 
@@ -756,10 +884,10 @@
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Use your iPhone Camera app on the terminal QR, or paste the pairing URL.');
     }
-    let detector;
-    try {
-      detector = new BarcodeDetector({ formats: ['qr_code'] });
-    } catch {
+    let detector, usingJs = false, failures = 0;
+    function fallback() {
+      if (typeof globalThis.jsQR !== 'function') throw new Error('QR reader unavailable. Retry or paste the pairing URL.');
+      usingJs = true;
       // Safari may expose a camera without a native QR detector.
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -776,6 +904,9 @@
         },
       };
     }
+    try {
+      detector = new BarcodeDetector({ formats: ['qr_code'] });
+    } catch { fallback(); }
     const camera = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     const overlay = document.createElement('div');
     Object.assign(overlay.style, {
@@ -827,12 +958,27 @@
         if (done) return;
         try {
           const hits = await detector.detect(video);
+          if (done) return;
+          failures = 0;
           if (hits.length > 0 && hits[0].rawValue) {
             cleanup();
             resolve(hits[0].rawValue);
             return;
           }
-        } catch { /* ignore frame error */ }
+        } catch {
+          if (done) return;
+          if (++failures >= 3) {
+            try {
+              if (usingJs) throw new Error('Unable to read camera frames. Retry or paste the pairing URL.');
+              fallback();
+              failures = 0;
+            } catch (error) {
+              cleanup();
+              reject(error);
+              return;
+            }
+          }
+        }
         setTimeout(tick, 120);
       };
       camera.then(async capture => {
@@ -840,12 +986,195 @@
         if (done) { cleanup(); return; }
         video.srcObject = stream;
         await video.play();
+        const reveal = video.getAnimations?.() || [];
+        if (reveal.length) await Promise.allSettled(reveal.map(a => a.finished));
         if (!done) requestAnimationFrame(tick);
       }).catch(error => { cleanup(); reject(error); });
     });
   }
 
+  // Task review is a separate origin-bound session. Do not copy an iroh seed,
+  // host token or passkey into the coordinator's bearer authorization header.
+  let reviewToken = '';
+  let reviewGeneration = 0;
+  let reviewActivity = 0;
+  const noteReviewActivity = () => { if (reviewToken) reviewActivity = Date.now(); };
+  let reviewWatching = false;
+  function watchReview() {
+    if (reviewWatching) return;
+    reviewWatching = true;
+    for (const type of ['keydown', 'pointerdown', 'wheel', 'touchstart']) {
+      document.addEventListener(type, noteReviewActivity, {capture:true, passive:true});
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) noteReviewActivity();
+    });
+  }
+  const meshEntry = () => !!document.querySelector('meta[name="sudoloco-mesh"]') &&
+    window.isSecureContext && window.top === window && location.pathname.startsWith('/app/');
+  const credentialSlot = 'sl.device.credential.v1';
+  const sessionSlot = 'sl.device.session.v1';
+  const ownerSlot = 'sl.owner.endpoint.v1';
+  function ownerHost() {
+    if (!meshEntry()) return '';
+    const value = localStorage.getItem(ownerSlot) || '';
+    return /^[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net:8447$/i.test(value) ? value : '';
+  }
+  if (meshEntry() && location.hash.startsWith('#owner=')) {
+    const host = location.hash.slice(7);
+    if (/^[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net:8447$/i.test(host)) localStorage.setItem(ownerSlot,host);
+    history.replaceState(history.state,'',location.pathname+location.search);
+  }
+  async function ownerInvite(){
+    const host=ownerHost();
+    if(!host)throw 'context';
+    const r=await fetch('https://'+host+'/device',{method:'POST',mode:'cors',redirect:'error',credentials:'omit',
+      headers:{'X-Pair':'1'},referrerPolicy:'strict-origin',cache:'no-store',signal:AbortSignal.timeout(12000)});
+    if(!r.ok)throw 'auth';
+    const {code}=await r.json();
+    if(typeof code!=='string'||!/^[a-zA-Z0-9_-]{43}$/.test(code))throw 'invalid';
+    return code;
+  }
+  function activeDevice(){
+    if(!meshEntry())return null;
+    try{
+      const value=JSON.parse(sessionStorage.getItem(sessionSlot));
+      return value && value.expiresAt>Date.now()+1000 && value.credentialId===localStorage.getItem(credentialSlot) ? value : null;
+    }catch{return null}
+  }
+  function forgetReview() {
+    reviewGeneration++;
+    const old = reviewToken || activeDevice()?.session;
+    sessionStorage.removeItem(sessionSlot);
+    reviewToken = '';
+    if (old) reviewerAPI('logout', {}, old).catch(()=>{});
+  }
+  async function reviewerAPI(action, body, session) {
+    if (!meshEntry()) throw 'context';
+    const response = await fetch('/v1/passkeys/' + action, {
+      method:'POST', mode:'same-origin', credentials:'omit', redirect:'error',
+      cache:'no-store', referrerPolicy:'same-origin', signal:AbortSignal.timeout(15000),
+      headers:{'Content-Type':'application/json', ...(session ? {Authorization:'Passkey '+session} : {})},
+      body:JSON.stringify(body)
+    });
+    if (!response.ok) throw response.status === 403 || response.status === 401 ? 'auth' : 'unavailable';
+    return response.json();
+  }
+  async function signReview(challengeB64, credentialId) {
+    try {
+      return JSON.parse(await assertCredential(challengeB64, location.hostname, credentialId));
+    } catch { throw 'cancelled'; }
+  }
+  async function connectReviewer(code) {
+    if (!meshEntry() || !navigator.credentials) throw 'context';
+    const cached=activeDevice();
+    if(cached && !code)return cached.session;
+    let credentialId = localStorage.getItem(credentialSlot);
+    if (!credentialId) {
+      if (typeof code !== 'string' || !/^[\w-]{43}$/.test(code)) throw 'auth';
+      let enrollment;
+      try { enrollment = JSON.parse(await enrollPasskey(location.hostname)); }
+      catch { throw 'cancelled'; }
+      credentialId = enrollment.credentialId;
+      await reviewerAPI('enroll', {code,credentialId,publicKeyB64:enrollment.publicKeyB64});
+      localStorage.setItem(credentialSlot, credentialId);
+    }
+    try {
+      const {challengeB64} = await reviewerAPI('challenge', {credentialId});
+      const assertion = await signReview(challengeB64,credentialId);
+      const login = await reviewerAPI('login',{challengeB64,assertion});
+      sessionStorage.setItem(sessionSlot,JSON.stringify({...login,credentialId}));
+      return login.session;
+    } catch (error) {
+      if (error === 'auth') localStorage.removeItem(credentialSlot);
+      throw error;
+    }
+  }
+  async function reviewTasks(serialized) {
+    const {workflow,action,task,revision,comment,transfer,code} = JSON.parse(serialized);
+    const epoch = reviewGeneration;
+    if (action === 'connect') {
+      const candidate = await connectReviewer(code);
+      if (!candidate || epoch !== reviewGeneration) throw 'cancelled';
+      reviewToken = candidate;
+      watchReview();
+      noteReviewActivity();
+    }
+    if (!reviewToken || !window.isSecureContext || window !== window.top) throw 'auth';
+    const segment = value => {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw 'invalid';
+      return value;
+    };
+    const request = async (path, payload) => {
+      if (epoch !== reviewGeneration || !reviewToken) throw 'auth';
+      if (payload) {
+        const credentialId = localStorage.getItem(credentialSlot);
+        const {challengeB64} = await reviewerAPI('challenge', {credentialId,path:'/v1/'+path,body:payload}, reviewToken);
+        const assertion = await signReview(challengeB64,credentialId);
+        if (epoch !== reviewGeneration || !reviewToken) throw 'auth';
+        payload = {challengeB64,assertion,body:payload};
+      }
+      const abort = new AbortController();
+      const timeout = setTimeout(() => abort.abort(), 8000);
+      try {
+        const response = await fetch('/v1/' + path, {
+          method:payload ? 'POST' : 'GET',
+          mode:'same-origin', credentials:'omit', redirect:'error',
+          cache:'no-store', referrerPolicy:'same-origin', signal:abort.signal,
+          headers:{Authorization:'Passkey ' + reviewToken, ...(payload ? {'Content-Type':'application/json'} : {})},
+          body:payload ? JSON.stringify(payload) : undefined,
+        });
+        if (epoch !== reviewGeneration) throw 'auth';
+        if ([401,403].includes(response.status)) {forgetReview(); throw 'auth';}
+        if (response.status === 409) throw 'conflict';
+        if (!response.ok) throw 'unavailable';
+        return await response.json();
+      } finally {clearTimeout(timeout);}
+    };
+    if (['transfer-approve','transfer-deny','transfer-revoke'].includes(action)) {
+      const decision = action.slice('transfer-'.length);
+      const result = await request('workflows/' + segment(workflow) + '/transfers/' + segment(transfer) + '/' + decision, {revision});
+      if (result.workflow?.id !== workflow) throw 'invalid';
+      return JSON.stringify({workflow:result.workflow});
+    }
+    if (['approve','deny','comment','cancel'].includes(action)) {
+      const result = await request('workflows/' + segment(workflow) + '/tasks/' + segment(task) + '/' + action,
+        {revision,...(action === 'comment' ? {comment} : {})});
+      return JSON.stringify({workflow:result});
+    }
+    const [{workflows}, {nodes}] = await Promise.all([request('workflows'),request('nodes')]);
+    const current = workflows.find(w => w.id === workflow) ??
+      workflows.find(w => w.pendingTransfers > 0) ??
+      workflows.find(w => w.status === 'approval') ??
+      workflows[0];
+    const detail = current ? await request('workflows/' + segment(current.id)) : null;
+    return JSON.stringify({workflows,nodes,workflow:detail});
+  }
+
   globalThis.stBridge = {
+    reviewTasks, forgetReview,
+    reviewVisible: () => !document.hidden && Date.now() - reviewActivity < 120000,
+    reviewEntry: meshEntry,
+    ownerAvailable: () => !!ownerHost(),
+    ownerInvite,
+    // Call directly during the tap so WebKit can present its paste prompt.
+    async readPairClipboard() {
+      if (!navigator.clipboard?.readText) throw 'unavailable';
+      const text = await navigator.clipboard.readText();
+      if (text.length > 8192) throw 'too-long';
+      return text;
+    },
+    reviewActive: () => !!activeDevice(),
+    reviewPaired: () => meshEntry() && !!localStorage.getItem(credentialSlot),
+    machineEntry: () => {
+      if (!meshEntry()) return false;
+      const url = new URL(location.href);
+      if (url.searchParams.get('pair') !== 'machine') return false;
+      url.searchParams.delete('pair');
+      history.replaceState(history.state, '', url);
+      return true;
+    },
+    openMachine: () => { if (activeDevice()) location.assign('/app/machine/'); },
     selectionTick() {
       try { globalThis.navigator?.vibrate?.(8); } catch { /* Optional device feedback. */ }
     },
@@ -860,8 +1189,17 @@
         return resume;
       } catch { return false; }
     },
-    setPhoneToken: token => { phoneToken = token; },
-    pairedHosts, activateHost, rememberHost, deviceSeed,
+    setPhoneToken(token, node) {
+      if (token && node === undefined) {
+        try { node = profiles()[0]?.node; } catch { /* locked */ }
+      }
+      if (token === phoneToken && node === phoneNode) return;
+      phoneNode = node;
+      phoneToken = token;
+      queueMicrotask(reconcilePush);
+    },
+    watchPush, watchWake,
+    pairedHosts, activateHost, forgetHost, rememberHost, deviceSeed,
     auditKey: node => profiles().find(h => h.node === node)?.auditKey || '',
     webauthnAssert,
     enrollPasskey,

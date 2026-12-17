@@ -1,3 +1,4 @@
+import { environments, initEnvironments } from "./environments.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env.ts";
 import type {
@@ -46,10 +47,15 @@ type NotifDbRow = {
  * rules, and screenshots in sync.
  */
 export class UserHubDO extends DurableObject<Env> {
+  async environmentRequest(body: Record<string, unknown>): Promise<Response> {
+    return environments(this.ctx.storage.sql, this.env.UNKERNEL_ENVIRONMENTS, body);
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const sql = ctx.storage.sql;
+      initEnvironments(sql);
       sql.exec(`
         CREATE TABLE IF NOT EXISTS hosts (
           host_id       TEXT PRIMARY KEY,

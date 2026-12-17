@@ -61,6 +61,7 @@ thread_local! {
     /// The Remote Input opt-in, mirrored from the UI toggle so the net task can
     /// drop `StreamInput` commands without a state round trip. The JS canvas
     /// gates capture on the same flag; this is the second half of the defense.
+    static PRIMARY_PEEK: Cell<Option<(u64, Option<usize>)>> = const { Cell::new(None) };
     static REMOTE_INPUT: Cell<bool> = const { Cell::new(false) };
     /// The cloneable handle the JS-exported `stream_input_event` forwards
     /// through (the live one also lives in `App::net`).
@@ -82,12 +83,12 @@ enum Cmd {
     /// Phase 2: pull a pending request's screenshot straight over iroh auth lane.
     ContextFetch { request_id: String },
     /// Phase 3: the voxl Live Peek stream over `/sudo-touch/stream/1`.
-    StreamStart { mode: StreamMode, max_fps: u8, max_width: u16 },
+    StreamStart { epoch: u64, mode: StreamMode, max_fps: u8, max_width: u16 },
     StreamStop,
-    StreamInput { event: InputEvent },
+    StreamInput { epoch: u64, event: InputEvent },
     /// Quick Shell over `/sudo-touch/stream/1`.
     ShellOpen { session_id: String, cols: u16, rows: u16, command: Option<String> },
-    ShellInput { session_id: String, data_b64: String },
+    ShellControl { session_id: String, message: IrohMessage },
     ShellClose { session_id: String },
     Ping,
 }
@@ -113,10 +114,13 @@ pub fn connect(node_id: &str, app: rune::AppHandle<App>) -> NetHandle {
         let mut receiver = rx;
         loop {
             if run(node.clone(), app.clone(), &mut receiver).await.is_ok() { break; }
-            bridge::set_phone_token("");
+            bridge::set_phone_token("", &node);
             app.update(move |s, tx| {
                 s.pending.clear();
-                if s.stream.active {
+                s.suspend_gates();
+                s.policy_saving = false;
+                s.fail_shells(None);
+                if s.stream.active && s.peek_secondary.is_none() {
                     s.end_stream(false);
                     s.stream.blocked_reason = Some("Computer disconnected. Retry once it reconnects.".into());
                 }
@@ -145,6 +149,11 @@ pub fn watch_host(node: String, app: rune::AppHandle<App>) {
             let id = node.clone();
             app.update(move |s, tx| {
                 s.other_requests.remove(&id);
+                s.peek_sources.remove(&id);
+                if s.stream.active && s.peek_secondary.as_ref() == Some(&id) {
+                    s.end_stream(false);
+                    s.stream.blocked_reason = Some("Computer disconnected. Retry once it reconnects.".into());
+                }
                 if let Some(h) = s.hosts.iter_mut().find(|h| h.node_id == id) {
                     h.link = Link::Offline { fail_fast: false };
                 }
@@ -291,6 +300,7 @@ async fn observe(node: &str, app: &rune::AppHandle<App>) -> Result<(), String> {
     let name = node.to_owned();
     let rtt_ms = conn.rtt(PathId::ZERO).map(|d| d.as_millis() as u32).unwrap_or_default();
     app.update(move |s, tx| {
+        s.peek_sources.insert(name.clone(), endpoint);
         s.record_beat(&name, bridge::now_fractional());
         if let Some(h) = s.hosts.iter_mut().find(|h| h.node_id == name) {
             h.link = Link::Direct { rtt_ms };
@@ -469,6 +479,10 @@ async fn run(
                 }
             }
             Cmd::Delivery(change) => {
+                let policy = match &change {
+                    sudo_touch_protocol::DeliveryChange::Policy { script, .. } => Some(script.clone()),
+                    _ => None,
+                };
                 let query = IrohMessage::ChangeDelivery { change };
                 let reply = tokio::select! {
                     response = request(&auth_conn, &query) => response.ok().flatten(),
@@ -477,8 +491,26 @@ async fn run(
                 let node = node_id.clone();
                 app.update(move |s, tx| {
                     if s.host.node_id != node { return; }
+                    if let Some(submitted) = &policy {
+                        s.policy_saving = false;
+                        if !matches!(&reply,Some(IrohMessage::DeliverySaved {rules}) if &rules.policy_script == submitted) {
+                            if let Some(IrohMessage::HostStatus { rules, .. }) = &reply {
+                                s.receive_rules((**rules).clone());
+                                s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
+                                s.show_toast(if s.policy_conflict { "Host policy changed. Review your draft." }
+                                    else { "Host rejected this policy. Check the script." });
+                            } else {
+                                s.show_toast("Policy unconfirmed. Check the host rules and connection.");
+                            }
+                            tx.instant();
+                            return;
+                        }
+                    }
                     if let Some(IrohMessage::DeliverySaved { rules }) = reply {
-                        s.rules = *rules;
+                        s.receive_rules(*rules);
+                        // A later local edit is a new draft, not a conflict with our own save.
+                        if policy.is_some() { s.policy_conflict = false; }
+                        s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
                         s.show_toast(format!("Saved on {}", s.host.hostname));
                     } else { s.show_toast("Couldn’t confirm settings. Reconnect and try again."); }
                     tx.instant();
@@ -490,7 +522,8 @@ async fn run(
                     apply_event(&app, &auth_conn, reply);
                 }
             }
-            Cmd::StreamStart { mode, max_fps, max_width } => {
+            Cmd::StreamStart { epoch, mode, max_fps, max_width } => {
+                if PRIMARY_PEEK.get() != Some((epoch, None)) { continue; }
                 if stream_conn.as_ref().is_some_and(|c| c.close_reason().is_some()) { stream_conn = None; }
                 let conn = match &stream_conn {
                     Some(c) => c.clone(),
@@ -503,6 +536,7 @@ async fn run(
                             }
                             Err(e) => {
                                 app.update(move |s, tx| {
+                                    if s.peek_epoch != epoch || s.peek_secondary.is_some() || !s.stream.active { return; }
                                     s.end_stream(false);
                                     s.stream.blocked_reason = Some(format!("Couldn’t connect to the computer: {e}"));
                                     tx.instant();
@@ -512,15 +546,18 @@ async fn run(
                         }
                     }
                 };
+                if PRIMARY_PEEK.get() != Some((epoch, None)) { continue; }
+                PRIMARY_PEEK.set(Some((epoch, Some(conn.stable_id()))));
                 let start = IrohMessage::StreamStart { mode, max_fps, max_width };
                 let result = tokio::select! {
                     result = request(&conn, &start) => result,
                     _ = bridge::sleep(5000.0) => Err("Host timed out".into()),
                 };
                 if let Ok(Some(reply)) = result {
-                    apply_event(&app, &conn, reply);
+                    apply_peek(&app, node_id.clone(), epoch, reply);
                 } else if result.is_err() {
-                    app.update(|s, tx| {
+                    app.update(move |s, tx| {
+                        if s.peek_epoch != epoch || s.peek_secondary.is_some() || !s.stream.active { return; }
                         s.end_stream(true);
                         s.stream.blocked_reason = Some("Couldn’t start the stream. Check the host connection.".into());
                         tx.instant();
@@ -535,52 +572,89 @@ async fn run(
                     }
                 }
             }
-            Cmd::StreamInput { event } => {
-                if !remote_input_enabled() {
-                    continue;
-                }
-                if let Some(conn) = &stream_conn {
+            Cmd::StreamInput { epoch, event } => {
+                if !remote_input_enabled() { continue; }
+                if let Some(conn) = &stream_conn
+                    && PRIMARY_PEEK.get() == Some((epoch, Some(conn.stable_id()))) {
                     let _ = request(conn, &IrohMessage::StreamInput { event }).await;
                 }
             }
             Cmd::ShellOpen { session_id, cols, rows, command } => {
-                let conn = match &stream_conn {
-                    Some(c) => c.clone(),
-                    None => {
-                        match endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_STREAM).await {
-                            Ok(c) => {
-                                wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone(), false));
-                                stream_conn = Some(c.clone());
-                                c
-                            }
-                            Err(e) => {
-                                app.update(move |s, tx| {
-                                    s.route_output(&session_id, format!("Connection failed: {e}"), Some(1));
-                                    tx.instant();
-                                });
-                                continue;
-                            }
-                        }
-                    }
+                if stream_conn.as_ref().is_some_and(|c| c.close_reason().is_some()) {
+                    stream_conn = None;
+                }
+                let conn = if let Some(c) = &stream_conn {
+                    c.clone()
+                } else {
+                    let addr = host_addr(endpoint_id)?;
+                    let result = tokio::select! {
+                        result = endpoint.connect(addr, IROH_ALPN_STREAM) => result.ok(),
+                        _ = bridge::sleep(8000.) => None,
+                    };
+                    let Some(c) = result else {
+                        app.update(move |s, tx| {
+                            s.unconfirmed_session(&session_id, "Could not open a terminal connection.");
+                            tx.instant();
+                        });
+                        continue;
+                    };
+                    wasm_bindgen_futures::spawn_local(accept_loop(c.clone(), app.clone(), false));
+                    stream_conn = Some(c.clone());
+                    c
                 };
-                if let Ok(Some(reply)) = request(
-                    &conn,
-                    &IrohMessage::ShellOpen { session_id, cols, rows, command },
-                )
-                .await
-                {
-                    apply_event(&app, &conn, reply);
+                let lane = conn.stable_id();
+                let sid = session_id.clone();
+                app.update(move |s, tx| {
+                    for shell in std::iter::once(&mut s.shell).chain(s.other_shells.iter_mut()) {
+                        if shell.session_id.as_ref() == Some(&sid) { shell.connection_id = Some(lane); }
+                    }
+                    tx.instant();
+                });
+                let open = IrohMessage::ShellOpen { session_id: session_id.clone(), cols, rows, command };
+                let reply = tokio::select! {
+                    response = request(&conn, &open) => response,
+                    _ = bridge::sleep(8000.) => Err("Host timed out".into()),
+                };
+                match reply {
+                    Ok(Some(msg @ IrohMessage::ShellOutput { .. })) => apply_event(&app, &conn, msg),
+                    Ok(None) => {} // Stream output arrives asynchronously.
+                    _ => app.update(move |s, tx| {
+                        s.unconfirmed_session(&session_id, "Command unconfirmed. Check the host before retrying.");
+                        tx.instant();
+                    }),
                 }
             }
-            Cmd::ShellInput { session_id, data_b64 } => {
-                if let Some(conn) = &stream_conn {
-                    let _ = request(conn, &IrohMessage::ShellInput { session_id, data_b64 }).await;
+            Cmd::ShellControl { session_id, message } => {
+                let delivered = if let Some(conn) = &stream_conn {
+                    tokio::select! {
+                        result = request(conn, &message) => result.is_ok(),
+                        _ = bridge::sleep(5000.) => false,
+                    }
+                } else { false };
+                if !delivered {
+                    app.update(move |s, tx| {
+                        s.unconfirmed_session(&session_id, "Terminal input unconfirmed. Check the computer.");
+                        tx.instant();
+                    });
                 }
             }
             Cmd::ShellClose { session_id } => {
-                if let Some(conn) = &stream_conn {
-                    let _ = request(conn, &IrohMessage::ShellClose { session_id }).await;
-                }
+                // An empty response only acknowledges delivery. Wait for the agent's exit frame.
+                let conn = stream_conn.clone();
+                let app = app.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(conn) = conn {
+                        let stop = IrohMessage::ShellClose { session_id: session_id.clone() };
+                        tokio::select! {
+                            _ = async { let _ = request(&conn, &stop).await; bridge::sleep(5000.).await; } => {},
+                            _ = bridge::sleep(8000.) => {},
+                        }
+                    }
+                    app.update(move |s, tx| {
+                        s.unconfirmed_session(&session_id, "Stop unconfirmed. Check the computer.");
+                        tx.instant();
+                    });
+                });
             }
             Cmd::VaultUnlock => {
                 let conn = match &vault_conn {
@@ -703,18 +777,32 @@ async fn accept_loop(conn: Connection, app: rune::AppHandle<App>, auth: bool) {
     loop {
         let incoming = match conn.accept_bi().await {
             Ok(incoming) => incoming,
-            Err(_) => return,
+            Err(_) => {
+                if !auth {
+                    let lane = conn.stable_id();
+                    app.update(move |s, tx| {
+                        s.fail_shells(Some(lane));
+                        tx.instant();
+                    });
+                }
+                return;
+            }
         };
         // accept_bi yields (SendStream, RecvStream); we only read host pushes.
         let (mut send_half, mut recv) = incoming;
         let _ = send_half.finish();
         let conn = conn.clone();
         let app = app.clone();
+        let peek = PRIMARY_PEEK.get().filter(|(_,lane)| *lane == Some(conn.stable_id()));
         wasm_bindgen_futures::spawn_local(async move {
             let Ok(bytes) = recv.read_to_end(if auth { 1 << 20 } else { 5 << 20 }).await else { return };
             let Ok(msg) = serde_json::from_slice::<IrohMessage>(&bytes) else { return };
-            if !auth && !matches!(msg, IrohMessage::StreamFrame { .. }
-                | IrohMessage::StreamStop | IrohMessage::StreamUnavailable | IrohMessage::ShellOutput { .. }) { return; }
+            if !auth && !matches!(msg, IrohMessage::ShellOutput { .. }) {
+                if let Some((epoch,_)) = peek {
+                    apply_peek(&app, conn.remote_id().to_string(), epoch, msg);
+                }
+                return;
+            }
             apply_event(&app, &conn, msg);
         });
     }
@@ -735,12 +823,14 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
             });
         }
         IrohMessage::HostStatus { armed, rules, phone_token, view_only } => {
-            bridge::set_phone_token(phone_token.as_deref().unwrap_or_default());
+            let node = conn.remote_id().to_string();
+            let lane = conn.clone();
             app.update(move |s, tx| {
+                if node != s.host.node_id || lane.close_reason().is_some() { return; }
+                bridge::set_phone_token(phone_token.as_deref().unwrap_or_default(), &node);
                 s.view_only = view_only;
                 s.remote_armed = armed;
-                s.rules = *rules;
-                s.policy_edit.text = s.rules.policy_script.clone().unwrap_or_default();
+                s.receive_rules(*rules);
                 s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
                 tx.instant();
             });
@@ -820,37 +910,6 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 tx.instant();
             });
         }
-        // Phase 3: one Live Peek frame. Decoded off-state on the JS canvas
-        // (`VideoDecoder` for H.264, bitmap fallback for JPEG); state only
-        // tracks the sequence, codec, and measured fps.
-        IrohMessage::StreamFrame { seq, ts_us, width, height, keyframe, codec, data_b64 } => {
-
-            app.update(move |s, tx| {
-                if s.stream.active {
-                    bridge::stream_frame(seq, ts_us, width, height, keyframe, &codec, &data_b64);
-                    s.stream.codec = normalize_codec(&codec);
-                    tx.instant();
-                }
-            });
-        }
-        IrohMessage::StreamUnavailable => {
-            app.update(|s, tx| {
-                if s.stream.active {
-                    s.end_stream(true);
-                    s.stream.blocked_reason = Some("The host declined this view. Check sharing permissions or switch to a non-private window.".into());
-                    tx.instant();
-                }
-            });
-        }
-        // The host ended the stream (blocklist hit, disarm, or its own stop).
-        IrohMessage::StreamStop => {
-            app.update(move |s, tx| {
-                s.end_stream(false);
-                drop(s.live_peek_sheet.close());
-                s.show_toast("Live Peek stopped by the host");
-                tx.instant();
-            });
-        }
         // Phase 4: a psychoscript gate suspended mid-run and teleported its VM
         // here. The gate's own `requestApproval(reason)` string rides inside
         // `metadata_json`; the snapshot resumes on the host after Face ID.
@@ -858,8 +917,9 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
             let reason = vm_gate_reason(&metadata_json, &title);
             app.update(move |s, tx| {
                 if s.vm_gates.iter().any(|g| g.vm_id == vm_id) { return; }
+                let draft = s.gate_draft(&vm_id);
                 s.vm_gates.push(crate::state::VmGate {
-                    draft: Default::default(),
+                    draft,
                     vm_id,
                     title,
                     reason,
@@ -1031,50 +1091,131 @@ pub fn context_fetch(net: NetHandle, request_id: String) {
     let _ = net.tx.send(Cmd::ContextFetch { request_id });
 }
 
-/// Phase 3: start the voxl Live Peek stream over the direct connection.
-pub fn stream_start(net: NetHandle, mode: StreamMode, max_fps: u8, max_width: u16) {
-    let _ = net.tx.send(Cmd::StreamStart { mode, max_fps, max_width });
+/// Associate every pending start, input and received frame with the viewer
+/// that requested it. Shell output stays on the primary lane during a switch.
+pub fn stream_start(net: NetHandle, epoch: u64, mode: StreamMode, max_fps: u8, max_width: u16) {
+    PRIMARY_PEEK.set(Some((epoch, None)));
+    let _ = net.tx.send(Cmd::StreamStart { epoch, mode, max_fps, max_width });
 }
 
-/// Phase 3: stop the Live Peek stream.
-pub fn stream_stop(net: NetHandle) {
-    let _ = net.tx.send(Cmd::StreamStop);
+pub fn stream_stop(net: Option<&NetHandle>) {
+    PRIMARY_PEEK.set(None);
+    if let Some(net) = net { let _ = net.tx.send(Cmd::StreamStop); }
 }
 
-/// Phase 3: forward one remote-input event (gated by the opt-in again in `run`).
-pub fn stream_input(net: NetHandle, event: InputEvent) {
-    let _ = net.tx.send(Cmd::StreamInput { event });
+fn stream_input(net: NetHandle, event: InputEvent) {
+    if let Some((epoch, Some(_))) = PRIMARY_PEEK.get() {
+        let _ = net.tx.send(Cmd::StreamInput { epoch, event });
+    }
+}
+
+/// A secondary source uses the existing paired observer's identity. It has no
+/// command receiver, input channel, or access to the primary host event path.
+pub fn view_secondary(endpoint: Endpoint, node: String, epoch: u64, app: rune::AppHandle<App>)
+    -> tokio::sync::oneshot::Sender<()>
+{
+    let (stop, cancel) = tokio::sync::oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let watch = async {
+            let addr = host_addr(node.parse().map_err(|_| "Invalid host")?)?;
+            let conn = endpoint.connect(addr, IROH_ALPN_STREAM).await.map_err(|_| "Offline")?;
+            let start = IrohMessage::StreamStart { mode: StreamMode::ActiveWindow, max_fps: 12, max_width: 1280 };
+            if let Some(reply) = request(&conn, &start).await? {
+                apply_peek(&app, node.clone(), epoch, reply);
+            }
+            loop {
+                let Ok((mut send, mut recv)) = conn.accept_bi().await else { break };
+                let _ = send.finish();
+                let bytes = recv.read_to_end(5 << 20).await.map_err(|_| "Read failed")?;
+                if let Ok(frame) = serde_json::from_slice(&bytes) {
+                    apply_peek(&app, node.clone(), epoch, frame);
+                }
+            }
+            Ok::<(), String>(())
+        };
+        // Dropping this connection closes only this viewer's stream lane.
+        tokio::select! {
+            _ = cancel => return,
+            _ = watch => {}
+        }
+        app.update(move |s, tx| {
+            if !s.accepts_peek(&node, epoch) { return; }
+            s.end_stream(false);
+            s.stream.blocked_reason = Some("The other computer stopped sharing. Retry or choose another device.".into());
+            tx.instant();
+        });
+    });
+    stop
+}
+
+fn apply_peek(app: &rune::AppHandle<App>, node: String, epoch: u64, msg: IrohMessage) {
+    app.update(move |s, tx| {
+        if !s.accepts_peek(&node, epoch) { return; }
+        match msg {
+            IrohMessage::StreamFrame { seq, ts_us, width, height, keyframe, codec, data_b64 } => {
+                bridge::stream_frame(seq, ts_us, width, height, keyframe, &codec, &data_b64);
+                s.stream.codec = normalize_codec(&codec);
+            }
+            IrohMessage::StreamUnavailable => {
+                s.end_stream(true);
+                s.stream.blocked_reason = Some("Check sharing permissions or switch to a non-private window.".into());
+            }
+            IrohMessage::StreamStop => {
+                s.end_stream(false);
+                drop(s.live_peek_sheet.close());
+                s.show_toast("Live Peek stopped by the host");
+            }
+            _ => return,
+        }
+        tx.instant();
+    });
 }
 
 /// Start a Quick Shell command or session over `/sudo-touch/stream/1`.
-pub fn shell_open(net: NetHandle, session_id: String, cols: u16, rows: u16, command: Option<String>) {
-    let _ = net.tx.send(Cmd::ShellOpen { session_id, cols, rows, command });
+pub fn shell_open(net: NetHandle, session_id: String, cols: u16, rows: u16, command: Option<String>) -> bool {
+    net.tx.send(Cmd::ShellOpen { session_id, cols, rows, command }).is_ok()
 }
 
 /// Forward base64-encoded stdin bytes to an open Quick Shell session.
-pub fn shell_input(net: NetHandle, session_id: String, data_b64: String) {
-    let _ = net.tx.send(Cmd::ShellInput { session_id, data_b64 });
+pub fn shell_input(net: &NetHandle, id: &str, bytes: &[u8]) -> bool {
+    let message = IrohMessage::ShellInput { session_id: id.into(), data_b64: B64.encode(bytes) };
+    net.tx.send(Cmd::ShellControl { session_id: id.into(), message }).is_ok()
+}
+
+pub fn resize_terminal(net: &NetHandle, id: &str, (cols, rows): (u16,u16)) {
+    let message = IrohMessage::ShellResize { session_id: id.into(), cols, rows };
+    let _ = net.tx.send(Cmd::ShellControl { session_id: id.into(), message });
 }
 
 /// Close an open Quick Shell session.
-pub fn shell_close(net: NetHandle, session_id: String) {
-    let _ = net.tx.send(Cmd::ShellClose { session_id });
+pub fn shell_close(net: NetHandle, session_id: String) -> bool {
+    net.tx.send(Cmd::ShellClose { session_id }).is_ok()
 }
 
 /// Run an ephemeral edge check via Worker `POST /api/sandbox/check`.
 pub fn run_sandbox_check(app: rune::AppHandle<App>, command: String, box_id: String, sid: String) {
     wasm_bindgen_futures::spawn_local(async move {
-        let out = match bridge::sandbox_check(&command, &box_id).await {
-            Ok(json) => {
-                let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-                let stdout = v["stdout"].as_str().unwrap_or(&json).to_string();
-                let exit = v["exit_code"].as_i64().map(|c| c as i32);
-                (stdout, exit)
-            }
-            Err(err) => (err, Some(1)),
-        };
+        let result = bridge::sandbox_check(&command, &box_id).await;
         app.update(move |s, tx| {
-            s.route_output(&sid, out.0, out.1.or(Some(1)));
+            let parsed = result.as_ref().ok().and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+            match parsed {
+                Some(v) if v["engine"] == "edge-stub" => {
+                    s.unconfirmed_session(&sid, "Simulation only. No command was executed.");
+                }
+                Some(v) if v["engine"] == "unkernel" => {
+                    let mut output = String::from("Unkernel sandbox\n");
+                    for key in ["stdout", "stderr"] {
+                        if let Some(data) = v[key].as_str().filter(|s| !s.is_empty()) {
+                            output.push_str(&format!("{key}:\n{data}\n"));
+                        }
+                    }
+                    let exit = v["exit_code"].as_i64().and_then(|i| i32::try_from(i).ok())
+                        .filter(|code| *code != 0 || v["ok"] == true);
+                    s.route_output(&sid, output, exit);
+                    if exit.is_none() { s.unconfirmed_session(&sid, "Execution unconfirmed. Check the sandbox."); }
+                }
+                _ => s.unconfirmed_session(&sid, "Sandbox unavailable. Execution unconfirmed."),
+            }
             tx.instant();
         });
     });
@@ -1114,7 +1255,7 @@ fn device_key(seed: &str) -> Result<iroh::SecretKey, String> {
 }
 
 // Pair separately so a bad code or cancelled prompt cannot replace a working connection.
-async fn enroll(info: crate::state::ParsedPairing) -> Result<(), String> {
+async fn enroll(app: &rune::AppHandle<App>, info: crate::state::ParsedPairing, submitted: &mut bool) -> Result<(), String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Registration { credential_id: String, public_key_b64: String, seed: String }
@@ -1122,11 +1263,28 @@ async fn enroll(info: crate::state::ParsedPairing) -> Result<(), String> {
     parse_audit_key(&info.host_pubkey_b64)?;
     let json = bridge::enroll_passkey(&info.rp_id).await?;
     let reg: Registration = serde_json::from_str(&json).map_err(|_| "Invalid passkey response")?;
-    let endpoint = browser_endpoint()?
-        .secret_key(device_key(&reg.seed)?)
-        .bind().await.map_err(|_| "Cannot start pairing")?;
-    let conn = endpoint.connect(host_addr(node)?, IROH_ALPN_AUTH)
-        .await.map_err(|_| "Cannot reach host")?;
+    // Leave cancellation of the native prompt to the browser. Once it
+    // returns, let the user cancel the network wait from the same button.
+    let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+    app.update(move |s, tx| {
+        s.cancel_pairing = Some(cancel);
+        tx.instant();
+    });
+    let addr = host_addr(node)?;
+    let pending = async {
+        let endpoint = browser_endpoint()?
+            .secret_key(device_key(&reg.seed)?)
+            .bind().await.map_err(|_| "Cannot start pairing")?;
+        let conn = endpoint.connect(addr, IROH_ALPN_AUTH).await
+            .map_err(|_| "Cannot reach host. Retry when online.")?;
+        Ok::<_, String>((endpoint, conn))
+    };
+    let (endpoint, conn) = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err("Pairing cancelled. You can retry this code.".into()),
+        result = pending => result?,
+        _ = bridge::sleep(12000.) => return Err("Host unavailable. Retry when online.".into()),
+    };
     let msg = IrohMessage::PairComplete {
         pairing_token: info.pairing_token,
         device_name: "sudoloco phone".into(),
@@ -1134,23 +1292,34 @@ async fn enroll(info: crate::state::ParsedPairing) -> Result<(), String> {
         webauthn_cred_id: Some(reg.credential_id.clone()),
         webauthn_pubkey_b64: Some(reg.public_key_b64),
     };
-    let Some(IrohMessage::PairAck { hostname, .. }) = request(&conn, &msg).await? else {
+    *submitted = true;
+    let response = tokio::select! {
+        biased;
+        result = request(&conn, &msg) => result.map_err(|_| "No confirmation. Scan a fresh QR code.")?,
+        _ = &mut cancelled => return Err("Stopped waiting. Check the host and scan a fresh QR code.".into()),
+        _ = bridge::sleep(12000.) => return Err("Pairing timed out. Scan a fresh QR code.".into()),
+    };
+    let Some(IrohMessage::PairAck { hostname, .. }) = response else {
         return Err("Host rejected pairing. Scan a fresh QR code.".into());
     };
+    // After a confirmed commit, finishing local persistence is mandatory.
+    app.update(|s, tx| { s.cancel_pairing = None; tx.instant(); });
     bridge::remember_host(&info.node_id, &hostname, &reg.seed, &reg.credential_id, &info.rp_id, &info.host_pubkey_b64).await
         .map_err(|_| "Unable to save pairing. Check browser storage.")?;
     bridge::finish_setup();
-    endpoint.close().await;
+    tokio::select! {
+        _ = endpoint.close() => {},
+        _ = bridge::sleep(1500.) => {},
+    }
     bridge::activate_host(&info.node_id).map_err(|_| "Reopen the app to connect".into())
 }
 
 pub fn enroll_passkey_in_app(app: rune::AppHandle<App>, info: crate::state::ParsedPairing) {
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(e) = enroll(info).await {
+        let mut submitted = false;
+        if let Err(e) = enroll(&app, info, &mut submitted).await {
             app.update(move |s, tx| {
-                s.pairing_busy = false;
-                s.pairing = None;
-                s.show_toast(format!("Pairing failed: {e}"));
+                s.interrupt_pairing(submitted, e);
                 tx.instant();
             });
         }

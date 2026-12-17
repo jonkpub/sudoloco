@@ -280,10 +280,12 @@ impl Default for NotificationRules {
     }
 }
 
-/// Only desktop delivery preferences can be changed through this message.
+/// A policy commit includes the exact base the editor started from. The
+/// daemon separately checks authority and validates the candidate program.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryChange {
+    Policy { expected: Option<String>, script: Option<String> },
     Forward(bool),
     Quiet(QuietHours),
     App { name: String, rule: AppRule },
@@ -292,6 +294,12 @@ pub enum DeliveryChange {
 impl DeliveryChange {
     pub fn apply(self, rules: &mut NotificationRules) -> bool {
         match self {
+            Self::Policy { expected, script } if rules.policy_script == expected => {
+                if script.as_ref().is_some_and(|s| s.trim().is_empty() || s.len() > 8192) {
+                    return false;
+                }
+                rules.policy_script = script;
+            }
             Self::Forward(enabled) => rules.forward_enabled = enabled,
             Self::Quiet(q) if q.start_hour < 24 && q.end_hour < 24 && q.start_hour != q.end_hour =>
                 rules.quiet_hours = Some(q),
