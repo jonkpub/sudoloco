@@ -313,6 +313,9 @@ pub fn gate_frame(
     blocklist: &[String],
     mode: StreamMode,
 ) -> FrameGate {
+    if cfg!(target_os = "macos") && win.is_none() && mode == StreamMode::FullDisplay {
+        return FrameGate::Blocked;
+    }
     let snapshot = WindowSnapshot {
         active: win.cloned(),
         visible: Some(win.cloned().into_iter().collect()),
@@ -641,10 +644,10 @@ pub async fn pump_native_with_snapshot_provider<P, F>(
             }
             FrameGate::Skip => {}
             FrameGate::Capture(geo) => {
-                let captured = tokio::time::timeout(
-                    CAPTURE_BUDGET,
-                    capture_frame_message(&cfg, geo.as_deref(), &mut encoder, seq),
-                )
+                let capture = capture_frame_message(&cfg, geo.as_deref(), &mut encoder, seq);
+                #[cfg(target_os = "macos")]
+                let capture = crate::macos::WINDOW.scope(win.as_ref().and_then(|w| w.workspace.clone()), capture);
+                let captured = tokio::time::timeout(CAPTURE_BUDGET, capture)
                 .await;
                 match captured {
                     Ok(Some(msg)) => {
@@ -1150,7 +1153,7 @@ impl StreamManager {
 
     /// Whether a stream pump task is currently alive.
     pub fn is_running(&self) -> bool {
-        self.active.is_some()
+        self.active.as_ref().is_some_and(|a| !a.join.is_finished())
     }
 
     /// Start a stream with the production Hyprland window-snapshot provider
@@ -1260,6 +1263,7 @@ impl StreamManager {
 
 /// Sanitized pointer buttons, mapped from the X-style 1/2/3 numbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize))]
 pub enum PointerButton {
     Left,
     Middle,
@@ -1317,6 +1321,7 @@ impl std::error::Error for InputError {}
 
 /// An input event that passed sanitization.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(target_os = "macos", derive(serde::Serialize))]
 pub enum SanitizedEvent {
     PointerMove { x: f32, y: f32 },
     PointerDown { x: f32, y: f32, button: PointerButton },
@@ -1501,6 +1506,11 @@ pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEven
             return;
         }
     };
+    if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        let _ = tokio::time::timeout(Duration::from_secs(2), crate::macos::input(sanitized, &rules)).await;
+        return;
+    }
     let display = match hyprland::query_monitor_size().await {
         Ok(size) => size,
         Err(err) => {

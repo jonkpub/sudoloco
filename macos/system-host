@@ -1,0 +1,35 @@
+#!/bin/bash
+# Installed root:wheel in /Library/PrivilegedHelperTools. Never source user config.
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+base=/private/var/db/sudoloco
+cd "$base"
+uid=$(cat owner)
+[[ $EUID == 0 && $uid =~ ^[0-9]+$ && $uid -ge 501 ]] || exit 1
+export SUDO_TOUCH_DATA_DIR="$base/private" SUDO_TOUCH_SOCKET="$base/pam.sock" SUDO_TOUCH_AGENT_SOCKET="$base/agent.sock"
+export SUDO_TOUCH_RP_ID="$(cat domain)" SUDO_TOUCH_WORKER_URL="$(cat worker)" SUDO_TOUCH_HOSTNAME="$(hostname -s)"
+case "$1" in
+  serve)
+    if [[ ! -f private/state.json ]]; then
+      ./sudo-touchd toggle --armed false --forward false --screenshots off >/dev/null
+    fi
+    ./sudo-touchd serve &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || true; exit' TERM INT EXIT
+    while kill -0 "$pid" 2>/dev/null; do
+      if [[ -S agent.sock && $(stat -f %u agent.sock) == 0 ]]; then
+        chmod 600 agent.sock
+        chown "$uid" agent.sock
+      fi
+      if ./sudo-touchd status --json >status.new; then
+        chmod 400 status.new
+        chown "$uid" status.new
+        mv -f status.new status
+      fi
+      sleep 4
+    done
+    ;;
+  qr|toggle|status) exec ./sudo-touchd "$@" ;;
+  *) exit 64 ;;
+esac

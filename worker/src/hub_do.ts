@@ -1,3 +1,4 @@
+import { environments, initEnvironments } from "./environments.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env.ts";
 import type {
@@ -58,10 +59,15 @@ type NotifDbRow = {
  * rules, and screenshots in sync.
  */
 export class UserHubDO extends DurableObject<Env> {
+  async environmentRequest(body: Record<string, unknown>): Promise<Response> {
+    return environments(this.ctx.storage.sql, this.env.UNKERNEL_ENVIRONMENTS, body);
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       const sql = ctx.storage.sql;
+      initEnvironments(sql);
       sql.exec(`
         CREATE TABLE IF NOT EXISTS hosts (
           host_id       TEXT PRIMARY KEY,
@@ -72,6 +78,7 @@ export class UserHubDO extends DurableObject<Env> {
           created_at    INTEGER NOT NULL
         )
       `);
+      sql.exec("CREATE TABLE IF NOT EXISTS audit_start (host_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, hash TEXT NOT NULL)");
       sql.exec(`
         CREATE TABLE IF NOT EXISTS audit_log (
           gid            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -218,7 +225,7 @@ export class UserHubDO extends DurableObject<Env> {
   // Host registration & heartbeat
   // -----------------------------------------------------------------------
 
-  async registerHost(input: HostRegistration): Promise<{ last_seen_at: number; created_at: number }> {
+  async registerHost(input: HostRegistration & {audit_seq?: number; audit_hash?: string}): Promise<{ last_seen_at: number; created_at: number }> {
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `INSERT INTO hosts (host_id, hostname, iroh_node_id, pubkey, last_seen_at, created_at)
@@ -235,6 +242,13 @@ export class UserHubDO extends DurableObject<Env> {
       now,
       now,
     );
+    // A pre-existing local chain may start syncing mid-stream. Pin the
+    // predecessor once, never advance it on reconnect or reset stored history.
+    if (input.audit_seq && input.audit_hash) {
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO audit_start SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE host_id = ?)",
+        input.host_id, input.audit_seq, input.audit_hash, input.host_id);
+    }
     const row = this.ctx.storage.sql
       .exec<{ created_at: number }>("SELECT created_at FROM hosts WHERE host_id = ?", input.host_id)
       .one();
@@ -311,7 +325,8 @@ export class UserHubDO extends DurableObject<Env> {
         "SELECT seq, hash FROM audit_log WHERE host_id = ? ORDER BY seq DESC LIMIT 1",
         input.host_id,
       )
-      .toArray()[0];
+      .toArray()[0] ?? sql.exec<{seq:number; hash:string}>(
+        "SELECT seq, hash FROM audit_start WHERE host_id = ?", input.host_id).toArray()[0];
 
     // Enforce contiguous seq and prev_hash linkage at rest. The DO cannot
     // recompute the chain (content is E2EE), but it refuses gaps and forks.
@@ -450,26 +465,17 @@ export class UserHubDO extends DurableObject<Env> {
   }
 
   async getNotifications(query: {
+    hostId?: string | null;
     beforeId?: number | null;
     limit: number;
   }): Promise<{ rows: NotificationRow[]; has_more: boolean }> {
     const limit = Math.max(1, Math.min(query.limit, 200));
-    const sql = this.ctx.storage.sql;
-    const rows =
-      query.beforeId != null
-        ? sql
-            .exec<NotifDbRow>(
-              "SELECT id, host_id, encrypted_blob, read, created_at FROM notifications WHERE id < ? ORDER BY id DESC LIMIT ?",
-              query.beforeId,
-              limit + 1,
-            )
-            .toArray()
-        : sql
-            .exec<NotifDbRow>(
-              "SELECT id, host_id, encrypted_blob, read, created_at FROM notifications ORDER BY id DESC LIMIT ?",
-              limit + 1,
-            )
-            .toArray();
+    const rows = this.ctx.storage.sql.exec<NotifDbRow>(
+      `SELECT id, host_id, encrypted_blob, read, created_at FROM notifications
+       WHERE (?1 IS NULL OR host_id = ?1) AND (?2 IS NULL OR id < ?2)
+       ORDER BY id DESC LIMIT ?3`,
+      query.hostId ?? null, query.beforeId ?? null, limit + 1,
+    ).toArray();
     const has_more = rows.length > limit;
     return {
       rows: rows.slice(0, limit).map((r) => ({ ...r, read: r.read === 1 })),
@@ -514,6 +520,11 @@ export class UserHubDO extends DurableObject<Env> {
   // Screenshots (opaque encrypted bytes in R2, TTL-tracked in SQLite)
   // -----------------------------------------------------------------------
 
+  // Keep wire references stable but isolate the bucket paths of different users.
+  private bucketKey(key: string): string {
+    return this.ctx.id.name === "primary" ? key : this.ctx.id.toString() + "/" + key;
+  }
+
   async putScreenshot(input: {
     host_id: string;
     id: string;
@@ -524,7 +535,7 @@ export class UserHubDO extends DurableObject<Env> {
     const now = Date.now();
     const expiresAt = now + input.ttl_seconds * 1000;
 
-    await this.env.SCREENSHOTS_R2.put(objectKey, input.data, {
+    await this.env.SCREENSHOTS_R2.put(this.bucketKey(objectKey), input.data, {
       httpMetadata: { contentType: "application/octet-stream" },
     });
     try {
@@ -539,7 +550,7 @@ export class UserHubDO extends DurableObject<Env> {
       );
     } catch (error) {
       // Compensating delete so a failed bookkeeping write cannot orphan the blob.
-      await this.env.SCREENSHOTS_R2.delete(objectKey).catch(() => undefined);
+      await this.env.SCREENSHOTS_R2.delete(this.bucketKey(objectKey)).catch(() => undefined);
       throw error;
     }
 
@@ -566,7 +577,7 @@ export class UserHubDO extends DurableObject<Env> {
       return null;
     }
 
-    const object = await this.env.SCREENSHOTS_R2.get(objectKey);
+    const object = await this.env.SCREENSHOTS_R2.get(this.bucketKey(objectKey));
     if (!object) {
       this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE object_key = ?", objectKey);
       return null;
@@ -575,7 +586,7 @@ export class UserHubDO extends DurableObject<Env> {
   }
 
   private async purgeScreenshot(objectKey: string): Promise<void> {
-    await this.env.SCREENSHOTS_R2.delete(objectKey).catch(() => undefined);
+    await this.env.SCREENSHOTS_R2.delete(this.bucketKey(objectKey)).catch(() => undefined);
     this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE object_key = ?", objectKey);
   }
 
@@ -592,7 +603,7 @@ export class UserHubDO extends DurableObject<Env> {
       )
       .toArray();
     if (expired.length > 0) {
-      await this.env.SCREENSHOTS_R2.delete(expired.map((row) => row.object_key));
+      await this.env.SCREENSHOTS_R2.delete(expired.map((row) => this.bucketKey(row.object_key)));
       this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE expires_at <= ?", now);
     }
 

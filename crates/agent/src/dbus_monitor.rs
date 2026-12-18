@@ -96,13 +96,37 @@ fn is_notify_call(msg: &Message) -> bool {
     member_ok && interface_ok
 }
 
+// Resolve only named icons in system themes. Never open a path or URI supplied by an app.
+fn notification_icon(icon: &str, app: &str) -> Option<String> {
+    use base64::Engine;
+    let app = app.to_ascii_lowercase().replace(' ', "-");
+    let desktop = format!("omarchy-{app}");
+    let agent = format!("omarchy-agent-{app}");
+    for name in [icon, app.as_str(), &desktop, &agent] {
+        if name.is_empty() || name.len() > 100 ||
+            !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { continue; }
+        for size in [48, 64, 32, 128, 96, 256] {
+            let path = format!("/usr/share/icons/hicolor/{size}x{size}/apps/{name}.png");
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if !meta.is_file() || meta.len() > 512 * 1024 { continue; }
+            let Ok((w,h)) = image::image_dimensions(&path) else { continue };
+            if w > 512 || h > 512 { continue; }
+            let Ok(img) = image::open(path) else { continue };
+            let mut png = std::io::Cursor::new(Vec::new());
+            img.thumbnail(48,48).write_to(&mut png, image::ImageFormat::Png).ok()?;
+            return Some(base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        }
+    }
+    None
+}
+
 async fn forward_if_permitted(
     msg: &Message,
     rules: &sudo_touch_protocol::NotificationRules,
     host_id: &str,
     out_tx: &mpsc::Sender<AgentIpcMessage>,
 ) {
-    let (app_name, _replaces_id, _app_icon, summary, body, _actions, hints, _expire_timeout) =
+    let (app_name, _replaces_id, app_icon, summary, body, _actions, hints, _expire_timeout) =
         match msg.body().deserialize::<NotifyBody>() {
             Ok(body) => body,
             Err(err) => {
@@ -118,7 +142,8 @@ async fn forward_if_permitted(
     let hour = local_hour();
     let id = fresh_notification_id(now);
     match notify::build_notification(&raw, rules, host_id, now, hour, id) {
-        Some(notification) => {
+        Some(mut notification) => {
+            notification.icon_png = notification_icon(&app_icon, &app_name);
             log_info(&format!(
                 "forwarding notification from {} ({:?})",
                 notification.app_name, notification.priority
@@ -169,6 +194,19 @@ fn urgency_from_hints(hints: &HashMap<String, OwnedValue>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_lookup_ignores_external_locations() {
+        assert!(notification_icon("file:///tmp/unknown.png", "../other").is_none());
+        assert!(notification_icon("https://invalid.example/icon.png", "..//").is_none());
+        if std::path::Path::new("/usr/share/icons/hicolor/48x48/apps/omarchy-discord.png").exists() {
+            use base64::Engine;
+            let data = notification_icon("", "Discord").unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+            let icon = image::load_from_memory(&bytes).unwrap();
+            assert!(icon.width() <= 48 && icon.height() <= 48);
+        }
+    }
 
     fn hints(pairs: &[(&str, OwnedValue)]) -> HashMap<String, OwnedValue> {
         pairs

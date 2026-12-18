@@ -1,0 +1,11 @@
+{
+  "name":"SudoLoco Machine",
+  "short_name":"Machine",
+  "id":"./",
+  "start_url":"./",
+  "scope":"./",
+  "display":"standalone",
+  "theme_color":"#101011",
+  "background_color":"#101011",
+  "icons":[{"src":"./icon-192x192.png","type":"image/png","sizes":"192x192"},{"src":"./icon-512x512.png","type":"image/png","sizes":"512x512"}]
+}

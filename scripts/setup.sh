@@ -62,6 +62,7 @@ echo "    ok: cargo, rustup (wasm32-unknown-unknown), wasm-bindgen, node, npx"
 echo "==> 2/4 Building Rune + iroh WASM PWA & checking VAPID secrets"
 run_cmd "cd \"$root\" && ./scripts/build-web.sh"
 
+umask 077
 vars_file="$root/worker/.dev.vars"
 if [[ ! -f "$vars_file" ]]; then
     if $dry_run; then
@@ -73,6 +74,15 @@ if [[ ! -f "$vars_file" ]]; then
     fi
 else
     echo "    reusing existing worker/.dev.vars"
+fi
+
+if ! $dry_run && ! $skip_deploy; then
+    for key in SUDO_TOUCH_HOST_TOKEN SUDO_TOUCH_PHONE_TOKEN; do
+        if ! grep -q "^$key=" "$vars_file"; then
+            printf '%s=%s\n' "$key" "$(node -p 'require("crypto").randomBytes(32).toString("hex")')" >> "$vars_file"
+        fi
+    done
+    chmod 0600 "$vars_file"
 fi
 
 echo "==> 3/4 Deploying Cloudflare Worker & PWA assets"
@@ -88,23 +98,18 @@ $dry_run && install_args+=("--dry-run")
 $with_deadbolt && install_args+=("--with-deadbolt")
 "$root/scripts/install.sh" "${install_args[@]}"
 
+if $dry_run; then
+    echo "Preview complete. No services were installed."
+    exit 0
+fi
 cat <<'EOF'
+Before pairing, set SUDO_TOUCH_RP_ID to your trusted PWA hostname in /etc/sudo-touch/env.
+If using the Worker, also set SUDO_TOUCH_WORKER_URL and copy the separate
+SUDO_TOUCH_HOST_TOKEN and SUDO_TOUCH_PHONE_TOKEN from worker/.dev.vars.
+Keep the environment file private. Restart the v2 test service after configuration.
 
-========================================================================
-sudoloco host setup complete. Next, set up your phone in 3 steps:
-
-  1. Pair Host via QR Code:
-       Run `sudo sudo-touchd pair` on this computer.
-       Open your Worker PWA URL on your phone (or scan the terminal QR
-       with your iPhone Camera -> open link -> tap Confirm Pairing).
-
-  2. Install on Home Screen (required on iOS for Push & App Icon Badges):
-       In Safari, tap Share -> "Add to Home Screen", then open sudoloco
-       from the new Home Screen icon.
-
-  3. Enroll Face ID Passkey & Push Badges:
-       Open Prefs -> Pair / Setup (QR), tap "Enroll Face ID Passkey",
-       then tap "Enable Push & Badges" to receive instant sudo alerts
-       and live numeric badges on your home-screen icon.
-========================================================================
+Open the PWA in Safari, add it to the Home Screen and reopen it from there.
+Run sudo sudoloco qr on the test host and scan the code or paste the payload.
+Confirm the passkey prompt. Alerts require the optional Worker.
+Follow docs/DEVICE-CHECK.md before relying on the device.
 EOF

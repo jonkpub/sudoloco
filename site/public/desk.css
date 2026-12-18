@@ -1,0 +1,413 @@
+#room {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+#night[data-mode="desk"]
+  :is(#intro, #veil, footer, #audio, #view, #menu, #loading) {
+  display: none;
+}
+[data-mode="desk"] #city {
+  cursor: default;
+}
+#night[data-mode="desk"] header {
+  top: 0;
+  left: 0;
+  right: 0;
+  min-height: 80px;
+  padding: 0 3%;
+  background: linear-gradient(#000c, transparent);
+  z-index: 3;
+  pointer-events: none;
+}
+[data-mode="desk"] #home {
+  pointer-events: auto;
+}
+#laptop,
+#handset,
+#remote,
+#insert {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform-origin: 0 0;
+  background: #050505;
+  color: #fff;
+  overflow: hidden;
+}
+#room[data-cut="interactive"] :is(#laptop, #handset) {
+  pointer-events: auto;
+}
+#laptop {
+  width: 960px;
+  height: 600px;
+  user-select: text;
+}
+#handset,
+#remote,
+#insert {
+  width: 360px;
+  height: 740px;
+  border-radius: 29px;
+}
+#remote,
+#room[data-zoom="laptop"] #laptop,
+#room[data-zoom="phone"] #handset,
+[data-zoom="phone"] + #insert {
+  left: 50%;
+  top: 50%;
+  transform-origin: center;
+  box-shadow:
+    0 0 0 7px #181818,
+    0 0 0 8px #777,
+    0 20px 100px #000;
+}
+#room:is([data-zoom="laptop"], [data-zoom="phone"]) {
+  background: #000b;
+  backdrop-filter: blur(7px);
+}
+#insert {
+  display: block;
+  z-index: 2;
+}
+#insert:empty {
+  display: none;
+}
+#insert video {
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  object-fit: contain;
+  border: 0;
+  box-shadow: none;
+}
+#night[data-mode="film"] :is(#direct, #sub, header) {
+  z-index: 4;
+}
+#night[data-mode="film"] #sub {
+  bottom: 11%;
+  font-size: clamp(14px, 1.22vw, 21px);
+}
+#room[data-cut="film"] #deskNav {
+  display: none;
+}
+#guest,
+#guest iframe,
+#deskTask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+#guest {
+  background:
+    linear-gradient(110deg, #000d, #08080844),
+    url(/street.jpg) center/cover;
+}
+#deskTask:not(:empty) {
+  display: grid;
+  place-items: center;
+  background: #0007;
+}
+#deskTask:empty {
+  display: none;
+}
+#deskNotice {
+  position: absolute;
+  right: 22px;
+  bottom: 40px;
+  font: 20px type;
+  background: white;
+  color: #111;
+  padding: 12px 20px;
+  pointer-events: none;
+}
+#deskNotice:empty {
+  display: none;
+}
+#deskNav {
+  display: flex;
+  pointer-events: auto;
+  align-items: center;
+  position: absolute;
+  bottom: max(3%, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 15px;
+  white-space: nowrap;
+  gap: 8px;
+  background: #060606f5;
+  border: 1px solid #555;
+}
+#deskNav button {
+  font: 600 13px type;
+  padding: 0 14px;
+}
+#deskNav button[aria-pressed="true"] {
+  background: white;
+  color: black;
+  text-shadow: none;
+}
+#deskNav #leaveDesk {
+  border-left: 1px solid #555;
+}
+.deskWindow {
+  position: relative;
+  width: 800px;
+  padding: 48px 46px;
+  background: #090909f7;
+  border: 2px solid #aaa;
+  box-shadow: 10px 14px 40px #000;
+}
+.deskWindow small,
+.mobileWelcome span {
+  font: 19px type;
+  letter-spacing: 0.1em;
+  color: #bbb;
+}
+.deskWindow h2,
+.mobileWelcome h2 {
+  font: 68px/1.14 poster;
+  text-transform: uppercase;
+  margin: 20px 0;
+}
+.deskWindow p,
+.mobileWelcome p {
+  font: 25px/1.4 type;
+  color: #ddd;
+  margin: 14px 0 30px;
+}
+.deskWindow button,
+.mobileWelcome button,
+.mobileWelcome a {
+  background: white;
+  color: black;
+  text-shadow: none;
+  text-decoration: none;
+  font: 24px poster;
+  padding: 12px 26px;
+  margin-right: 15px;
+}
+.deskWindow button + button {
+  background: none;
+  color: white;
+  border: 1px solid #fff;
+}
+.deskWindow button.bare,
+.deskWindow a {
+  display: block;
+  background: none;
+  color: #eee;
+  font: 21px type;
+  padding: 16px 0 0;
+  text-transform: none;
+  text-align: left;
+}
+.deskWindow button:hover,
+.mobileWelcome button:hover {
+  opacity: 0.7;
+}
+.deskWindow pre {
+  font: 20px/1.6 type;
+  white-space: pre-wrap;
+}
+.pairingCard {
+  width: 900px;
+  display: flex;
+  gap: 25px;
+  align-items: center;
+}
+.pairingCard canvas {
+  width: 335px;
+  flex: none;
+}
+.pairingCard p {
+  font-size: 21px;
+}
+.mobileWelcome {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 54px 27px 37px;
+  background:
+    linear-gradient(#0003, #000b 45%, #060606 75%),
+    url(/street.jpg) 58% center/cover;
+}
+.mobileWelcome img {
+  border-radius: 22%;
+  width: 64px;
+  margin-bottom: 10px;
+}
+.mobileWelcome strong {
+  font: 28px poster;
+  text-transform: uppercase;
+  margin-bottom: auto;
+}
+.mobileWelcome h2 {
+  font-size: 46px;
+  margin: 11px 0;
+}
+.mobileWelcome span,
+.mobileWelcome small {
+  font: 15px type;
+}
+.mobileWelcome p {
+  font-size: 19px;
+}
+.mobileWelcome button {
+  justify-content: center;
+  margin: 0 0 18px;
+}
+.filmConsole {
+  height: 470px;
+  width: 820px;
+}
+.filmConsole canvas {
+  position: absolute;
+  right: 50px;
+  top: 140px;
+}
+.filmConsole pre {
+  font: 28px/1.25 type;
+}
+#pairing {
+  gap: 14px;
+}
+#pairing span {
+  color: #ccc;
+  font-size: 11px;
+}
+@media (max-width: 740px) {
+  #deskNav {
+    bottom: max(12px, env(safe-area-inset-bottom));
+    padding: 2px 4px;
+    gap: 2px;
+  }
+  #deskNav button {
+    font-size: 11px;
+    padding: 0 7px;
+    letter-spacing: 0;
+  }
+  #pairing span {
+    display: none;
+  }
+}
+@media (max-height: 510px) {
+  #deskNav {
+    bottom: 3px;
+  }
+  #night[data-mode="desk"] header {
+    min-height: 40px;
+  }
+}
+#room[data-zoom="phone"] #laptop {
+  opacity: 0;
+  pointer-events: none;
+}
+#room[data-zoom="laptop"] #laptop,
+#room[data-zoom="phone"] #handset {
+  z-index: 2;
+}
+#deskNav {
+  z-index: 3;
+}
+#room .filmConsole canvas {
+  top: 113px;
+  right: 40px;
+}
+#room[data-cut="film"] .filmConsole pre {
+  font-size: 26px;
+}
+@media (max-width: 650px) {
+  #laptop .deskWindow {
+    width: 938px;
+    padding: 32px;
+  }
+  #laptop .deskWindow p {
+    font-size: 32px;
+    margin: 16px 0 25px;
+  }
+  #laptop .deskWindow button,
+  #laptop .deskWindow a {
+    font-size: 34px;
+  }
+  #laptop .pairingCard p {
+    font-size: 27px;
+  }
+  #laptop .pairingCard h2 {
+    font-size: 52px;
+  }
+  #laptop .pairingCard canvas {
+    width: 385px;
+  }
+}
+/* Keep the controls in the same strip as manual navigation so the
+   phone remains fully accessible during the guided tour. */
+#room[data-guide] #deskNav {
+  display: none;
+}
+#deskGuide:not([hidden]) {
+  position: absolute;
+  z-index: 4;
+  pointer-events: auto;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(520px, calc(100% - 24px));
+  padding: 5px 6px 5px 16px;
+  gap: 12px;
+  background: #090909f5;
+  border: 1px solid #646464;
+  box-shadow: 0 6px 24px #000a;
+}
+#deskGuide small,
+#deskGuide strong {
+  display: block;
+}
+#deskGuide small {
+  font:
+    10px type,
+    monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #bbb;
+}
+#deskGuide strong {
+  margin-top: 4px;
+  font:
+    600 15px/1.15 system-ui,
+    sans-serif;
+  letter-spacing: -0.01em;
+}
+#deskGuide button {
+  flex: none;
+  background: #fff;
+  color: #090909;
+  text-shadow: none;
+  font:
+    600 12px type,
+    monospace;
+  padding: 0 14px;
+}
+@media (max-width: 520px) {
+  #deskGuide:not([hidden]) {
+    width: calc(100% - 16px);
+    gap: 6px;
+    padding-left: 10px;
+  }
+  #deskGuide strong {
+    font-size: 13px;
+  }
+  #deskGuide button {
+    font-size: 10px;
+    padding: 0 8px;
+  }
+}
+@media (max-height: 510px) {
+  #deskGuide:not([hidden]) {
+    bottom: 3px;
+  }
+}

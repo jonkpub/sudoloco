@@ -71,6 +71,9 @@ run_step "rm -f \"${agent_unit}\""
 echo "    Note: run 'systemctl --user disable --now sudo-touch-agent.service' in your user session if active."
 
 echo "==> 3/4 Removing binaries from ${prefix}"
+if [[ $(readlink "$prefix/sudoloco") == sudo-touchd ]]; then
+    run_step "sudo unlink \"$prefix/sudoloco\""
+fi
 run_step "sudo rm -f \"${prefix}/sudo-touch-pam\" \"${prefix}/sudo-touchd\" \"${prefix}/sudo-touch-agent\""
 
 echo "==> 4/4 Cleaning state"

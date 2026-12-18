@@ -186,18 +186,17 @@ export async function createVapidAuthHeader(audience: string, vapid: VapidKeys):
 export interface EncryptedPushPayload {
   /** AES-128-GCM ciphertext over (plaintext || 0x02), tag included. */
   ciphertext: Uint8Array;
-  /** 16-byte random salt for the `Encryption: salt=` header. */
+  /** 16-byte random salt for the aes128gcm record header. */
   salt: Uint8Array;
-  /** 65-byte raw ephemeral ECDH public key for `Crypto-Key: dh=`. */
+  /** 65-byte raw ephemeral ECDH public key for the record header. */
   ephemeralPublicKey: Uint8Array;
 }
 
 /**
  * Encrypt a push payload for a subscription per RFC 8291 (aes128gcm).
  *
- *   IKM   = ECDH(ephemeral server key, subscription p256dh key)
- *   CEK   = HKDF-SHA256(IKM, salt=auth, info="WebPush: key"    || 0x01, 16)
- *   Nonce = HKDF-SHA256(IKM, salt=auth, info="WebPush: nonce" || 0x01, 12)
+ * Derive the input key from both public keys and the subscription secret,
+ * then derive the content key and nonce with a fresh per-message salt.
  *   record = plaintext || 0x02   (single final record, no padding)
  */
 export async function encryptPushPayload(
@@ -214,7 +213,7 @@ export async function encryptPushPayload(
   const authSecret = b64urlToBytes(subscription.auth);
 
   // Ephemeral Application Server key pair (exportable so the raw public key
-  // can travel in the Crypto-Key header). workers-types models generateKey
+  // can travel in the record header). workers-types models generateKey
   // as `CryptoKey | CryptoKeyPair`, so narrow to the pair.
   const asKeys = (await crypto.subtle.generateKey(
     { name: "ECDH", namedCurve: "P-256" },
@@ -232,21 +231,23 @@ export async function encryptPushPayload(
     ),
   );
 
-  const hkdf = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
-  const cek = new Uint8Array(
-    await crypto.subtle.deriveBits(
-      { name: "HKDF", hash: "SHA-256", salt: authSecret, info: textEncoder.encode("WebPush: key\u0001") },
-      hkdf,
-      128,
-    ),
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  // workers-types types exportKey as `ArrayBuffer | JsonWebKey`; "raw" is always bytes.
+  const ephemeralPublicKey = new Uint8Array(
+    (await crypto.subtle.exportKey("raw", asKeys.publicKey)) as ArrayBuffer,
   );
-  const nonce = new Uint8Array(
-    await crypto.subtle.deriveBits(
-      { name: "HKDF", hash: "SHA-256", salt: authSecret, info: textEncoder.encode("WebPush: nonce\u0001") },
-      hkdf,
-      96,
-    ),
-  );
+
+  const shared = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const info = new Uint8Array([...textEncoder.encode("WebPush: info\0"),
+    ...b64urlToBytes(subscription.p256dh), ...ephemeralPublicKey]);
+  const input = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: authSecret, info }, shared, 256);
+  const hkdf = await crypto.subtle.importKey("raw", input, "HKDF", false, ["deriveBits"]);
+  const derive = (label: string, bits: number) => crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt, info: textEncoder.encode("Content-Encoding: " + label + "\0") },
+    hkdf, bits);
+  const cek = await derive("aes128gcm", 128);
+  const nonce = await derive("nonce", 96);
 
   // Single final record: plaintext || 0x02 delimiting octet (RFC 8188 §2.1).
   const plaintextBytes = textEncoder.encode(plaintext);
@@ -257,12 +258,6 @@ export async function encryptPushPayload(
   const aesKey = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, record),
-  );
-
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  // workers-types types exportKey as `ArrayBuffer | JsonWebKey`; "raw" is always bytes.
-  const ephemeralPublicKey = new Uint8Array(
-    (await crypto.subtle.exportKey("raw", asKeys.publicKey)) as ArrayBuffer,
   );
 
   return { ciphertext, salt, ephemeralPublicKey };
@@ -303,6 +298,14 @@ export async function sendWebPush(
   if (!url) throw new Error("unsupported_push_endpoint");
   const { ciphertext, salt, ephemeralPublicKey } = await encryptPushPayload(payload, keys);
   const authorization = await createVapidAuthHeader(url.origin, vapid);
+  // RFC 8188 header: salt, big-endian record size, key length and raw server key.
+  if (ciphertext.length + 86 > 4096) throw new Error("Wake exceeds single record limit");
+  const body = new Uint8Array(86 + ciphertext.length);
+  body.set(salt);
+  new DataView(body.buffer).setUint32(16, 4096);
+  body[20] = 65;
+  body.set(ephemeralPublicKey, 21);
+  body.set(ciphertext, 86);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), WEB_PUSH_REQUEST_TIMEOUT_MS);
   try {
@@ -313,11 +316,9 @@ export async function sendWebPush(
         Urgency: options.urgency ?? "high",
         "Content-Encoding": "aes128gcm",
         "Content-Type": "application/octet-stream",
-        Encryption: `salt=${bytesToB64url(salt)}`,
-        "Crypto-Key": `dh=${bytesToB64url(ephemeralPublicKey)}`,
         Authorization: authorization,
       },
-      body: ciphertext as unknown as ArrayBuffer,
+      body: body.buffer,
       redirect: "manual",
       signal: controller.signal,
     });

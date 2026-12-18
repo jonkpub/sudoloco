@@ -1,4 +1,4 @@
-//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `reset`, `vm-gate`.
+//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`, `vm-gate`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -60,11 +60,15 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Revoke one direct pairing by its full NodeID. Requires a running daemon.
+    Revoke { node_id: String },
     /// Wipe the persisted state: unpairs every device and rotates all keys.
     Reset,
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
     /// suspended VM to a paired device (iroh plane + blind push wake), wait
-    /// for its Face ID verdict, resume, and print the resumed JSON result.
+    /// for a decision and print JSON. A reply stops the script. Decisions
+    /// with messages return decision, approved, message, and an optional
+    /// script result. Without a message, stdout is the original script result.
     VmGate {
         /// Path to the psychoscript gate program to run.
         #[arg(long)]
@@ -95,6 +99,11 @@ async fn main() -> anyhow::Result<()> {
         Command::Toggle { armed, forward, screenshots } => {
             toggle(&cfg, armed, forward, screenshots.as_deref())
         }
+        Command::Revoke { node_id } => {
+            sudo_touchd::admin::request(&cfg, &node_id).await?;
+            println!("Direct pairing revoked. Retire any worker grants and notification subscriptions separately.");
+            Ok(())
+        }
         Command::Reset => reset(&cfg),
         Command::Pair => run(cfg, Mode::Pair).await,
         Command::Serve => run(cfg, Mode::Serve).await,
@@ -106,7 +115,7 @@ async fn main() -> anyhow::Result<()> {
 
 /// `sudo-touchd vm-gate --script <path> --title <title>`: run the gate
 /// program, teleport the suspended VM state to a paired device, wait for the
-/// verified resume, and print the resumed JSON result on stdout.
+/// device response, and print its JSON result on stdout.
 async fn vm_gate(cfg: Config, script: PathBuf, title: String, timeout_secs: u64) -> anyhow::Result<()> {
     let hostname = cfg
         .hostname_override
@@ -209,7 +218,27 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         }
     }
 
+    {
+        let controls = ctx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if let Err(e) = controls.refresh_controls() {
+                    tracing::warn!("refreshing local controls failed: {e:#}");
+                }
+            }
+        });
+    }
+
     // ---- local sockets ----
+    {
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sudo_touchd::admin::serve(ctx).await {
+                tracing::error!("local revocation service unavailable: {e:#}");
+            }
+        });
+    }
     {
         let ctx = ctx.clone();
         let path = cfg.agent_socket.clone();
@@ -263,8 +292,12 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
                         return;
                     }
                 };
+                let anchor = {
+                    let st = ctx.state.lock().unwrap();
+                    (st.audit_seq, st.last_audit_hash.clone())
+                };
                 match worker
-                    .register(&hostname, &node_id_for_register, &pubkey, Duration::from_secs(8))
+                    .register(&hostname, &node_id_for_register, &pubkey, anchor, Duration::from_secs(8))
                     .await
                 {
                     Ok(()) => info!("host registered with the worker control plane"),
@@ -330,8 +363,8 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     for peer in &state.paired_peers {
         println!(
             "  - {} ({}) passkey: {}",
-            peer.device_name,
-            &peer.peer_node_id[..16.min(peer.peer_node_id.len())],
+            peer.device_name.escape_default(),
+            peer.peer_node_id,
             if peer.webauthn_cred_id.is_some() { "enrolled" } else { "none" }
         );
     }

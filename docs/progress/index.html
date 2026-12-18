@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c1014">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>SudoLoco · Project tracker</title>
+<link rel="stylesheet" href="./style.css?v=3">
+<script src="./site.js?v=4" defer></script>
+</head>
+<body>
+<header><div class="wrap rail"><a class="brand" href="#updates"><span aria-hidden="true">&gt;_</span>SudoLoco</a><span class="meta">Project tracker</span></div></header>
+<main class="wrap">
+<section class="hero" aria-label="Project overview">
+<div class="stamp"><span>Technical preview</span><time id="updated"></time></div>
+<h1>Project <em>progress</em></h1>
+<div id="stats"></div>
+<a href="#checks/interactive" class="next"><span>Next device check ↗</span><strong>Pair the installed iPhone PWA</strong><p>Write a file in Terminal, open it in Files and reconnect to the same Linux boot.</p></a>
+<a class="anchor" href="#goals/queue">Open assignments and dependencies ↗</a>
+</section>
+<nav aria-label="Handbook"><a href="#updates">Latest</a><a href="#goals">PRD</a><a href="#plan">Plan</a><a href="#checks">Evidence</a><a href="#docs">Docs</a></nav>
+<div class="tools">
+<label class="search"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="8" r="5.7"/><path d="m12 12 5 5"/></svg><input type="search" aria-label="Search current section" placeholder="Search this section" autocomplete="off"></label>
+<select id="filter" aria-label="Filter by status"><option value="">All statuses</option><option value="verified">Verified</option><option value="partial">In progress</option><option value="blocked">Blocked</option><option value="planned">Planned</option></select>
+</div>
+<div class="heading"><h2 id="title">Loading…</h2><span id="count" role="status"></span></div>
+<p id="intro"></p>
+<div id="list"></div>
+<noscript>Enable JavaScript to filter these notes or read the <a href="status.json">project record</a>.</noscript>
+<footer><span>Published from the repo · Read only</span><a href="status.json">Project data ↗</a></footer>
+</main>
+</body>
+</html>

@@ -2,9 +2,10 @@
 <!-- sudoloco PWA shell. wasm-bindgen fills in app.js / app_bg.wasm. -->
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#07080a">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f5ef">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="sudoloco">
@@ -20,22 +21,137 @@
 <link rel="apple-touch-icon" sizes="152x152" href="apple-touch-icon-152x152.png">
 <link rel="apple-touch-icon" sizes="120x120" href="apple-touch-icon-120x120.png">
 <style>
-  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; background: #07080a; }
-  #status { font: 16px system-ui, sans-serif; padding: 24px; color: #7a7a7a; }
+  html, body { margin: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; touch-action: none; background: #F2F2F7; }
+  /* Keep the drawing surface independent of WebKit's fixed-position box.
+     Rune still receives the real safe insets for controls and keyboard layout. */
+  html.phone-full, html.phone-full body, html.phone-full canvas[data-rune-canvas] {
+    height: var(--phone-height, 100lvh) !important;
+  }
+
+  html[data-mode=dark] {color-scheme:dark; --base:#101115; --panel:#202126; --ink:#faf8f4; --sub:#c0bec5; --action:#efc675; --on:#201709}
+  html[data-mode=light] {color-scheme:light; --base:#f7f5ef; --panel:white; --ink:#18181c; --sub:#53535a; --action:#191815; --on:#f1c876}
+  html,body {background:var(--base)}
+  .sealed body {visibility:hidden}
+  #gate {box-sizing:border-box;width:min(90vw,380px);margin:auto;border:1px solid #8883;border-radius:30px;padding:28px 22px 20px;text-align:center;background:var(--panel);color:var(--ink);font:16px/1.4 system-ui;touch-action:pan-y}
+  #gate::backdrop {background:var(--base)}
+  #gate img {border-radius:18px}
+  #gate h1 {font-size:23px;margin:12px 0 6px;letter-spacing:-.6px}
+  #gate p {margin:0 0 18px;color:var(--sub)}
+  #gate button {width:100%;padding:14px 6px;border-radius:30px;border:0;background:transparent;color:inherit;font:600 16px system-ui}
+  #gate #verify {background:var(--action);color:var(--on)}
+  #gate button:disabled {opacity:.55}
+  #gate #lock-error {font-size:14px}
 </style>
-<div id="status">Loading sudoloco…</div>
+<dialog id="gate" aria-labelledby="lock-title" aria-describedby="lock-copy">
+  <img width="66" height="66" src="apple-touch-icon.png" alt="">
+  <h1 id="lock-title"></h1><p id="lock-copy"></p><p id="lock-error" role="alert"></p>
+  <button id="verify"></button><button id="lock-now" hidden>Lock now</button><button id="cancel" hidden>Cancel</button>
+</dialog>
+
+<style>
+#status{position:fixed;inset:0;z-index:50;display:grid;place-items:center;pointer-events:none;background:#101113;color:#f5edda;font:16px system-ui,sans-serif;overflow:hidden;transition:opacity .16s}
+#status .show{display:grid;justify-items:center;gap:16px;position:relative;z-index:1}
+#status .art{width:min(260px,74vw,45vh);aspect-ratio:1;display:grid;place-items:center}
+#status svg{grid-area:1/1;width:100%;height:100%;overflow:visible}
+#status b{font-size:26px;letter-spacing:-1px}
+#status small{font:11px monospace;letter-spacing:2px;color:#bbb8af}
+#status .gold{color:#e8b649}
+#status .pour,#status .wink,#status .spill,#status .stream{opacity:0}
+#status .eye,#status .liquid,#status .papi{transform-box:fill-box;transform-origin:center}
+#status .liquid,#status .flood{transform-origin:bottom;transform:scaleY(0)}
+#status .art{position:relative}
+#status .drop{position:absolute;top:96%;left:66%;width:4px;height:12px;opacity:0;background:#e8b649;border-radius:50%}
+#status .drop.second{top:84%;left:35%}
+@keyframes sl-drop{0%{opacity:0;transform:translateY(0)}8%,95%{opacity:1}100%{opacity:0;transform:translateY(49vh)}}
+#status .flood{position:absolute;bottom:0;width:100%;height:22%;background:linear-gradient(#f7bf56,#af5718);border-top:3px solid #ffe0a0}
+#status .flood:before{content:"";position:absolute;top:-6px;width:110%;left:-5%;border-radius:50%;background:#ffda88;height:10px}
+@keyframes sl-wink{35%,75%{opacity:1}}
+@keyframes sl-eye{35%,75%{opacity:0;transform:scaleY(.05)}}
+@keyframes sl-hide{to{opacity:0;transform:scale(.9)}}
+@keyframes sl-show{to{opacity:1}}
+@keyframes sl-fill{to{transform:scaleY(1)}}
+@keyframes sl-pour{from{transform:rotate(-43deg)}to{transform:rotate(0deg)}}
+@keyframes sl-flow{5%,90%{opacity:1}100%{opacity:0}}
+@media(prefers-reduced-motion:no-preference){
+#status.play .eye{animation:sl-eye .36s .13s both}
+#status.play .wink{animation:sl-wink .36s .13s both}
+#status.play .papi{animation:sl-hide .22s 1.15s forwards}
+#status.play .pour{animation:sl-show .2s 1.38s forwards}
+#status.play .bottle{transform-origin:130px 97px;animation:sl-pour .5s 1.37s both}
+#status.play .stream{animation:sl-flow 7s 1.8s both}
+#status.play .liquid{animation:sl-fill 1.65s 1.95s linear forwards}
+#status.play .spill{animation:sl-flow 5.3s 3.6s both}
+#status.play .drop{animation:sl-drop .62s 3.9s ease-in 8}
+#status.play .drop.second{animation-delay:4.23s;animation-iteration-count:7}
+#status.play .flood{animation:sl-fill 5s 3.83s ease-out forwards}
+}
+@media(prefers-reduced-motion:reduce){#status{transition:none}}
+</style>
+<div id="status" role="status" aria-label="Loading sudoLoco">
+ <div class="show">
+ <div class="art" aria-hidden="true">
+ <svg class="papi" viewBox="0 0 192 192" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M32 54V43Q32 33 42 33H57M135 33H151Q160 33 160 43V54M32 133V150Q32 159 42 159H57M135 159H151Q160 159 160 150V133"/>
+ <g fill="currentColor"><circle cx="57" cy="33" r="2"/><circle cx="135" cy="33" r="2"/><circle cx="57" cy="159" r="2"/><circle cx="135" cy="159" r="2"/></g>
+ <path d="M65 65L77 37Q80 30 87 30H105Q112 30 115 37L127 65M70 55H122M27 65H165Q161 81 147 81H45Q31 81 27 65ZM64 81C58 152 134 152 128 81M63 90C52 90 52 104 65 110M129 90C140 90 140 104 127 110M83 98V102M86 118H106"/>
+ <path class="eye" d="M110 98V102"/><path class="wink" d="M104 101Q110 95 116 100M106 118l4-3"/>
+ <g class="gold" stroke-width="3"><path d="M59 108v8m0 8v10m0-3h-4m78-23v8m0 8v10m0-3h4M69 121Q95 182 123 121M90 159V155A6 6 0 0 1 102 155V159"/>
+ <circle cx="59" cy="120" r="4"/><circle cx="133" cy="120" r="4"/>
+ <path stroke-dasharray="1 10" stroke-width="7" d="M70 123Q96 181 122 123"/>
+ <rect x="88" y="159" width="16" height="13" rx="2" fill="currentColor"/><path stroke="#101113" d="M96 164v3"/></g></svg>
+ <svg class="pour" viewBox="0 0 260 260" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+ <defs><clipPath id="shot"><path d="M99 145H161L153 215H107Z"/></clipPath></defs>
+ <g class="bottle"><g transform="translate(130 97) rotate(-52)">
+ <path d="M-10 0V-29Q-10-36-23-42Q-32-46-32-56V-112Q-32-119-25-119H25Q32-119 32-112V-56Q32-46 23-42Q10-36 10-29V0Z"/>
+ <rect x="-13" y="-6" width="26" height="7" rx="2" fill="#101113"/>
+ <path class="gold" d="M-10-15H10M-10-22H10M-24-58H24V-109H-24Z"/>
+ <g font-family="system-ui" text-anchor="middle" stroke="none" font-weight="bold"><text y="-92" font-size="11" fill="#e8b649">AUTH</text><text y="-76" font-size="17" fill="#f5edda">100</text><text y="-65" font-size="10" fill="#f5edda">PROOF</text></g>
+ </g></g>
+ <path class="stream gold" stroke-width="6" d="M130 100Q146 115 139 143L132 211"/>
+ <g clip-path="url(#shot)"><rect class="liquid" x="98" y="144" width="66" height="72" stroke="none" fill="#edaa39"/></g>
+ <path d="M98 145H162L153 220H107ZM107 212H153"/>
+ <path class="spill gold" stroke-width="5" d="M141 150Q170 132 169 160L173 250M120 148Q97 135 93 164V198"/>
+ <path class="spill gold" d="M176 140l7-7M181 151h10M86 142l-5-6M94 210v6"/>
+ </svg><i class="drop"></i><i class="drop second"></i></div>
+ <b>sudo<span class="gold">Loco</span></b><small>LOADING…</small>
+ </div><div class="flood"></div>
+</div>
+
+<script src="jsQR.js"></script>
 <script src="bridge.js"></script>
 <script type="module">
-  import init from './app.js';
-  try {
+  if (navigator.standalone && /iPhone/.test(navigator.userAgent)) {
+    const fitPhone = () => {
+      const root = document.documentElement;
+      const portrait = innerWidth <= innerHeight;
+      const width = portrait ? Math.min(screen.width,screen.height) : Math.max(screen.width,screen.height);
+      const height = portrait ? Math.max(screen.width,screen.height) : Math.min(screen.width,screen.height);
+      // Only compensate for a missing system strip in a full-screen phone window.
+      const full = Math.abs(width-innerWidth) <= 2 && height >= innerHeight && height-innerHeight <= 110;
+      root.classList.toggle('phone-full',full);
+      if (full) root.style.setProperty('--phone-height',height+'px');
+    };
+    fitPhone();
+    addEventListener('pageshow',fitPhone);
+    addEventListener('resize',fitPhone);
+    addEventListener('orientationchange',() => requestAnimationFrame(fitPhone));
+  }
+  stBridge.startProtected(async () => {
+    const splash = document.querySelector('#status');
+    splash.classList.add('play');
+    try {
       // Expose the wasm exports to the classic-script bridge: bridge.js's voxl
       // remote-input listeners call `stWasm.stream_input_event(json)` to forward
       // touch/key events back into Rust over the iroh stream.
+      const {default:init} = await import('./app.js');
       globalThis.stWasm = await init();
-      document.querySelector('#status').remove();
-  } catch (error) {
-      document.querySelector('#status').textContent = String(error);
+      splash.style.opacity = '0';
+      setTimeout(() => splash.remove(), 180);
+    } catch (error) {
+      splash.setAttribute('aria-label', 'Startup failed');
+      splash.textContent = String(error);
       console.error(error);
-  }
+    }
+  });
 </script>
 </html>

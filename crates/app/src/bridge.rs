@@ -9,6 +9,63 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewEntry)]
+    pub fn review_entry() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = openMachine)]
+    pub fn open_machine();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = machineEntry)]
+    pub fn machine_entry() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = ownerAvailable)]
+    pub fn owner_available() -> bool;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = ownerInvite)]
+    pub async fn owner_invite() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewActive)]
+    pub fn review_active() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewPaired)]
+    pub fn review_paired() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetReview)]
+    pub fn forget_review();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewVisible)]
+    pub fn review_visible() -> bool;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = reviewTasks)]
+    pub async fn review_tasks(request: &str) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = selectionTick)]
+    pub fn selection_tick();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = darkMode)]
+    pub fn dark_mode() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge)]
+    pub fn appearance() -> String;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = setAppearance)]
+    pub fn set_appearance(mode: &str);
+    #[wasm_bindgen(js_namespace = stBridge, js_name = lockEnabled)]
+    pub fn lock_enabled() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = lockSettings)]
+    pub fn lock_settings();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = setVaultOpen)]
+    pub fn set_vault_open(open: bool);
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = newId)]
+    pub fn new_id() -> String;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = finishSetup)]
+    pub fn finish_setup();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = resumeSetup)]
+    pub fn resume_setup() -> bool;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = setPhoneToken)]
+    pub fn set_phone_token(token: &str, node: &str);
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = pairedHosts)]
+    pub fn paired_hosts() -> Result<String, JsValue>;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = activateHost)]
+    pub fn activate_host(node: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetHost)]
+    pub fn forget_host(node: &str);
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = deviceSeed)]
+    pub fn device_seed(node: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = rememberHost)]
+    pub async fn remember_host(node: &str, name: &str, seed: &str, credential: &str, rp: &str, audit: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = auditKey)]
+    pub fn audit_key(node: &str) -> Result<String, JsValue>;
+
     /// `stBridge.webauthnAssert(challengeB64, rpId) -> Promise<json>`.
     ///
     /// Produces a platform-authenticator assertion for the paired host's
@@ -19,6 +76,11 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = stBridge, js_name = "enrollPasskey")]
     fn enroll_passkey_js(rp_id: &str) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = stBridge, js_name = watchPush)]
+    pub fn watch_push(callback: &js_sys::Function);
+    #[wasm_bindgen(js_namespace = stBridge, js_name = watchWake)]
+    pub fn watch_wake(callback: &js_sys::Function);
 
     #[wasm_bindgen(js_namespace = stBridge, js_name = "pushSubscribe")]
     fn push_subscribe_js() -> js_sys::Promise;
@@ -38,8 +100,11 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "readPairingHash")]
     fn read_pairing_hash_js() -> String;
 
+    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = readPairClipboard)]
+    pub fn read_pair_clipboard() -> Result<js_sys::Promise, JsValue>;
+
     #[wasm_bindgen(js_namespace = stBridge, js_name = "scanQrCode")]
-    fn scan_qr_code_js() -> js_sys::Promise;
+    fn scan_qr_code_js(x: f32, y: f32) -> js_sys::Promise;
 
     #[wasm_bindgen(js_namespace = stBridge, js_name = "sandboxCheck")]
     fn sandbox_check_js(command: &str, box_id: &str) -> js_sys::Promise;
@@ -67,6 +132,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = stBridge, js_name = "streamLayout")]
     fn stream_layout_js(x: f32, y: f32, w: f32, h: f32);
 
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamViewer")]
+    pub fn stream_viewer(w: f32, h: f32, handle_y: f32, expanded: bool, upright: bool);
+
     /// `stBridge.streamFrame(seq, tsUs, width, height, keyframe, codec, dataB64)`:
     /// decodes one `IrohMessage::StreamFrame` onto the overlay canvas — H.264 via a
     /// WebCodecs `VideoDecoder` (`avc1.42001f`), JPEG via `createImageBitmap`.
@@ -84,6 +152,8 @@ extern "C" {
     /// `stBridge.streamHide()`: hides the overlay canvas and closes the decoder.
     #[wasm_bindgen(js_namespace = stBridge, js_name = "streamHide")]
     fn stream_hide_js();
+    #[wasm_bindgen(js_namespace = stBridge, js_name = "paintCount")]
+    pub fn paint_count() -> f64;
 
     /// `stBridge.streamSetInput(enabled)`: gates remote-input capture on the canvas.
     /// Also mirrored into the net task so `StreamInput` commands are dropped there
@@ -138,8 +208,8 @@ pub fn read_pairing_hash() -> String {
 }
 
 /// Opens the camera QR scanner if supported by the browser.
-pub async fn scan_qr_code() -> Result<String, String> {
-    await_promise(scan_qr_code_js()).await
+pub async fn scan_qr_code([x, y]: [f32; 2]) -> Result<String, String> {
+    await_promise(scan_qr_code_js(x, y)).await
 }
 
 /// Runs an isolated check command against `POST /api/sandbox/check`.
@@ -268,3 +338,4 @@ pub fn register_service_worker() {
         }
     });
 }
+pub fn now_fractional() -> f64 { now_secs_js() }

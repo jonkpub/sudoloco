@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="800" height="800">
+<rect width="800" height="800" fill="#101113"/>
+<g stroke-linecap="round" stroke-linejoin="round" fill="none">
+<rect x="10" y="10" width="780" height="780" rx="32" stroke="#d9a747" stroke-width="3"/>
+<rect x="22" y="22" width="756" height="756" rx="22" fill="#133e30" stroke="#916c32" stroke-width="2"/>
+<rect x="43" y="43" width="714" height="714" rx="18" fill="#fff6df" stroke="#e7b852" stroke-width="5"/>
+<g id="corner" stroke="#f2bc55" stroke-width="3"><path d="M22 97V48Q48 48 48 22H97M19 26L26 19L33 26L26 33Z"/></g>
+<use href="#corner" transform="rotate(90 400 400)"/><use href="#corner" transform="rotate(180 400 400)"/><use href="#corner" transform="rotate(270 400 400)"/>
+<path fill="#101113" stroke="#d9a747" stroke-width="2" d="M324 10H476L453 43H347Z"/>
+<path stroke="#fff6df" stroke-width="3" d="M368 28H432Q429 36 422 36H378Q371 36 368 28ZM385 28L391 15H409L415 28M389 22H411"/>
+<g stroke="#f4c362" stroke-width="3">
+<path d="M160 32H295M505 32H640M160 768H354M446 768H640M32 160V640M768 160V640"/>
+<path d="M400 760L412 768L400 776L388 768ZM370 768h4m52 0h4M142 32h3m510 0h3"/>
+</g></g></svg>

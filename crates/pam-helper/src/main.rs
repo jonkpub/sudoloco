@@ -6,7 +6,7 @@
 //! 2. Reads `/proc/<ppid>/cmdline` for the invoking command and walks
 //!    `/proc/<pid>/stat` + `/proc/<pid>/cmdline` up to 5 ancestors to build the
 //!    `process_chain` (e.g. `["antigravity", "bash", "sudo id"]`, root-most first).
-//! 3. Connects to the sudo-touchd Unix socket (`SUDO_TOUCH_SOCKET`, default
+//! 3. Connects to the sudo-touchd Unix socket (fixed
 //!    `/run/sudo-touch/pam.sock`), sends one `PamSocketRequest` JSON line and
 //!    reads one `PamSocketResponse` JSON line with a 65s budget.
 //! 4. Exits `0` ONLY when `approved == true`; every other outcome (missing
@@ -32,6 +32,30 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(65);
 /// Cap on the response line so a misbehaving peer cannot exhaust memory.
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
+fn feedback_line(response: &PamSocketResponse) -> Option<String> {
+    use sudo_touch_protocol::{AgentFeedback, sanitize_deny_reason};
+    let (label, text) = match response.feedback.as_ref()? {
+        AgentFeedback::Approve(text) if response.approved => ("approved", text),
+        AgentFeedback::Reply(text) if !response.approved => ("reply (not approved)", text),
+        AgentFeedback::Decline(text) if !response.approved => ("declined", text),
+        _ => return None,
+    };
+    let clean = sanitize_deny_reason(Some(text))?;
+    Some(format!("sudoLoco · {label} · {clean}"))
+}
+
+#[test]
+fn feedback_cannot_forge_a_second_terminal_line() {
+    use sudo_touch_protocol::AgentFeedback;
+    let mut response = PamSocketResponse {
+        approved: false, reason: String::new(),
+        feedback: Some(AgentFeedback::Reply("wait\n\x1b[31mplease".into())),
+    };
+    assert_eq!(feedback_line(&response).unwrap(), "sudoLoco · reply (not approved) · wait please");
+    response.approved = true;
+    assert_eq!(feedback_line(&response), None);
+}
+
 fn main() {
     std::process::exit(run());
 }
@@ -40,19 +64,30 @@ fn main() {
 /// an exit status. `0` means approved, `1` means "not approved" (PAM then falls
 /// through to the local password/Touch ID path).
 fn run() -> i32 {
-    let socket = std::env::var("SUDO_TOUCH_SOCKET")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SOCKET_PATH.to_string());
+    let socket = DEFAULT_SOCKET_PATH;
+    if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = writeln!(tty, "sudoLoco · Check your phone or use the local fingerprint reader if enabled.");
+    }
 
     let request = build_request(Path::new("/proc"));
 
-    match send_request(&socket, &request, REQUEST_TIMEOUT) {
+    match send_request(socket, &request, REQUEST_TIMEOUT) {
         Ok(response) => {
+            // pam_exec may redirect stdout/stderr. Use the same controlling
+            // terminal as the initial prompt, never the command's stdin.
+            if let Some(line) = feedback_line(&response) {
+                if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+                    let _ = writeln!(tty, "{line}");
+                } else {
+                    eprintln!("{line}");
+                }
+            }
             if response.approved {
                 0
             } else {
-                eprintln!("sudo-touch: denied: {}", response.reason);
+                if response.feedback.is_none() {
+                    eprintln!("sudo-touch: denied: {}", response.reason);
+                }
                 1
             }
         }

@@ -1,0 +1,166 @@
+import Darwin
+import Foundation
+
+typealias JSON = [String: Any]
+let files = FileManager.default
+let dir = Bundle.main.executableURL!.deletingLastPathComponent()
+let service = "/Library/PrivilegedHelperTools/dev.sudoloco.host"
+let systemDir = "/private/var/db/sudoloco"
+let overrideDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"]
+let state =
+  overrideDir.map { URL(fileURLWithPath: $0) }
+  ?? files.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/sudoloco")
+let systemMode =
+  overrideDir == nil
+  && (try? String(contentsOfFile: systemDir + "/owner", encoding: .utf8)) == String(getuid())
+let root = systemMode ? systemDir : state.path
+let config = state.appendingPathComponent("host.json")
+let args = CommandLine.arguments
+
+struct Settings: Codable {
+  var domain: String
+  var worker: String
+  var hostname: String
+  static func valid(_ domain: String) -> Bool {
+    domain.utf8.count <= 253 && domain.contains(".")
+      && domain.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
+        $0.range(of: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", options: .regularExpression) != nil
+      }
+  }
+  static func load() -> Settings? {
+    guard let data = try? Data(contentsOf: config),
+      let s = try? JSONDecoder().decode(Settings.self, from: data), valid(s.domain),
+      s.worker.isEmpty || s.worker == "https://" + s.domain
+    else { return nil }
+    return s
+  }
+  static func create(_ domain: String, worker: Bool) throws {
+    guard valid(domain), !files.fileExists(atPath: config.path), !systemMode else {
+      throw Failure.invalid
+    }
+    let s = Settings(
+      domain: domain, worker: worker ? "https://" + domain : "",
+      hostname: Host.current().localizedName ?? "Mac")
+    try JSONEncoder().encode(s).write(to: config, options: .withoutOverwriting)
+  }
+}
+
+enum Failure: Error { case invalid, unavailable }
+final class HostSession {
+  var daemon: Process?
+  var agent: Process?
+  var pipe: Pipe?
+  var lock: Int32 = -1
+  var status = JSON()
+  var rules: JSON { status["rules"] as? JSON ?? [:] }
+  var forwarding: Bool { rules["forward_enabled"] as? Bool == true }
+  var running: Bool {
+    (systemMode || daemon?.isRunning == true) && agent?.isRunning == true
+      && files.fileExists(atPath: root + "/agent.sock") && !status.isEmpty
+  }
+  func prepare() throws {
+    try files.createDirectory(
+      at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let a = try files.attributesOfItem(atPath: state.path)
+    guard a[.type] as? FileAttributeType == .typeDirectory,
+      a[.ownerAccountID] as? UInt32 == getuid(),
+      a[.posixPermissions] as? Int == 0o700, (root + "/agent.sock").utf8.count < 104
+    else { throw Failure.invalid }
+  }
+  func process(_ name: String, _ arguments: [String]) -> Process {
+    let p = Process()
+    p.executableURL = dir.appendingPathComponent(name)
+    p.arguments = arguments
+    let s = Settings.load()
+    p.environment = [
+      "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+      "HOME": files.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
+      "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
+      "SUDO_TOUCH_DATA_DIR": root, "SUDO_TOUCH_SOCKET": root + "/pam.sock",
+      "SUDO_TOUCH_AGENT_SOCKET": root + "/agent.sock", "SUDO_TOUCH_HOSTNAME": s?.hostname ?? "Mac",
+      "SUDO_TOUCH_RP_ID": s?.domain ?? "", "SUDO_TOUCH_WORKER_URL": s?.worker ?? "",
+    ]
+    p.standardInput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    p.standardOutput = FileHandle.nullDevice
+    return p
+  }
+  func request(_ arguments: [String]) throws -> JSON {
+    var data: Data
+    if systemMode && arguments.first == "status" {
+      let url = URL(fileURLWithPath: root + "/status")
+      let date = try url.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate
+      guard let date, date.timeIntervalSinceNow > -12 else { throw Failure.unavailable }
+      data = try Data(contentsOf: url)
+    } else {
+      guard systemMode || Settings.load() != nil else { throw Failure.invalid }
+      let p = process("sudo-touchd", arguments)
+      if systemMode {
+        // Only fixed menu verbs and values may reach the privileged helper.
+        guard
+          arguments.allSatisfy({ $0.range(of: "^[a-z-]+$", options: .regularExpression) != nil }),
+          ["toggle", "qr"].contains(arguments.first)
+        else { throw Failure.invalid }
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = [
+          "-e",
+          "do shell script \"" + service + " " + arguments.joined(separator: " ")
+            + "\" with administrator privileges",
+        ]
+      }
+      let output = Pipe()
+      p.standardOutput = output
+      try p.run()
+      data = output.fileHandleForReading.readDataToEndOfFile()
+      p.waitUntilExit()
+      guard p.terminationStatus == 0 else { throw Failure.unavailable }
+    }
+    guard let result = try JSONSerialization.jsonObject(with: data) as? JSON else {
+      throw Failure.invalid
+    }
+    return result
+  }
+  func start() throws {
+    if lock == -1 {
+      lock = open(
+        state.appendingPathComponent("session.lock").path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+      guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { exit(2) }
+      _ = fcntl(lock, F_SETFD, FD_CLOEXEC)
+    }
+    if !systemMode && daemon?.isRunning != true {
+      guard Settings.load() != nil else { throw Failure.invalid }
+      if !files.fileExists(atPath: root + "/state.json") {
+        _ = try request([
+          "toggle", "--armed", "false", "--forward", "false", "--screenshots", "off",
+        ])
+      }
+      daemon = process("sudo-touchd", ["serve"])
+      try daemon?.run()
+    }
+    if agent?.isRunning != true {
+      let channel = Pipe()
+      let p = process("sudo-touch-agent", [])
+      p.standardInput = channel
+      try p.run()
+      pipe = channel
+      agent = p
+    }
+    refresh()
+  }
+  func refresh() { status = (try? request(["status", "--json"])) ?? [:] }
+  func send(_ banner: Banner) {
+    guard running, forwarding, var line = try? JSONEncoder().encode(banner) else { return }
+    line.append(10)
+    try? pipe?.fileHandleForWriting.write(contentsOf: line)
+  }
+  func stop() {
+    try? pipe?.fileHandleForWriting.close()
+    for p in [agent, daemon] where p?.isRunning == true { p?.terminate() }
+    let deadline = Date().addingTimeInterval(4)
+    for p in [agent, daemon].compactMap({ $0 }) {
+      while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+      if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+    }
+  }
+}

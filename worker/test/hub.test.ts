@@ -48,10 +48,24 @@ const nextHub = (): string => `t${++hubCounter}`;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+const testEnv = {
+  ...env,
+  SUDO_TOUCH_HOST_TOKEN: "h".repeat(48),
+  SUDO_TOUCH_PHONE_TOKEN: "p".repeat(48),
+};
+
 async function fetchWorker(path: string, init?: TestRequestInit): Promise<Response> {
-  const request = new IncomingRequest(BASE + path, init);
+  const url = new URL(BASE + path);
+  const account = url.searchParams.get("hub") ?? "primary";
+  url.searchParams.delete("hub");
+  const bindings = { ...testEnv,
+    SUDO_TOUCH_HOST_TOKEN: JSON.stringify({ [account]: testEnv.SUDO_TOUCH_HOST_TOKEN }),
+    SUDO_TOUCH_PHONE_TOKEN: JSON.stringify({ [account]: testEnv.SUDO_TOUCH_PHONE_TOKEN }),
+  };
+  const request = new IncomingRequest(url.toString(), init);
   const ctx = createExecutionContext();
-  const response = await worker.fetch(request, env, ctx);
+  request.headers.set("Authorization", "Bearer " + testEnv.SUDO_TOUCH_HOST_TOKEN);
+  const response = await worker.fetch(request, bindings, ctx);
   await waitOnExecutionContext(ctx);
   return response;
 }
@@ -122,6 +136,49 @@ function stripComments(source: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/^[ \t]*\/\/.*$/gm, " ");
 }
+
+describe("relay access", () => {
+  async function status(path: string, token?: string, bindings = testEnv) {
+    const ctx = createExecutionContext();
+    const req = new IncomingRequest(BASE + path, {
+      headers: token ? { Authorization: "Bearer " + token } : {},
+    });
+    const response = await worker.fetch(req, bindings, ctx);
+    await waitOnExecutionContext(ctx);
+    return response.status;
+  }
+  it("denies missing or invalid credentials including upgrade requests", async () => {
+    expect(await status("/api/hosts")).toBe(401);
+    expect(await status("/api/ws?role=host", "invalid")).toBe(401);
+    expect(await status("/api/hosts", testEnv.SUDO_TOUCH_HOST_TOKEN,
+      {...testEnv, SUDO_TOUCH_PHONE_TOKEN: ""})).toBe(401);
+  });
+  it("selects users from relay bindings and rejects caller-selected hubs", async () => {
+    const a = "a".repeat(48), b = "b".repeat(48);
+    const bindings = { ...testEnv,
+      SUDO_TOUCH_HOST_TOKEN: JSON.stringify({ alpha: a, beta: b }),
+      SUDO_TOUCH_PHONE_TOKEN: JSON.stringify({ alpha: "c".repeat(48), beta: "d".repeat(48) }),
+    };
+    expect(await status("/api/hosts?hub=beta", a, bindings)).toBe(401);
+    expect(await status("/api/hosts", b, bindings)).toBe(200);
+    const request = new IncomingRequest(BASE + "/api/host/audit", {
+      method: "POST", headers: { Authorization: "Bearer " + a, "Content-Type": "application/json" },
+      body: auditBody(1, "isolated"),
+    });
+    const ctx = createExecutionContext();
+    expect((await worker.fetch(request, bindings, ctx)).ok).toBe(true);
+    await waitOnExecutionContext(ctx);
+    expect((await env.USER_HUB.getByName("alpha").getAudit({ limit: 10 })).rows).toHaveLength(1);
+    expect((await env.USER_HUB.getByName("beta").getAudit({ limit: 10 })).rows).toHaveLength(0);
+  });
+  it("limits the phone to its own hub and permitted operations", async () => {
+    const token = testEnv.SUDO_TOUCH_PHONE_TOKEN;
+    expect(await status("/api/push/vapid", token)).toBe(200);
+    expect(await status("/api/audit?hub=other", token)).toBe(401);
+    expect(await status("/api/ws?role=host", token)).toBe(401);
+    expect(await status("/api/rules", token)).toBe(401);
+  });
+});
 
 describe("security invariant: zero-trust control plane", () => {
   const forbiddenRoutes = [
@@ -417,6 +474,31 @@ describe("audit log", () => {
     });
     expect(res.status).toBe(200);
     expect(res.body.row.screenshot_key).toBe("screenshots/sh/shot-9.enc");
+  });
+
+  it("filters notification history by host before limiting the page", async () => {
+    const hub = nextHub();
+    for (const host_id of ["first", "second"]) {
+      await api(`/api/host/notifications?hub=${hub}`, {method:"POST",
+        body:JSON.stringify({host_id, encrypted_blob:"opaque", push:false})});
+    }
+    const page = await api(`/api/notifications?hub=${hub}&hostId=first&limit=1`);
+    expect(page.body.rows.map((r:{host_id:string})=>r.host_id)).toEqual(["first"]);
+    expect(page.body.has_more).toBe(false);
+  });
+
+  it("allows an existing host to begin sync but never move its anchor", async () => {
+    const hub = nextHub();
+    const register = (seq: number) => api(`/api/host/register?hub=${hub}`, { method:"POST",
+      body: JSON.stringify({host_id:"studio",hostname:"Studio",iroh_node_id:"node",pubkey:"key",audit_seq:seq,audit_hash:hex64(seq)}) });
+    const append = (seq:number) => api(`/api/host/audit?hub=${hub}`, { method:"POST",body:auditBody(seq,"studio") });
+    expect((await register(2)).status).toBe(200);
+    await register(8);
+    expect((await append(9)).status).toBe(409);
+    expect((await append(3)).status).toBe(200);
+    await register(9);
+    expect((await append(10)).status).toBe(409);
+    expect((await append(4)).status).toBe(200);
   });
 
   it("paginates per-host audit rows newest-first", async () => {
@@ -992,14 +1074,13 @@ describe("web push", () => {
         256,
       ),
     );
-    const hkdf = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
     const te = new TextEncoder();
-    const cek = new Uint8Array(
-      await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: authSecret, info: te.encode("WebPush: key\u0001") }, hkdf, 128),
-    );
-    const nonce = new Uint8Array(
-      await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: authSecret, info: te.encode("WebPush: nonce\u0001") }, hkdf, 96),
-    );
+    const shared = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+    const info = new Uint8Array([...te.encode("WebPush: info\0"), ...uaPubRaw, ...enc.ephemeralPublicKey]);
+    const input = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: authSecret, info }, shared, 256);
+    const hkdf = await crypto.subtle.importKey("raw", input, "HKDF", false, ["deriveBits"]);
+    const cek = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: enc.salt, info: te.encode("Content-Encoding: aes128gcm\0") }, hkdf, 128);
+    const nonce = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: enc.salt, info: te.encode("Content-Encoding: nonce\0") }, hkdf, 96);
     const aesKey = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["decrypt"]);
     const record = new Uint8Array(
       await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, aesKey, enc.ciphertext),
@@ -1067,8 +1148,12 @@ describe("web push", () => {
       expect(headers.get("TTL")).toBe("30");
       expect(headers.get("Urgency")).toBe("high");
       expect(headers.get("Content-Encoding")).toBe("aes128gcm");
-      expect(headers.get("Encryption")).toMatch(/^salt=[A-Za-z0-9_-]{22}$/);
-      expect(headers.get("Crypto-Key")).toMatch(/^dh=[A-Za-z0-9_-]{86,87}$/);
+      expect(headers.has("Encryption")).toBe(false);
+      expect(headers.has("Crypto-Key")).toBe(false);
+      const frame = new Uint8Array(calls[0]!.body);
+      expect(new DataView(frame.buffer).getUint32(16)).toBe(4096);
+      expect(frame[20]).toBe(65);
+      expect(frame[21]).toBe(4);
       expect(headers.get("Authorization")).toMatch(/^vapid t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+, k=/);
 
       // The blind payload never contains commands — only ciphertext leaves.
@@ -1255,10 +1340,11 @@ describe("ephemeral unkernel edge check (/api/sandbox/check)", () => {
       body: JSON.stringify({ command: "uname -a", box_id: "edge-check" }),
     });
     expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.executed).toBe(false);
     expect(res.body.engine).toBe("edge-stub");
     expect(res.body.box_id).toBe("edge-check");
-    expect(res.body.exit_code).toBe(0);
-    expect(String(res.body.stdout)).toContain("uname -a");
+    expect(res.body.exit_code).toBeNull();
+    expect(res.body.stdout).toBe("");
   });
 });

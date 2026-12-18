@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+.cloudflare/
+*.wasm
+probe.js
+vm-bundle.mjs
+target/
+*.env
+.dev.vars

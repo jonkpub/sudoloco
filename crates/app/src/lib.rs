@@ -12,25 +12,29 @@
 //!   element-tree dumps, and `cargo test` drives the same view through Rune's
 //!   [`Runtime`](rune::Runtime).
 //!
-//! The Cloudflare plane never sees a secret: this app talks to the Worker/DO
-//! only for E2EE history and blind push wakes.
+//! The paired-host path uses E2EE history and blind push wakes. The optional
+//! coordinator sees workflow content and comments. Host pairing grants no review rights.
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", site_preview))]
+mod showcase;
 pub mod state;
 pub mod theme;
+mod tasks;
 pub mod ui;
 
 /// Browser JS bridge (WebAuthn / Web Push / WebCrypto) and the iroh wasm client.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(site_preview)))]
 pub mod bridge;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(site_preview)))]
 pub mod net_wasm;
 
 pub use state::{App, SCENES};
 
-fn spec() -> rune::AppSpec<App> {
+pub fn spec() -> rune::AppSpec<App> {
     rune::AppSpec {
+        #[cfg(not(target_arch = "wasm32"))]
         scenes: SCENES,
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
@@ -41,7 +45,11 @@ fn spec() -> rune::AppSpec<App> {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", site_preview))]
+    {
+        rune::App::new(spec()).init(showcase::initial).run();
+    }
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     {
         let app = rune::App::new(spec());
         // The state constructor captures the app handle so the spawned iroh

@@ -167,6 +167,7 @@ pub fn build_notification(
     id: String,
 ) -> Option<DesktopNotification> {
     let mut notif = DesktopNotification {
+        icon_png: None,
         id,
         host_id: host_id.to_string(),
         app_name: raw.app_name.clone(),
@@ -487,6 +488,7 @@ mod tests {
     /// A minimal notification for `resolve_effective_rule` calls.
     fn proto(app: &str) -> DesktopNotification {
         DesktopNotification {
+            icon_png: None,
             id: "n".into(),
             host_id: "h".into(),
             app_name: app.into(),

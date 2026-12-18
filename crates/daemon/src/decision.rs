@@ -37,7 +37,9 @@ const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
 /// Verdicts a paired device can deliver over the iroh auth lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerVerdict {
-    Approve,
+    LocalFingerprint,
+    Approve { message: Option<String> },
+    Reply(String),
     Deny { reason: Option<String> },
 }
 
@@ -131,6 +133,20 @@ fn random_challenge() -> [u8; 32] {
     challenge
 }
 
+// Root service opt-in only. Never accept a local verdict from the wire.
+async fn local_fingerprint(ctx: &Arc<Ctx>, pam: &PamSocketRequest, id: &str) {
+    if std::env::var("SUDOLOCO_LOCAL_FINGERPRINT").as_deref() != Ok("1")
+        || pam.user.is_empty() || pam.user != pam.ruser || pam.pid < 2 { return; }
+    let status = tokio::process::Command::new("/usr/local/libexec/sudoloco/fingerprint")
+        .env_clear().arg(&pam.user).arg(pam.pid.to_string())
+        .stdin(std::process::Stdio::null()).kill_on_drop(true).status().await;
+    if status.is_ok_and(|s| s.success())
+        && let Some(tx) = ctx.pending.lock().unwrap().get(id).and_then(PendingEntry::take_tx)
+    {
+        let _ = tx.send(PeerVerdict::LocalFingerprint);
+    }
+}
+
 /// Run a sudo request to completion and produce the PAM reply plus the signed
 /// audit record. Bounded by `ctx.sudo_wait` (plus at most ~10s of best-effort
 /// context/upload/wake work before the wait).
@@ -222,6 +238,16 @@ pub async fn decide_sudo(
     let peer_connected = ctx.has_connected_paired_peer();
     let worker_set = ctx.worker.is_some();
     let mut wake_ok = true;
+    // A suspended phone can retain an apparently live QUIC connection.
+    // Wake it without delaying delivery to a foreground phone.
+    if peer_connected && let Some(worker) = ctx.worker.clone() {
+        let id = request_id.clone();
+        tokio::spawn(async move {
+            if let Err(e) = worker.push_wake("sudo", &id, PUSH_WAKE_TIMEOUT).await {
+                debug!("Background approval wake failed: {e}");
+            }
+        });
+    }
     if !peer_connected {
         wake_ok = match &ctx.worker {
             Some(worker) => {
@@ -266,16 +292,56 @@ pub async fn decide_sudo(
     );
     broadcast_pending_requests(ctx).await;
 
+    // Sync a non-actionable activity entry. Only the direct auth stream has
+    // the live challenge. Never serialize a credential or assertion here.
+    if let Some(worker) = ctx.worker.clone() {
+        let summary = sudo_touch_protocol::DesktopNotification {
+            icon_png: None,
+            id: format!("request-{}", request.id),
+            host_id: request.host_id.clone(),
+            app_name: "sudoLoco".into(),
+            summary: format!("Approval requested · {}", request.hostname),
+            body: request.command.clone(),
+            urgency: 2,
+            priority: sudo_touch_protocol::NotificationPriority::Priority,
+            timestamp: request.created_at,
+            read: true,
+        };
+        if let Ok(blob) = seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &summary) {
+            tokio::spawn(async move {
+                if let Err(e) = worker.post_notification(&blob, false, Duration::from_secs(5)).await {
+                    debug!("Approval activity sync failed: {e}");
+                }
+            });
+        }
+    }
+
     let deadline = started + ctx.sudo_wait;
-    let verdict = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(deadline),
-        rx,
-    )
-    .await;
+    let verdict = {
+        let wait = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(deadline),
+            rx,
+        );
+        tokio::pin!(wait);
+        tokio::select! {
+            biased;
+            result = &mut wait => result,
+            () = local_fingerprint(ctx, pam, &request.id), if rules.policy_script.is_none() => wait.await,
+        }
+    };
     ctx.pending.lock().unwrap().remove(&request.id);
 
+    use sudo_touch_protocol::AgentFeedback;
+    let feedback = match &verdict {
+        Ok(Ok(PeerVerdict::Approve { message: Some(text) })) => Some(AgentFeedback::Approve(text.clone())),
+        Ok(Ok(PeerVerdict::Reply(text))) => Some(AgentFeedback::Reply(text.clone())),
+        Ok(Ok(PeerVerdict::Deny { reason: Some(text) })) => Some(AgentFeedback::Decline(text.clone())),
+        _ => None,
+    };
     let (approved, reason, method) = match verdict {
-        Ok(Ok(PeerVerdict::Approve)) => (true, "approved".to_string(), DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::LocalFingerprint)) => (true, "approved".to_string(), DecisionMethod::LocalFingerprint),
+        Ok(Ok(PeerVerdict::Approve { message })) => (true, message.unwrap_or_else(|| "approved".into()), DecisionMethod::FaceIdIroh),
+        Ok(Ok(PeerVerdict::Reply(text))) => (false, text, DecisionMethod::Replied),
         Ok(Ok(PeerVerdict::Deny { reason })) => (
             false,
             reason.unwrap_or_else(|| "denied_by_user".to_string()),
@@ -293,9 +359,10 @@ pub async fn decide_sudo(
         decided_at: crate::unix_now(),
     };
     let record = finalize(ctx, request, decision, started).await;
-    info!(request = %request_id, approved, reason = %reason, "sudo decision complete");
+    info!(request = %request_id, approved, ?method, "sudo decision complete");
     (
         PamSocketResponse {
+            feedback,
             approved,
             reason: reason.to_string(),
         },
@@ -322,6 +389,7 @@ async fn immediate_decision(
     let record = finalize(ctx, request, decision, started).await;
     (
         PamSocketResponse {
+            feedback: None,
             approved: false,
             reason: reason.to_string(),
         },
@@ -543,6 +611,7 @@ pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
         return;
     }
     for (peer_hex, conn) in ctx.connected_paired_conns() {
+        if !crate::iroh_node::can_receive_activity(ctx, &peer_hex) { continue; }
         let ctx = ctx.clone();
         let requests = requests.clone();
         tokio::spawn(async move {
@@ -584,7 +653,7 @@ pub fn apply_peer_verdict(
 ) -> anyhow::Result<(bool, String)> {
     let request_id = match msg {
         IrohMessage::ApproveWebAuthn { request_id, .. } => request_id,
-        IrohMessage::DenyRequest { request_id, .. } => request_id,
+        IrohMessage::ReplyRequest { request_id, .. } | IrohMessage::DenyRequest { request_id, .. } => request_id,
         other => bail!("not a verdict message: {other:?}"),
     };
 
@@ -614,18 +683,27 @@ pub fn apply_peer_verdict(
     };
 
     match msg {
+        IrohMessage::ReplyRequest { message, .. } => {
+            let text = sudo_touch_protocol::sanitize_deny_reason(Some(message))
+                .ok_or_else(|| anyhow::anyhow!("a reply requires a message"))?;
+            let tx = tx_slot.lock().unwrap().take()
+                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
+            tx.send(PeerVerdict::Reply(text)).map_err(|_| anyhow::anyhow!("request expired"))?;
+            Ok((true, "Replied without approval".into()))
+        }
         IrohMessage::DenyRequest { reason, .. } => {
             let clean_reason = sudo_touch_protocol::sanitize_deny_reason(reason.as_deref());
             let reply_msg = match &clean_reason {
                 Some(note) => format!("request denied: {note}"),
                 None => "request denied".to_string(),
             };
-            if let Some(tx) = tx_slot.lock().unwrap().take() {
-                let _ = tx.send(PeerVerdict::Deny { reason: clean_reason });
-            }
+            let tx = tx_slot.lock().unwrap().take()
+                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
+            tx.send(PeerVerdict::Deny { reason: clean_reason })
+                .map_err(|_| anyhow::anyhow!("request expired"))?;
             Ok((true, reply_msg))
         }
-        IrohMessage::ApproveWebAuthn { .. } => {
+        IrohMessage::ApproveWebAuthn { message, .. } => {
             let (credential_id, auth_data, client_data, signature) =
                 crate::webauthn::decode_assertion_fields(msg)?;
 
@@ -652,9 +730,10 @@ pub fn apply_peer_verdict(
             })
             .map_err(|e| anyhow::anyhow!("webauthn verification failed: {e:#}"))?;
 
-            if let Some(tx) = tx_slot.lock().unwrap().take() {
-                let _ = tx.send(PeerVerdict::Approve);
-            }
+            if ctx.disarmed() { bail!("remote approvals paused"); }
+            let tx = tx_slot.lock().unwrap().take()
+                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
+            tx.send(PeerVerdict::Approve { message: sudo_touch_protocol::sanitize_deny_reason(message.as_deref()) }).map_err(|_| anyhow::anyhow!("request expired"))?;
             Ok((true, "approved".to_string()))
         }
         _ => unreachable!("checked above"),
@@ -680,6 +759,7 @@ async fn finalize(
     if let Err(e) = ctx.persist_state() {
         warn!("persisting state after audit append failed: {e:#}");
     }
+    crate::iroh_node::publish_activity(ctx, IrohMessage::HostAudit { record: Box::new(record.clone()) });
 
     if let Some(worker) = &ctx.worker {
         let worker: Arc<WorkerClient> = worker.clone();
@@ -1107,6 +1187,7 @@ mod tests {
 
         let (auth, client, sig) = sign_assertion(&passkey, &challenge, &rp_id());
         let msg = IrohMessage::ApproveWebAuthn {
+            message: Some("  Run tests next ".into()),
             request_id: ctx
                 .pending
                 .lock()
@@ -1128,11 +1209,32 @@ mod tests {
 
         let (resp, record) = decide.await.unwrap();
         assert!(resp.approved);
-        assert_eq!(resp.reason, "approved");
+        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Approve("Run tests next".into())));
         assert_eq!(record.decision.method, DecisionMethod::FaceIdIroh);
         assert!(ctx.pending.lock().unwrap().is_empty());
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
         assert_eq!(ctx.state.lock().unwrap().last_audit_hash, record.hash);
+    }
+
+    #[tokio::test]
+    async fn local_winner_consumes_the_same_slot_as_phone() {
+        let ctx = paired_ctx_with_passkey(&make_passkey(), false);
+        let engine = ctx.clone();
+        let task = tokio::spawn(async move { decide_sudo(&engine, &pam_request()).await });
+        let slot = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let slot = ctx.pending.lock().unwrap().values().next().map(|e| e.tx.clone());
+                if let Some(slot) = slot { break slot; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert!(slot.lock().unwrap().take().unwrap().send(PeerVerdict::LocalFingerprint).is_ok());
+        assert!(slot.lock().unwrap().take().is_none());
+        let (reply, record) = task.await.unwrap();
+        assert!(reply.approved);
+        assert_eq!(record.decision.method, DecisionMethod::LocalFingerprint);
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+        assert!(ctx.pending.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1171,6 +1273,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reply_requires_text_and_never_approves() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+
+        let decide = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { decide_sudo(&ctx, &pam_request()).await })
+        };
+
+        let request_id = loop {
+            let found = {
+                let pending = ctx.pending.lock().unwrap();
+                pending.values().next().map(|entry| entry.request.id.clone())
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+
+        let send = |message: &str| apply_peer_verdict(&ctx, &"ab".repeat(32), &IrohMessage::ReplyRequest {
+            request_id: request_id.clone(), message: message.into(),
+        });
+        assert!(send(" \n\x1b[31m ").is_err());
+        assert!(send("Show the diff first").unwrap().0);
+        assert!(send("duplicate").is_err());
+        let (response, record) = decide.await.unwrap();
+        assert!(!response.approved);
+        assert_eq!(record.decision.method, DecisionMethod::Replied);
+        assert_eq!(response.feedback, Some(sudo_touch_protocol::AgentFeedback::Reply("Show the diff first".into())));
+    }
+
+    #[tokio::test]
     async fn decide_sanitizes_and_propagates_optional_deny_reason() {
         let passkey = make_passkey();
         let ctx = paired_ctx_with_passkey(&passkey, false);
@@ -1202,6 +1337,7 @@ mod tests {
         let (resp, record) = decide.await.unwrap();
         assert!(!resp.approved);
         assert_eq!(resp.reason, "use sandbox instead");
+        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Decline("use sandbox instead".into())));
         assert_eq!(record.decision.reason, "use sandbox instead");
         assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
     }
@@ -1268,6 +1404,7 @@ mod tests {
             .id
             .clone();
         let msg = IrohMessage::ApproveWebAuthn {
+            message: None,
             request_id,
             credential_id: passkey.cred_id.clone(),
             authenticator_data_b64: auth,

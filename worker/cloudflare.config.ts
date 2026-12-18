@@ -40,6 +40,8 @@ export default defineConfig({
       // Web Push VAPID credentials. Synthetic dev values live in .dev.vars;
       // production values are set as secrets (cf deploy --secrets-file or
       // npx wrangler secret put). None of these ever carry sudo commands.
+      SUDO_TOUCH_HOST_TOKEN: bindings.secret(),
+      SUDO_TOUCH_PHONE_TOKEN: bindings.secret(),
       VAPID_PUBLIC_KEY: bindings.secret(),
       VAPID_PRIVATE_KEY: bindings.secret(),
       VAPID_SUBJECT: bindings.secret(),

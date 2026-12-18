@@ -24,6 +24,7 @@ clap = { version = "4.6", features = ["derive"] }
 p256 = "0.14"
 # Terminal QR rendering for the `pair` command.
 qrcode = { version = "0.15", default-features = false, features = ["std"] }
+resvg = { version = "0.50", default-features = false }
 # Cloudflare Worker control-plane HTTP calls (ring-backed rustls).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 # WebSocket sync with the Worker (GET /api/ws?role=host&hostId=...).

@@ -1,6 +1,6 @@
 //! Phase 4 (`vm-gate`): suspend a PsychoScript gate program, teleport the
 //! suspended VM state to a paired device over the iroh plane, wait for the
-//! device's Face ID verdict, resume the VM, and return the result.
+//! device's decision, and return the result to the caller.
 //!
 //! Flow:
 //!   1. `sudo_touch_policy::start_gate_program` runs the script until it
@@ -9,9 +9,8 @@
 //!   2. Every paired device that connects receives `IrohMessage::VmTeleport`
 //!      carrying the snapshot; a blind `{ kind: "sudo", id: vm_id }` push wake
 //!      tells phones something needs attention without leaking what.
-//!   3. A pinned peer replies `IrohMessage::VmResume { vm_id, approved }`;
-//!      `sudo_touch_policy::resume_gate_program` finishes the program with
-//!      the verified verdict and the caller prints the resumed JSON result.
+//!   3. A pinned peer can send `VmResume` with an approval or decline,
+//!      or `VmReply` to return instructions without running any more script.
 //!
 //! SECURITY: the gate state only ever moves between TLS-authenticated pinned
 //! NodeIDs (the iroh plane) — never through the Worker. Only peers pinned in
@@ -21,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use sudo_touch_policy::{GateOutcome, SuspendedGate, resume_gate_program, start_gate_program};
 use sudo_touch_protocol::IrohMessage;
@@ -33,13 +32,54 @@ use crate::Ctx;
 /// Default wait for a device to resume the gate.
 pub const DEFAULT_RESUME_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The device's resume verdict for our suspended gate.
+/// A reply carries no snapshot and cannot resume the program.
 #[derive(Debug, Clone)]
-pub struct VmResumeEvent {
-    pub vm_id: String,
-    pub snapshot_b64: String,
-    pub approved: bool,
-    pub reason: Option<String>,
+pub enum VmResumeEvent {
+    Decision {
+        snapshot_b64: String,
+        approved: bool,
+        reason: Option<String>,
+    },
+    Reply(String),
+}
+
+impl VmResumeEvent {
+    fn acknowledgment(&self) -> &'static str {
+        match self {
+            Self::Reply(_) => "Reply received",
+            Self::Decision { approved: true, .. } => "Approved",
+            Self::Decision { approved: false, .. } => "Declined",
+        }
+    }
+
+    fn finish(self, snapshot: &str) -> anyhow::Result<GateOutcome> {
+        match self {
+            Self::Reply(message) => Ok(GateOutcome {
+                result_json: serde_json::json!({
+                    "decision": "reply",
+                    "approved": false,
+                    "message": message,
+                }),
+                logs: Vec::new(),
+            }),
+            Self::Decision { snapshot_b64, approved, reason } => {
+                let snapshot = choose_resume_snapshot(&snapshot_b64, snapshot);
+                let mut outcome = resume_gate_program(&snapshot, approved)
+                    .context("resuming gate program")?;
+                // Keep the original stdout shape when no note was supplied.
+                // Never interpolate human text into the program or its logs.
+                if let Some(message) = reason {
+                    outcome.result_json = serde_json::json!({
+                        "decision": if approved { "approve" } else { "decline" },
+                        "approved": approved,
+                        "message": message,
+                        "result": outcome.result_json,
+                    });
+                }
+                Ok(outcome)
+            }
+        }
+    }
 }
 
 /// Which snapshot to resume with: the device's returned copy (the teleport
@@ -53,10 +93,13 @@ pub fn choose_resume_snapshot(returned_b64: &str, ours: &str) -> String {
     }
 }
 
-/// Validate an inbound `VmResume` against the gate we suspended: the vm id
+/// Validate a reply or decision against the gate we suspended: the vm id
 /// must match exactly, anything else is ignored.
 pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeEvent> {
     match msg {
+        IrohMessage::VmReply { vm_id, message } if vm_id == expected_vm_id => {
+            sudo_touch_protocol::sanitize_deny_reason(Some(message)).map(VmResumeEvent::Reply)
+        }
         IrohMessage::VmResume {
             vm_id,
             snapshot_b64,
@@ -67,8 +110,7 @@ pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeE
                 debug!(vm = %vm_id, "ignoring vm resume for a different gate");
                 return None;
             }
-            Some(VmResumeEvent {
-                vm_id: vm_id.clone(),
+            Some(VmResumeEvent::Decision {
                 snapshot_b64: snapshot_b64.clone(),
                 approved: *approved,
                 reason: sudo_touch_protocol::sanitize_deny_reason(reason.as_deref()),
@@ -94,7 +136,7 @@ pub fn gate_metadata(host_id: &str, hostname: &str, gate: &SuspendedGate) -> Str
 ///
 /// When the script suspends at `requestApproval`, the endpoint stays up
 /// (accepting paired peers and answering their pings) until one sends a
-/// matching `VmResume`, or `resume_timeout` elapses (an error).
+/// matching decision or reply, or `resume_timeout` elapses (an error).
 pub async fn run_vm_gate(
     ctx: &Arc<Ctx>,
     script: &str,
@@ -123,7 +165,7 @@ pub async fn run_vm_gate(
         snapshot_b64: gate.snapshot_b64.clone(),
         metadata_json: gate_metadata(&ctx.host_id(), &ctx.hostname(), &gate),
     };
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(1);
 
     let (endpoint, router) = crate::iroh_node::start_endpoint_with(
         ctx,
@@ -131,7 +173,7 @@ pub async fn run_vm_gate(
             ctx: ctx.clone(),
             vm_id: vm_id.clone(),
             teleport,
-            tx: tx.clone(),
+            tx,
         },
     )
     .await
@@ -160,7 +202,7 @@ pub async fn run_vm_gate(
     }
 
     // 3. Wait for a pinned peer's resume verdict.
-    let resume = match tokio::time::timeout(resume_timeout, rx.recv()).await {
+    let (resume, mut send) = match tokio::time::timeout(resume_timeout, rx.recv()).await {
         Ok(Some(event)) => event,
         Ok(None) => bail!("vm gate channel closed unexpectedly"),
         Err(_) => {
@@ -172,29 +214,33 @@ pub async fn run_vm_gate(
             );
         }
     };
+    // Acknowledge only the winning response. Wait briefly for QUIC delivery
+    // before closing the endpoint so the caller can clear this specific draft.
+    rx.close();
+    let ack = IrohMessage::DecisionResult {
+        request_id: vm_id.clone(),
+        accepted: true,
+        message: resume.acknowledgment().into(),
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        if crate::iroh_node::write_msg(&mut send, &ack).await.is_ok() && send.finish().is_ok() {
+            let _ = send.stopped().await;
+        }
+    }).await;
     let _ = router.shutdown().await;
     endpoint.close().await;
 
-    // 4. Resume with the device's returned snapshot (or ours as fallback).
-    let snapshot = choose_resume_snapshot(&resume.snapshot_b64, &gate.snapshot_b64);
-    info!(
-        vm = %vm_id,
-        approved = resume.approved,
-        reason = resume.reason.as_deref().unwrap_or(""),
-        "gate resumed by device; finishing program"
-    );
-    let outcome = resume_gate_program(&snapshot, resume.approved)
-        .context("resuming gate program")?;
-    Ok(outcome)
+    info!(vm = %vm_id, decision = resume.acknowledgment(), "gate answered");
+    resume.finish(&gate.snapshot_b64)
 }
 
 /// Accepts paired peers, hands each the teleport, and watches for the
-/// matching `VmResume`.
+/// matching decision or reply.
 pub struct VmGateHandler {
     pub ctx: Arc<Ctx>,
     pub vm_id: String,
     pub teleport: IrohMessage,
-    pub tx: mpsc::UnboundedSender<VmResumeEvent>,
+    pub tx: mpsc::Sender<(VmResumeEvent, SendStream)>,
 }
 
 impl std::fmt::Debug for VmGateHandler {
@@ -209,12 +255,8 @@ impl ProtocolHandler for VmGateHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let peer = connection.remote_id();
         let peer_hex = peer.to_string();
-        let paired = {
-            let state = self.ctx.state.lock().unwrap();
-            state.find_peer(&peer_hex).is_some()
-        };
-        if !paired {
-            debug!(peer = %peer_hex, "ignoring vm-gate connection from an unpaired peer");
+        if !crate::iroh_node::can_receive_activity(&self.ctx, &peer_hex) {
+            debug!(peer = %peer_hex, "ignoring unauthorized vm-gate peer");
             return Ok(());
         }
 
@@ -238,20 +280,29 @@ impl ProtocolHandler for VmGateHandler {
             while let Ok((mut send, mut recv)) = connection.accept_bi().await {
                 let vm_id = vm_id.clone();
                 let tx = tx.clone();
+                let ctx = self.ctx.clone();
                 tokio::spawn(async move {
-                    while let Ok(Some(msg)) = crate::iroh_node::read_msg(&mut recv).await {
-                        if let Some(event) = match_resume(&vm_id, &msg) {
-                            let _ = tx.send(event);
-                        } else if let IrohMessage::Ping { ts } = msg {
-                            // Keepalive: iroh connections die without
-                            // traffic, so answer pings while waiting.
-                            let _ = crate::iroh_node::write_msg(
-                                &mut send,
-                                &IrohMessage::Pong { ts },
-                            )
-                            .await;
+                    // The PWA requires Hello → HostStatus before listening for
+                    // the teleport. The gate endpoint serves no other host RPCs.
+                    let Ok(Some(msg)) = crate::iroh_node::read_msg(&mut recv).await else { return };
+                    let response = match msg {
+                        IrohMessage::Hello { .. } => crate::iroh_node::host_status(&ctx),
+                        IrohMessage::Ping { ts } => IrohMessage::Pong { ts },
+                        IrohMessage::VmReply { .. } | IrohMessage::VmResume { .. } => {
+                            if let Some(event) = match_resume(&vm_id, &msg) {
+                                let _ = tx.try_send((event, send));
+                                return;
+                            }
+                            IrohMessage::DecisionResult {
+                                request_id: vm_id,
+                                accepted: false,
+                                message: "Wrong gate or empty reply".into(),
+                            }
                         }
-                    }
+                        _ => return,
+                    };
+                    let _ = crate::iroh_node::write_msg(&mut send, &response).await;
+                    let _ = send.finish();
                 });
             }
         };
@@ -296,8 +347,9 @@ mod tests {
             reason: None,
         };
         let event = match_resume(&vm_id, &matching).expect("matching resume accepted");
-        assert!(event.approved);
-        assert_eq!(event.snapshot_b64, "snap");
+        assert!(matches!(event, VmResumeEvent::Decision {
+            approved: true, ref snapshot_b64, ..
+        } if snapshot_b64 == "snap"));
 
         // Different gate id: ignored.
         let other_gate = IrohMessage::VmResume {
@@ -311,6 +363,55 @@ mod tests {
         // Non-resume messages: ignored.
         assert!(match_resume(&vm_id, &IrohMessage::Ping { ts: 1 }).is_none());
         assert!(match_resume(&vm_id, &IrohMessage::StreamStop).is_none());
+    }
+
+    #[test]
+    fn reply_returns_data_to_caller_without_resuming() {
+        let reply = IrohMessage::VmReply {
+            vm_id: "agent".into(),
+            message: "Check \x1b[31mdiff\x1b[0m\nfirst".into(),
+        };
+        let encoded = serde_json::to_string(&reply).unwrap();
+        let reply = serde_json::from_str(&encoded).unwrap();
+        assert!(match_resume("other", &reply).is_none());
+        assert!(match_resume("agent", &IrohMessage::VmReply {
+            vm_id: "agent".into(),
+            message: " \n\x1b[2K ".into(),
+        }).is_none());
+        let response = match_resume("agent", &reply).unwrap();
+        // An invalid snapshot is intentional. The reply path must not read it.
+        let outcome = response.finish("invalid").unwrap();
+        assert_eq!(outcome.result_json, serde_json::json!({
+            "decision": "reply", "approved": false, "message": "Check diff first"
+        }));
+        assert!(outcome.logs.is_empty());
+    }
+
+    #[test]
+    fn decision_messages_preserve_the_script_result() {
+        let gate = start_gate_program(r#"return await requestApproval("test");"#, "Test")
+            .unwrap().unwrap();
+        for approved in [true, false] {
+            for message in [None, Some("check \x1b[31mdiff")] {
+                let verdict = IrohMessage::VmResume {
+                    vm_id: "agent".into(),
+                    snapshot_b64: String::new(),
+                    approved,
+                    reason: message.map(str::to_owned),
+                };
+                let outcome = match_resume("agent", &verdict).unwrap()
+                    .finish(&gate.snapshot_b64).unwrap();
+                let expected = if message.is_some() {
+                    serde_json::json!({
+                        "decision": if approved { "approve" } else { "decline" },
+                        "approved": approved, "message": "check diff", "result": approved
+                    })
+                } else {
+                    serde_json::json!(approved)
+                };
+                assert_eq!(outcome.result_json, expected);
+            }
+        }
     }
 
     #[test]

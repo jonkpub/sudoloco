@@ -15,6 +15,7 @@
 //!   passkey, offline with no reachable wake), the PAM helper is answered
 //!   immediately so local fallback auth happens without a 60s hang.
 
+pub mod admin;
 pub mod agent;
 pub mod decision;
 pub mod iroh_node;
@@ -76,6 +77,17 @@ impl Config {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
+        // systemd imports this file, but interactive status/qr commands do not.
+        // Read only the two public pairing parameters, never execute shell input.
+        let config = if data_dir == std::path::Path::new(DEFAULT_DATA_DIR) {
+            std::fs::read_to_string("/etc/sudo-touch/env").unwrap_or_default()
+        } else { String::new() };
+        let pairing_setting = |key: &str| {
+            std::env::var(key).ok().or_else(|| config.lines().rev().find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name.trim() == key).then(|| value.trim().trim_matches(['"', char::from(39)]).to_string())
+            }))
+        };
         Config {
             data_dir,
             pam_socket: std::env::var("SUDO_TOUCH_SOCKET")
@@ -88,12 +100,10 @@ impl Config {
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_AGENT_SOCKET)),
-            worker_url: std::env::var("SUDO_TOUCH_WORKER_URL")
-                .ok()
+            worker_url: pairing_setting("SUDO_TOUCH_WORKER_URL")
                 .map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| !s.is_empty()),
-            webauthn_rp_id: std::env::var("SUDO_TOUCH_RP_ID")
-                .ok()
+            webauthn_rp_id: pairing_setting("SUDO_TOUCH_RP_ID")
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_WEBAUTHN_RP_ID.to_string()),
             hostname_override: std::env::var("SUDO_TOUCH_HOSTNAME")
@@ -127,6 +137,8 @@ pub struct Ctx {
     pub peers: Arc<iroh_node::PeerRegistry>,
     /// Peers connected specifically over `/sudo-touch/stream/1`.
     pub stream_peers: Arc<iroh_node::PeerRegistry>,
+    /// One listener per connection, including vault and superseded lanes.
+    pub(crate) revocations: tokio::sync::broadcast::Sender<String>,
     /// Short-lived WebAuthn unlock sessions for `/sudo-touch/vault/1`.
     pub vault_sessions: Arc<iroh_node::VaultSessions>,
     pub pending: Arc<Mutex<HashMap<String, decision::PendingEntry>>>,
@@ -170,6 +182,7 @@ impl Ctx {
             state: Arc::new(Mutex::new(st)),
             peers: Arc::new(iroh_node::PeerRegistry::new()),
             stream_peers: Arc::new(iroh_node::PeerRegistry::new()),
+            revocations: tokio::sync::broadcast::channel(64).0,
             vault_sessions: Arc::new(iroh_node::VaultSessions::new(DEFAULT_VAULT_TTL)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             agent: Arc::new(agent::AgentBus::new()),
@@ -197,7 +210,12 @@ impl Ctx {
     }
 
     pub fn disarmed(&self) -> bool {
-        self.state.lock().unwrap().disarmed
+        let mut st = self.state.lock().unwrap();
+        if let Ok(disk) = state::State::load(&self.state_path) {
+            if disk.host_id != st.host_id { return true; }
+            st.disarmed = disk.disarmed;
+        }
+        st.disarmed
     }
 
     pub fn host_signing_key(&self) -> anyhow::Result<ed25519_dalek::SigningKey> {
@@ -219,8 +237,60 @@ impl Ctx {
     /// Persist the current state back to disk (tiny JSON write; call after any
     /// mutation that must survive restarts).
     pub fn persist_state(&self) -> anyhow::Result<()> {
-        let st = self.state.lock().unwrap();
+        self.persist_fields()
+    }
+
+    fn change_delivery(&self, node: &str, change: sudo_touch_protocol::DeliveryChange) -> anyhow::Result<NotificationRules> {
+        let policy = matches!(change, sudo_touch_protocol::DeliveryChange::Policy { .. });
+        let authorized = |s: &state::State| s.find_peer(node).is_some_and(|p| {
+            p.capabilities.can_sudo && (!policy || (
+                p.webauthn_cred_id.as_ref().is_some_and(|id| !id.trim().is_empty()) &&
+                p.webauthn_pubkey_b64.as_deref().is_some_and(|key| webauthn::parse_passkey_pubkey(key).is_ok()) &&
+                std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() != Ok("1")
+            ))
+        });
+        anyhow::ensure!(authorized(&self.state.lock().unwrap()), "permission denied");
+        if let sudo_touch_protocol::DeliveryChange::Policy { script: Some(script), .. } = &change {
+            sudo_touch_policy::validate_policy(script)?;
+        }
+        let mut st = self.state.lock().unwrap();
+        let _guard = state_lock(&self.state_path)?;
+        let mut current = state::State::load(&self.state_path)?;
+        anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+        anyhow::ensure!(authorized(&current) && authorized(&st), "device no longer authorized");
+        anyhow::ensure!(change.apply(&mut current.rules), "invalid delivery preference");
+        current.save(&self.state_path)?;
+        st.rules = current.rules;
+        self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
+        Ok(st.rules.clone())
+    }
+
+    fn persist_fields(&self) -> anyhow::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        let _guard = state_lock(&self.state_path)?;
+        if self.state_path.try_exists()? {
+            let current = state::State::load(&self.state_path)?;
+            anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+            st.active_pairing_token = current.active_pairing_token;
+            st.disarmed = current.disarmed;
+            st.rules = current.rules;
+        }
         st.save(&self.state_path)
+    }
+
+    /// Pick up CLI toggles without restarting or replacing the audit chain.
+    pub fn refresh_controls(&self) -> anyhow::Result<()> {
+        let mut st = self.state.lock().unwrap();
+        let current = state::State::load(&self.state_path)?;
+        anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+        st.disarmed = current.disarmed;
+        if st.rules.forward_enabled != current.rules.forward_enabled
+            || st.rules.screenshot_mode != current.rules.screenshot_mode
+        {
+            st.rules = current.rules;
+            self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
+        }
+        Ok(())
     }
 
     /// Node ids (hex) of every paired peer.
@@ -252,6 +322,7 @@ impl Ctx {
             state: base.state.clone(),
             peers: base.peers.clone(),
             stream_peers: base.stream_peers.clone(),
+            revocations: base.revocations.clone(),
             vault_sessions: base.vault_sessions.clone(),
             pending: base.pending.clone(),
             agent: base.agent.clone(),
@@ -423,6 +494,18 @@ pub fn parse_screenshot_mode(raw: &str) -> anyhow::Result<sudo_touch_protocol::S
     }
 }
 
+// Lock a stable sibling: state.json is replaced by atomic rename.
+fn state_lock(path: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    }
+    let file = std::fs::OpenOptions::new().create(true).append(true).mode(0o600)
+        .open(path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 fn load_or_init_cli_state(cfg: &Config) -> anyhow::Result<state::State> {
     let hostname = cfg
         .hostname_override
@@ -438,11 +521,12 @@ fn load_or_init_cli_state(cfg: &Config) -> anyhow::Result<state::State> {
 }
 
 /// Rotate the active pairing token, persist `state.json`, build `PairingInfo`,
-/// and optionally render a crisp QR PNG via `/usr/bin/qrencode`.
+/// and optionally render a crisp QR PNG with the pairing card artwork.
 pub fn generate_qr(
     cfg: &Config,
     png_path: Option<&std::path::Path>,
 ) -> anyhow::Result<pairing::PairingInfo> {
+    let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
     let token = state.new_pairing_token();
     state.save(&cfg.state_path())?;
@@ -470,6 +554,7 @@ pub fn toggle_state(
     forward: Option<bool>,
     screenshots: Option<&str>,
 ) -> anyhow::Result<DaemonStatus> {
+    let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
     if let Some(armed) = armed {
         state.disarmed = !armed;
@@ -570,6 +655,21 @@ mod cli_tests {
         let loaded = state::State::load(&cfg.state_path()).unwrap();
         assert!(loaded.pairing_token_matches(&info2.pairing_token));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_daemon_preserves_cli_qr_and_toggles_on_audit_save() {
+        let (_dir, cfg) = test_cfg("live-controls");
+        let initial = load_or_init_cli_state(&cfg).unwrap();
+        let ctx = Ctx::new(&cfg, initial).unwrap();
+        let qr = generate_qr(&cfg, None).unwrap();
+        toggle_state(&cfg, Some(false), Some(false), Some("off")).unwrap();
+        assert!(ctx.disarmed());
+        ctx.refresh_controls().unwrap();
+        assert!(!ctx.rules().forward_enabled);
+        ctx.persist_state().unwrap();
+        let disk = state::State::load(&cfg.state_path()).unwrap();
+        assert!(disk.disarmed && disk.pairing_token_matches(&qr.pairing_token));
     }
 
     #[test]

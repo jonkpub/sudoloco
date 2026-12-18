@@ -1,0 +1,66 @@
+#!/bin/bash
+# Run from the unpacked distribution only for optional system-wide sudo support.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 077
+cd "$(dirname "$0")"
+base=/private/var/db/sudoloco
+helper=/Library/PrivilegedHelperTools/dev.sudoloco.host
+job=/Library/LaunchDaemons/dev.sudoloco.host.plist
+pam=/etc/pam.d/sudo_local
+line="auth       sufficient     $base/pam_sudoloco.so"
+[[ $EUID == 0 ]] || { echo 'Administrator access required.' >&2; exit 1; }
+case ${1:-} in
+  install)
+    uid=${SUDO_UID:?Run from the desktop account using sudo}
+    domain=${2:?Supply the PWA hostname}
+    [[ "$uid" =~ ^[0-9]+$ && $uid -ge 501 && "$domain" =~ ^[a-z0-9.-]+\.[a-z0-9-]+$ ]] || exit 1
+    [[ ! -e $base && ! -e $job && ! -e $helper ]] || { echo 'Existing installation preserved.'; exit 1; }
+    [[ ${3:-} == "" || ${3:-} == --worker ]] || exit 64
+    app=../SudoLoco.app
+    codesign --verify --deep --strict "$app"
+    codesign --verify pam_sudoloco.so
+    install -d -m 0711 -o root -g wheel "$base"
+    install -d -m 0700 -o root -g wheel "$base/private"
+    install -m 0700 -o root -g wheel "$app/Contents/MacOS/sudo-touchd" "$base/"
+    install -m 0755 -o root -g wheel pam_sudoloco.so "$base/"
+    printf %s "$uid" >"$base/owner"
+    chmod 644 "$base/owner"
+    printf %s "$domain" >"$base/domain"
+    : >"$base/worker"
+    if [[ ${3:-} == --worker ]]; then printf 'https://%s' "$domain" >"$base/worker"; fi
+    if [[ ! -d /Library/PrivilegedHelperTools ]]; then install -d -m 0755 /Library/PrivilegedHelperTools; fi
+    install -m 0700 -o root -g wheel system-host "$helper"
+    install -m 0644 -o root -g wheel dev.sudoloco.host.plist "$job"
+    launchctl bootstrap system "$job"
+    echo 'System host registered, disarmed. PAM unchanged. Restart the app and pair the system identity.'
+    ;;
+  enable-pam)
+    [[ -S $base/pam.sock && -f $base/pam_sudoloco.so && ! -L $pam ]]
+    grep -Eq '^auth[[:space:]]+include[[:space:]]+sudo_local' /etc/pam.d/sudo
+    if [[ -f $pam ]] && grep -Fq pam_sudoloco "$pam"; then exit 1; fi
+    tmp=$(mktemp /etc/pam.d/sudoloco.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    if [[ -f $pam ]]; then cat "$pam" >"$tmp"; fi
+    printf '\n%s\n' "$line" >>"$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$pam"
+    ;;
+  disable-pam|uninstall)
+    [[ ! -L $pam ]]
+    if [[ -f $pam ]] && grep -Fxq "$line" "$pam"; then
+      tmp=$(mktemp /etc/pam.d/sudoloco.XXXXXX)
+      trap 'rm -f "$tmp"' EXIT
+      awk -v line="$line" '$0 != line' "$pam" >"$tmp"
+      chmod 644 "$tmp"
+      mv "$tmp" "$pam"
+    fi
+    if [[ $1 == uninstall && -f $job ]]; then
+      if [[ -f $pam ]] && grep -Fq pam_sudoloco "$pam"; then echo 'Review customized PAM entry first.'; exit 1; fi
+      launchctl bootout system "$job"
+      rm -f "$job" "$helper" "$base/owner" "$base/pam_sudoloco.so" "$base/sudo-touchd"
+      echo "Preserved private state under $base."
+    fi
+    ;;
+  *) echo 'Use install PWA_HOST [--worker], enable-pam, disable-pam, or uninstall.'; exit 64 ;;
+esac

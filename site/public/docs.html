@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Documentation · Sudoloco</title>
+    <meta
+      name="description"
+      content="See shared Linux windows and approve sudo from your phone. Explore disposable Linux environments, file sharing and environment secrets in a guided preview."
+    />
+    <meta name="theme-color" content="#f9f8f3" />
+    <link rel="icon" href="/favicon-32x32.png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      function routeDemo() {
+        if (/^#(desk|deskphone=.+|phone=.+|linux|demo)$/.test(location.hash)) {
+          document.documentElement.hidden = true;
+          location.replace("/after-hours" + location.hash);
+        }
+      }
+      routeDemo();
+      addEventListener("hashchange", routeDemo);
+    </script>
+    <link rel="stylesheet" href="/home.css" />
+    <link rel="stylesheet" href="/studio.css" />
+    <link rel="stylesheet" href="/neon.css" />
+    <meta property="og:image" content="/postcard.png" />
+    <meta property="og:title" content="Sudoloco · Your desktop, in your pocket." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script defer src="/home.js"></script>
+  <link rel="stylesheet" href="/manual.css"><script type="module" src="/manual.js"></script></head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="handset" viewBox="0 0 40 70">
+        <rect x="2" y="2" width="36" height="66" rx="7"/>
+        <path d="M15 7h10m-11 55h12M11 35l6 6 12-13"/>
+      </symbol>
+      <symbol id="host" viewBox="0 0 78 64">
+        <rect x="2" y="3" width="74" height="47" rx="4"/>
+        <path d="M2 42h74M32 50l-3 10m17-10 3 10m-27 0h34M14 15l8 7-8 7m15 0h12"/>
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24">
+        <path d="M3 12h17m-7-7 7 7-7 7" />
+      </symbol>
+      <symbol id="diag" viewBox="0 0 24 24">
+        <path d="M5 19 19 5M5 5h14v14" />
+      </symbol>
+      <symbol id="book" viewBox="0 0 24 24">
+        <path d="M2 4q5-1 10 2 5-3 10-2v16q-5-1-10 2-5-3-10-2zM12 6v16" />
+      </symbol>
+      <symbol id="moon" viewBox="0 0 24 24">
+        <path d="M21 13A9.5 9.5 0 1 1 11 3a7 7 0 0 0 10 10Z" />
+        <path d="M18 2v6m-3-3h6" />
+      </symbol>
+      <symbol id="eye" viewBox="0 0 32 32">
+        <path d="M1 16Q16-5 31 16Q16 37 1 16Z" />
+        <circle cx="16" cy="16" r="6" />
+        <circle cx="16" cy="16" r="2.2" fill="currentColor" />
+      </symbol>
+      <symbol id="feed" viewBox="0 0 32 32">
+        <path
+          d="M4 23q3-3 3-11a9 9 0 0 1 18 0q0 8 3 11zM13 27q3 4 6 0M2 11q0-5 4-8m24 8q0-5-4-8"
+        />
+      </symbol>
+      <symbol id="term" viewBox="0 0 32 32">
+        <rect x="2" y="5" width="28" height="22" rx="3" />
+        <path d="m8 12 5 4-5 4m9 0h6" />
+      </symbol>
+      <symbol id="shield" viewBox="0 0 32 32">
+        <path d="M16 2q6 4 12 4v9q0 9-12 15Q4 24 4 15V6q6 0 12-4Z" />
+        <path d="m10 15 4 4 8-8" />
+      </symbol>
+    </svg>
+    <header>
+      <div class="wrap top">
+        <a class="logo" href="/"><img src="/icon-192x192.png" alt="" />sudoloco</a>
+        <button aria-expanded="false" aria-controls="nav" id="toggle">
+          Menu ☰
+        </button>
+        <nav id="nav">
+          <a href="/#showcase">Features</a><a href="/#architecture">Architecture</a><a href="/docs">Documentation</a
+          ><a href="/docs#faq">FAQ</a
+          ><a class="night" href="/after-hours"
+            ><svg><use href="#moon" /></svg>After Hours</a
+          >
+        </nav>
+        <a class="btn small" href="/docs#setup"
+          >Get started <svg><use href="#arrow" /></svg
+        ></a>
+      </div>
+    </header>
+    <main class="wrap manual"><aside><div class="rail"><label for="search">Field manual</label><button id="theme">Dark mode</button></div><progress aria-label="Chapter position" max="14" value="1"></progress><input type="search" id="search" aria-label="Search documentation" placeholder="Search docs   /"><div id="results"><strong>Start here</strong><a href="#intro">Overview</a><a href="#requirements">Requirements</a><a href="#quick">Quick start</a><a href="#setup">Linux setup</a><a href="#pair">Pair a phone</a><strong>Phone tools</strong><a href="#activity">Activity feed</a><a href="#peek">Live Peek</a><a href="#shell">Quick Shell</a><a href="#approvals">Approvals & audit</a><strong>Reference</strong><a href="#architecture">Architecture</a><a href="#trouble">Troubleshooting</a><a href="#project">Project notes</a><a href="#faq">FAQ</a><a href="#about">License & credits</a></div><p id="missing" hidden>No matching guides.</p></aside><div class="articles"><article id="intro"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 01 / Start here</div><h1>Overview</h1><p class="lead">Sudoloco brings the work happening on your Linux desktop to your phone.</p>
+ <h2>Try a failed build</h2>
+ <p>Mateo left his agent working on a tab bar. A change to one argument broke the layout. Find the line, fix it, and watch the result reach the phone.</p>
+ <ol><li>Open the demo and select <strong>Use virtual iPhone</strong>. You can also scan the one-use code on a separate phone.</li><li>Wait for the laptop to show <strong>Tiny Core · X11</strong>. Open the failed check in Activity, then inspect <strong>Changes</strong>.</li><li>Choose <strong>Fix sample</strong> on the laptop. Watch the result change on the phone.</li></ol>
+ <a class="btn" href="/after-hours#desk">Open the demo <svg><use href="#arrow"/></svg></a>
+ <h2>What runs where?</h2>
+ <p>The demo boots a disposable Linux desktop in your browser. The full application runs an agent and a system service on your Linux host. Pair your phone with that host to work with your own files and notifications.</p>
+ <aside>Development preview. Test the full app on an isolated Linux machine with a fallback login. The disposable demo needs no installation.</aside>
+ <a class="incident dive" href="/after-hours?play=1"><span>02:13 AM · TERMINAL</span><strong>Build failed. You're six blocks away.</strong>Follow the alert into After Hours ↗</a><div class="next"><a href="/">Home</a><a href="#requirements">Requirements</a></div></article><article id="requirements"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 02 / Start here</div><h1>Requirements</h1><p class="lead">Choose the environment that fits your test.</p><table><thead><tr><th>Experience</th><th>Requirements</th></tr></thead><tbody>
+  <tr><td>Sample scenes</td><td>Current browser with WebAssembly on HTTPS or localhost</td></tr>
+  <tr><td>Linux demo</td><td>Browser with room for the disposable Linux guest. Use the virtual phone or a second device.</td></tr>
+  <tr><td>Host installation</td><td>Linux with systemd, PAM and an independent fallback login</td></tr>
+  <tr><td>Live Peek</td><td>Hyprland, hyprctl and grim for the documented capture path</td></tr>
+  <tr><td>Phone</td><td>HTTPS and passkeys. Physical device verification is pending.</td></tr></tbody></table><div class="next"><a href="#intro">Overview</a><a href="#quick">Quick start</a></div></article><article id="quick"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 03 / Start here</div><h1>Quick start</h1><p class="lead">Follow a failed build without installing anything.</p><div class="plates"><img src="/tiny-desktop.png" alt="Tiny Core Linux reporting the failed tab bar check"><img src="/activity.png" alt="Activity on the phone"></div><ol><li>Open the <a href="/after-hours#desk">interactive desk</a> and choose Use virtual iPhone.</li><li>Wait for Tiny Core · X11. Open Activity and find the failed build.</li><li>Inspect Changes to see the tab bar arguments.</li><li>Select Fix sample. Check the result on the phone.</li></ol><p>For a separate phone, choose Pair and scan the one-use code. Use test data only.</p><button class="btn" id="print">Print this guide</button><div class="next"><a href="#requirements">Requirements</a><a href="#setup">Linux setup</a></div></article><article id="setup"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 04 / Start here</div><h1>Linux setup</h1><p class="lead">Prepare an isolated test host for the development build.</p>
+ <h2>Setup checklist</h2><fieldset id="checklist"><legend>Saved on this browser</legend>
+<label><input type="checkbox" value="host"> Prepare an isolated host and verify fallback login</label>
+<label><input type="checkbox" value="app"> Build and serve the phone app</label>
+<label><input type="checkbox" value="plan"> Review the proposed changes</label>
+<label><input type="checkbox" value="pair"> Pair and test the phone</label>
+</fieldset><h2>Before you begin</h2><p>Start in a checkout of the Sudoloco project. Use a Linux test machine with systemd, PAM, a desktop session, and a second way to log in. The installer changes authentication and system services.</p>
+ <p>Install Rust with edition 2024 support, Node.js 22 or later, qrencode and jq. For window capture use Hyprland with hyprctl and grim.</p>
+ <h2>Build the phone app</h2>
+ <div class="code"><pre>rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+./scripts/build-web.sh</pre><button type="button">Copy</button></div>
+ <p>Serve <code>dist/web/</code> from a dedicated HTTPS origin you control. The site you’re reading hosts the demo only.</p>
+ <h2>Review the install plan</h2><div class="code"><pre>./scripts/setup.sh --dry-run</pre><button type="button">Copy</button></div>
+ <p>Read the proposed changes. For a direct connection without deploying a Worker, run the local setup from the same checkout.</p><div class="code"><pre>./scripts/setup.sh --skip-deploy</pre><button type="button">Copy</button></div>
+ <p>Set <code>SUDO_TOUCH_RP_ID</code> in <code>/etc/sudo-touch/env</code> to the phone app’s hostname without a scheme, port or path. Restart the service after changing its environment. Keep the fallback login open until pairing and reconnection work.</p><div class="next"><a href="#quick">Quick start</a><a href="#pair">Pair a phone</a></div></article><article id="pair"><div class="kicker"><svg aria-hidden="true"><use href="#handset"/></svg> 05 / Start here</div><h1>Pair a phone</h1><p class="lead">Connect your phone to the right host and check that it reconnects.</p>
+ <h2>Full app</h2><ol><li>On iPhone, open your hosted PWA in Safari, add it to the Home Screen, then launch it there.</li><li>Generate a fresh pairing code in the terminal on the test host.</li></ol>
+ <div class="code"><pre>sudo sudoloco qr</pre><button type="button">Copy</button></div>
+ <p>In Setup, scan the code or paste its payload. Compare the host identity shown on both devices before confirming the passkey prompt. Enable alerts if you configured the optional Worker, or choose <strong>Continue without alerts</strong>.</p>
+ <p>Close and reopen the phone app. Check that the same host reconnects.</p>
+ <h2>Browser demo</h2><p>Choose <strong>Scan with my phone</strong> on the laptop. Use your phone camera to open the invitation. The demo pairs a browser session for up to ten minutes. It does not enroll your phone with a real host.</p><a class="btn" href="/after-hours#desk">Open the demo <svg><use href="#arrow"/></svg></a><div class="next"><a href="#setup">Linux setup</a><a href="#activity">Activity feed</a></div></article><article id="activity"><div class="kicker"><svg aria-hidden="true"><use href="#feed"/></svg> 06 / Phone tools</div><h1>Activity feed</h1><p class="lead">Follow the information that matters when your agents keep working after you leave.</p>
+ <h2>Read a build alert</h2><p>Open Activity and select a host. Review the source app, timestamp and message. Use the priority filter for urgent items, or archive a notice to clear it from the main view.</p>
+ <p>In the demo, Linux checks the call to <code>tab_bar</code> inside <code>crates/app/src/ui.rs</code>. The agent supplied four insets where the sample expects the bottom inset. Changes shows the example diff.</p>
+ <h2>Reproduce it in Linux</h2><p>Run these in the demo laptop’s terminal. The first command edits the file. The second displays its diff. The last fixes the call and runs the check again.</p><div class="code"><pre>demo break
+demo diff
+demo fix</pre><button type="button">Copy</button></div>
+ <p>The check uses awk to inspect the argument. It does not compile a Rust workspace. Run <code>demo check</code> to test a manual edit.</p>
+ <h2>Quiet a noisy app</h2><p>Use Mute beside Slack in the sample feed. Unmute to restore it. Your demo preferences disappear when you close the session.</p><a class="btn" href="/after-hours#desk">Open the demo <svg><use href="#arrow"/></svg></a><div class="next"><a href="#pair">Pair a phone</a><a href="#peek">Live Peek</a></div></article><article id="peek"><div class="kicker"><svg aria-hidden="true"><use href="#eye"/></svg> 07 / Phone tools</div><h1>Live Peek</h1><p class="lead">See what the active window is doing before you decide whether to intervene.</p>
+ <h2>Follow a window</h2><p>Open Live Peek for your connected host. On a supported Hyprland desktop, the desktop agent captures the focused window. Switch windows on the computer to change the view. Stop Live Peek when you’re finished.</p>
+ <h2>Try the desktop mirror</h2><p>The virtual iPhone mirrors the Linux guest display. On the laptop, choose Terminal and move a window. Watch the phone follow the change.</p>
+ <h2>Viewing on your own phone</h2><p>Open Live Peek on the paired phone. On the laptop, select <strong>Share Linux</strong> to send the guest’s visible screen through the demo relay for up to one minute. The phone gets a view-only, 400 × 300 monochrome preview. Select <strong>Stop sharing</strong> to end it early.</p>
+ <aside>Anyone holding the paired phone can see text visible inside the demo VM while sharing is active. Keep personal data out of the guest. The demo never captures your computer’s desktop.</aside><a class="btn" href="/after-hours#desk">Open the demo <svg><use href="#arrow"/></svg></a><div class="next"><a href="#activity">Activity feed</a><a href="#shell">Quick Shell</a></div></article><article id="shell"><div class="kicker"><svg aria-hidden="true"><use href="#term"/></svg> 08 / Phone tools</div><h1>Quick Shell</h1><p class="lead">Explore disposable Linux environments and inspect changes from your phone.</p>
+ <h2>Preview environment access</h2><p>In the <a href="/?scene=2#showcase">Quick Shell preview</a>, choose <strong>New shell</strong> for each task. Share a read-only file or grant access to a masked environment variable. Switch shells to compare their permissions. Discarding a shell removes its grants.</p>
+ <p>In Vault, turn the dial and choose which devices can use the sample variable. In <a href="/?scene=3#showcase">Approvals</a>, try a PsychoScript rule against different devices and request types. These controls simulate decisions locally. They never provision machines or read real files or secrets.</p>
+ <h2>Check the branch</h2><p>On a paired test host, open Quick Shell and choose the project directory. See which files changed, then narrow the diff to a single file.</p>
+ <div class="code"><pre>git status -sb
+git diff -- crates/app/src/ui.rs</pre><button type="button">Copy</button></div>
+ <h2>Read the diff</h2><p>Lines prefixed with a minus sign show the old code. Lines with a plus sign show the proposed change. In the desk exercise, compare the expected bottom inset to the new four-element array.</p>
+ <pre class="diff">− let tab_bar = tab_bar(s, k, bottom);
++ let tab_bar = tab_bar(s, k, [top, right, bottom, left]);</pre>
+ <p>The demo offers a fixed set of examples. The sample file check runs on the Linux guest. Other example output is illustrative. To enter your own commands in the guest, use Terminal on the demo laptop.</p><a class="btn" href="/after-hours#desk">Open the demo <svg><use href="#arrow"/></svg></a><div class="next"><a href="#peek">Live Peek</a><a href="#approvals">Approvals & audit</a></div></article><article id="approvals"><div class="kicker"><svg aria-hidden="true"><use href="#shield"/></svg> 09 / Phone tools</div><h1>Approvals & audit</h1><p class="lead">Inspect who asked, what they requested and where the request came from.</p>
+ <h2>Review the context</h2><p>Read the host, user, command and working directory together. Check the parent processes and the requesting window when available. If you don’t recognize the action, deny it.</p>
+ <h2>Test a decision</h2><p>In the demo terminal, run the command below. Answer on the paired phone, then check the terminal and the Audit tab.</p>
+ <div class="code"><pre>sudoloco request</pre><button type="button">Copy</button></div><p>This demo records a yes or no in the temporary guest. It grants no system privileges. The full application uses passkeys for real approvals and the host records signed decisions.</p><div class="next"><a href="#shell">Quick Shell</a><a href="#architecture">Architecture</a></div></article><article id="architecture"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 10 / Reference</div><h1>Architecture</h1><p class="lead">Three components share the work.</p><h2>Linux host</h2><p>The desktop agent observes the session. The host service handles decisions and talks to the phone over iroh.</p><h2>Phone</h2><p>The web app displays activity, window previews and requests. Use the approval screen to review each request.</p><h2>Optional Worker</h2><p>Background alerts and encrypted history help you catch up after reconnecting. <a href="/#architecture">Trace an event</a>.</p><div class="next"><a href="#approvals">Approvals & audit</a><a href="#trouble">Troubleshooting</a></div></article><article id="trouble"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 11 / Reference</div><h1>Troubleshooting</h1><p class="lead">Start with what you see.</p><h2>The code has expired</h2><p>Leave both screens open. Select Pair again and scan the new code once.</p><h2>The laptop is still starting</h2><p>Allow time for the Linux image to download. Try the <a href="/#showcase">sample scenes</a> on a slower device.</p><h2>The phone shows no window</h2><p>In the demo, choose Share Linux on the laptop. Sharing stops after one minute. On a test host, check the <a href="#requirements">capture requirements</a>.</p><div class="next"><a href="#architecture">Architecture</a><a href="#project">Project notes</a></div></article><article id="project"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 12 / Reference</div><h1>Project notes</h1><p class="lead">Sudoloco 0.2.0 · Development build · MIT</p><h2>In this preview</h2><p>Explore four linked sample scenes, trace three connection paths and follow the interactive desk walkthrough. The website uses Rune controls and PsychoScript for the simulations.</p><h2>Next verification</h2><p>Physical phone enrollment and end-to-end approval on a Linux test host remain verification priorities. See docs/DEVICE-CHECK.md in the checkout.</p><h2>Contributing</h2><p>Start with CONTRIBUTING.md. The phone interface lives in crates/app, the host service in crates/daemon and the website in site. Include the browser, device, reproduction steps and expected result with a bug report. Remove private data from screenshots.</p><a href="#about">License and credits →</a><div class="next"><a href="#trouble">Troubleshooting</a><a href="#faq">FAQ</a></div></article><article id="faq"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 13 / Reference</div><h1>FAQ</h1><p class="lead">Answers for both the browser demo and the Linux app.</p>
+ <h2>Do I need to install anything?</h2><p>Use the browser demo without installing anything. The laptop downloads a roughly 20 MB Linux image and boots it locally. Allow a minute or more on slower devices. For your own workstation, follow <a href="#setup">Linux setup</a>.</p>
+ <h2>Why is my code expired?</h2><p>Demo codes work once. Closing either side ends the connection. Select Pair again and scan the new code. Keep both devices on the preview site.</p>
+ <h2>What leaves the demo?</h2><p>The relay carries predefined events, including the result of the sample check. Only choosing Share Linux also sends snapshots of the guest screen. The guest disk is temporary.</p>
+ <h2>Does the full app need Cloudflare?</h2><p>The phone and host can connect directly with iroh. An optional Worker provides background delivery and activity history. The interactive demo uses a separate temporary Worker room.</p>
+ <h2>What is After Hours?</h2><p>A playable noir story about losing track of a coding agent. Use WASD, Shift and Space, or the phone controls. Drag to look around and switch views with V. <a href="/after-hours?play=1" class="dive">Start the night shift ↗</a></p><div class="next"><a href="#project">Project notes</a><a href="#about">License & credits</a></div></article><article id="about"><div class="kicker"><svg aria-hidden="true"><use href="#book"/></svg> 14 / Reference</div><h1>License & credits</h1><p class="lead">Sudoloco is an open-source development project.</p>
+ <h2>Project license</h2><pre class="legal">MIT License
+
+Copyright (c) 2026 jonkpub / sudoloco contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</pre>
+ <h2>Demo components</h2><p>The game uses Three.js, Rune and motion generated with NVIDIA MotionBricks. The laptop runs Tiny Core under v86. Third-party components have their own licenses.</p>
+ <p><a href="/linux/sources.txt">Linux and emulator sources</a> · <a href="/motionbricks-license.txt">MotionBricks license</a> · <a href="/source-serif-4-license.txt">Source Serif</a> · <a href="/dm-sans-license.txt">DM Sans</a> · <a href="/caveat-license.txt">Caveat</a></p><div class="next"><a href="#faq">FAQ</a><a href="/">Home</a></div></article></div></main><footer class="wrap">
+      <a class="logo" href="/"><img src="/icon-192x192.png" alt="" />sudoloco</a
+      ><a href="/docs#about">MIT license</a><a href="/docs">Docs</a
+      ><a href="/after-hours">After Hours ↗</a>
+    </footer>
+  </body>
+</html>

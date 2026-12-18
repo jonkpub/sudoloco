@@ -1,0 +1,10 @@
+// An authenticated connection alone grants nothing. These fields come from
+// the local adapter, after its single-use reservation and raw-GET checks.
+if (ctx.operation !== "blob.get" || ctx.ttlMs <= 0 || ctx.ttlMs > 90000) return "deny";
+if (ctx.local === ctx.remote || ctx.bytes <= 0 || ctx.bytes > ctx.byteLimit) return "deny";
+if (ctx.bytes !== ctx.grant.size || ctx.hash !== ctx.grant.blake3) return "deny";
+if (ctx.role === "source" &&
+    ctx.local === ctx.grant.source && ctx.remote === ctx.grant.destination) return "allow";
+if (ctx.role === "destination" &&
+    ctx.local === ctx.grant.destination && ctx.remote === ctx.grant.source) return "allow";
+return "deny";

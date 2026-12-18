@@ -10,8 +10,10 @@ use std::collections::HashSet;
 use std::process::Stdio;
 
 use serde::Deserialize;
+#[cfg(any(not(target_os = "macos"), test))]
 use sudo_touch_protocol::WindowContext;
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]
 struct HyprWindow {
     #[serde(default)]
@@ -32,6 +34,7 @@ struct HyprWindow {
     pinned: Option<bool>,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]
 struct HyprWorkspace {
     #[serde(default)]
@@ -44,6 +47,7 @@ struct HyprWorkspace {
 ///
 /// Returns `None` for `{}` (no focused window), for output missing both class
 /// and title, or for anything unparseable.
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn parse_activewindow(json: &str) -> Option<WindowContext> {
     let raw: HyprWindow = serde_json::from_str(json).ok()?;
     let class_name = raw.class.unwrap_or_default();
@@ -70,6 +74,9 @@ pub fn parse_activewindow(json: &str) -> Option<WindowContext> {
 
 /// Ask Hyprland for the focused window. `Ok(None)` on every graceful
 /// condition; `Err` only for an unexpected `hyprctl` execution failure.
+#[cfg(target_os = "macos")]
+pub use crate::macos::window as query_activewindow;
+#[cfg(not(target_os = "macos"))]
 pub async fn query_activewindow() -> anyhow::Result<Option<WindowContext>> {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
         // Not inside a Hyprland session; hyprctl could not answer anyway.

@@ -1,12 +1,12 @@
 //! `headless_preview` — native only.
 //!
-//! Renders PNG screenshots of all five scenes — `feed`, `audit`, `deadbolt`,
-//! `settings`, and the Phase 3 `live_peek` stream sheet — at 390x844 (2x) into
-//! `target/preview/`, and dumps each scene's element tree alongside, using
-//! Rune's headless `Runtime` + `Offscreen` + `write_png`.
+//! Render each registered scene and its element tree. Use --iphone to include
+//! 59 pt top and 34 pt bottom safe areas at 393 × 852 pt. Add --landscape for 852 × 393 pt. Optional scene names
+//! restrict the render to those screens.
 //!
 //! ```sh
 //! cargo run -p sudo-touch-app --bin headless_preview
+//! SUDOLOCO_THEME=dark cargo run -p sudo-touch-app --bin headless_preview -- --iphone activity settings
 //! ```
 
 #![forbid(unsafe_code)]
@@ -37,18 +37,49 @@ mod native {
     const SETTLE_FRAMES: usize = 120;
 
     pub fn run() {
-        let out = std::path::PathBuf::from("target/preview");
+        let mut args: Vec<_> = std::env::args().skip(1).collect();
+        let phone = args.iter().any(|a| a == "--iphone");
+        let landscape = args.iter().any(|a| a == "--landscape");
+        assert!(!landscape || phone, "--landscape requires --iphone");
+        args.retain(|a| a != "--iphone" && a != "--landscape");
+        for name in &args {
+            assert!(SCENES.iter().any(|(n, _)| name == n), "Unknown scene {name}");
+        }
+        let (w, h) = if landscape {
+            (852., 393.)
+        } else if phone {
+            (393., 852.)
+        } else {
+            (W, H)
+        };
+        let dark = sudo_touch_app::theme::dark();
+        let mut out = std::path::PathBuf::from("target/preview");
+        if phone {
+            let theme = if dark { "dark" } else { "light" };
+            let suffix = if landscape { "-landscape" } else { "" };
+            out.push(format!("iphone-{theme}{suffix}"));
+        }
         std::fs::create_dir_all(&out).expect("create target/preview");
 
         let gpu = Gpu::headless();
         let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-        let target = Offscreen::new(&gpu.device, W as u32 * SCALE, H as u32 * SCALE);
+        let target = Offscreen::new(&gpu.device, w as u32 * SCALE, h as u32 * SCALE);
 
         for (name, scene) in SCENES {
+            if !args.is_empty() && !args.iter().any(|a| a == name) {
+                continue;
+            }
             let mut s = App::default();
             scene(&mut s);
 
-            let mut rt = Runtime::new(s, ui::view, (W, H), Env::new(true, SCALE as f32));
+            let mut rt = Runtime::new(s, ui::view, (w, h), Env::new(dark, SCALE as f32));
+            if phone {
+                rt.set_safe_area(if landscape {
+                    [0., 59., 21., 59.]
+                } else {
+                    [59., 0., 34., 0.]
+                });
+            }
             rt.frame(0.0);
             for _ in 0..SETTLE_FRAMES {
                 rt.frame(1.0 / 60.0);

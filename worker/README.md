@@ -2,7 +2,7 @@
 
 Cloudflare Worker + SQLite Durable Object for `sudo-touch-v2`. This is the
 **control & history plane** only: it stores and fans out end-to-end encrypted
-envelopes so the PWA stays live even when the host is asleep. All `sudo`
+envelopes for replay when the host reconnects. See the [account configuration](../README.md#activity-sync-and-multiple-users). All `sudo`
 approvals, Face ID WebAuthn assertions, and Deadbolt vault access transit the
 separate iroh P2P plane between paired NodeIDs — **never** this Worker.
 
@@ -35,7 +35,7 @@ strict field allowlist rejects any byte-bearing field (`data`, `bytes`,
 
 ## HTTP & WebSocket API
 
-All routes accept `?hub=<name>` (default `primary`) to pick the user's hub DO.
+The authenticated account selects its own Durable Object. Requests with a hub query parameter are rejected.
 
 | Route | Description |
 | --- | --- |
@@ -67,7 +67,7 @@ expected head, so a host can resync before retrying.
 cd worker
 npm install        # installs cf, vite, vitest, and the Cloudflare plugins
 npm run typecheck  # tsc over src + configs, then over the test project
-npm test           # 57 tests inside the Workers runtime (workerd)
+npm test           # tests inside the Workers runtime (workerd)
 ```
 
 Local dev:
@@ -76,9 +76,10 @@ Local dev:
 npm run dev        # cf dev -> vite dev server (assets from ../dist/web)
 ```
 
-`.dev.vars` ships **synthetic throwaway** VAPID keys so dev and the test suite
-run with zero setup. Replace them for real deployments and keep real values out
-of git: set them as secrets instead.
+Vitest generates a temporary VAPID key pair in memory for its local test pool.
+No push credentials are required for the test suite. Supply separate development
+values in an untracked `.dev.vars` for local push delivery. Keep deployment keys
+in Worker secrets.
 
 Deploy:
 

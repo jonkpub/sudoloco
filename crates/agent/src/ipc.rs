@@ -131,6 +131,8 @@ pub async fn run_session_loop(
         let stream = connect_until_ready(&path).await;
         log_info("connected to sudo-touchd over agent.sock");
         out_rx = run_session(&state, &out_tx, out_rx, stream).await;
+        #[cfg(target_os = "macos")]
+        { state.rules.write().await.forward_enabled = false; }
         log_warn("agent.sock session ended; reconnecting");
     }
 }
@@ -289,9 +291,22 @@ async fn dispatch(
     shell_manager: &mut ShellManager,
     msg: AgentIpcMessage,
 ) -> anyhow::Result<()> {
+    // The preview service accepts only alerts and on-demand active-window viewing.
+    if std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1")
+        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_) | AgentIpcMessage::StreamStop
+            | AgentIpcMessage::StreamStart { mode: sudo_touch_protocol::StreamMode::ActiveWindow, .. })
+    {
+        return Ok(());
+    }
+    if std::env::var("SUDOLOCO_NOTIFICATIONS_ONLY").as_deref() == Ok("1")
+        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_)) {
+        return Ok(());
+    }
     match msg {
         AgentIpcMessage::RulesUpdated(rules) => {
             log_info("rules updated by sudo-touchd");
+            #[cfg(target_os = "macos")]
+            if state.rules().await != rules { stream_manager.stop(); }
             state.set_rules(rules).await;
         }
         AgentIpcMessage::ContextRequest {
@@ -317,6 +332,14 @@ async fn dispatch(
             // replaces any previous stream and stops it on StreamStop or
             // disconnect.
             let rules = state.rules().await;
+            #[cfg(target_os = "macos")]
+            if rules.screenshot_mode == ScreenshotMode::Off ||
+                (rules.screenshot_mode == ScreenshotMode::ActiveWindow &&
+                 mode == sudo_touch_protocol::StreamMode::FullDisplay) {
+                stream_manager.stop();
+                let _ = out_tx.send(stream::blocked_stream_message()).await;
+                return Ok(());
+            }
             let cfg = stream::EffectiveConfig::resolve(
                 mode,
                 max_fps,
@@ -339,6 +362,8 @@ async fn dispatch(
             stream_manager.stop();
         }
         AgentIpcMessage::StreamInput { event } => {
+            #[cfg(target_os = "macos")]
+            if !stream_manager.is_running() { return Ok(()); }
             // Input tools can block for their full timeout budget; keep the
             // reader flowing.
             let state = Arc::clone(state);
@@ -347,13 +372,20 @@ async fn dispatch(
             });
         }
         AgentIpcMessage::ShellOpen { session_id, cols, rows, command } => {
+            #[cfg(target_os = "macos")]
+            if std::env::var("SUDOLOCO_ALLOW_SHELL").as_deref() != Ok("1") {
+                let _ = out_tx.send(AgentIpcMessage::ShellOutput {
+                    session_id, data_b64: String::new(), exited: Some(126),
+                }).await;
+                return Ok(());
+            }
             shell_manager.open(session_id, cols, rows, command, out_tx.clone());
         }
         AgentIpcMessage::ShellInput { session_id, data_b64 } => {
             shell_manager.send_input(&session_id, &data_b64).await;
         }
-        AgentIpcMessage::ShellResize { .. } => {
-            // Best-effort pipe mode does not hold a kernel TIOCSWINSZ ioctl.
+        AgentIpcMessage::ShellResize { session_id, cols, rows } => {
+            shell_manager.resize(&session_id, cols, rows);
         }
         AgentIpcMessage::ShellClose { session_id } => {
             shell_manager.close(&session_id);
@@ -396,7 +428,10 @@ pub async fn handle_context_request(
     if matches!(decision, CaptureDecision::BlockedByPolicy) {
         log_info("context request blocked by screenshot policy");
     }
-    let bytes = match screenshot::capture(&decision).await {
+    let capture = screenshot::capture(&decision);
+    #[cfg(target_os = "macos")]
+    let capture = crate::macos::WINDOW.scope(win.as_ref().and_then(|w| w.workspace.clone()), capture);
+    let bytes = match capture.await {
         Ok(bytes) => bytes,
         Err(err) => {
             log_warn(&format!("screenshot capture failed: {err}"));
@@ -483,6 +518,7 @@ mod tests {
     async fn frame_round_trip_all_message_kinds() {
         let messages = vec![
             AgentIpcMessage::NotificationEvent(sudo_touch_protocol::DesktopNotification {
+                icon_png: None,
                 id: "n1".into(),
                 host_id: "semac".into(),
                 app_name: "Firefox".into(),

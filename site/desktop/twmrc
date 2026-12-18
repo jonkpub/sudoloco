@@ -1,0 +1,20 @@
+RandomPlacement
+NoGrabServer
+NoDefaults
+NoMenuShadows
+BorderWidth 2
+TitleFont "9x15"
+ResizeFont "9x15"
+MenuFont "9x15"
+IconFont "9x15"
+IconManagerFont "9x15"
+Color {
+ TitleBackground "#303943"
+ TitleForeground "ivory"
+ BorderColor "#d99756"
+ BorderTileBackground "#151a1f"
+ BorderTileForeground "#151a1f"
+}
+Button1 = : title : f.move
+Button1 = : frame : f.raise
+Button3 = : title : f.delete

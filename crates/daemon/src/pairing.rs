@@ -41,15 +41,28 @@ pub fn pairing_confirmation(
     }
 }
 
-/// Require an independent confirmation on the host's controlling terminal.
-/// A service without a controlling TTY fails closed instead of treating the
-/// bearer token as sufficient enrollment authority.
+/// Require an independent confirmation on the host's controlling terminal,
+/// or on macOS when running as a background LaunchAgent without a TTY, via a
+/// native local confirmation dialog. Fails closed if neither is available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
-    let mut tty = std::fs::OpenOptions::new()
+    let tty_result = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("/dev/tty")
-        .context("opening controlling terminal for pairing confirmation")?;
+        .open("/dev/tty");
+
+    let mut tty = match tty_result {
+        Ok(tty) => tty,
+        Err(_tty_err) => {
+            #[cfg(target_os = "macos")]
+            {
+                return confirm_pairing_on_macos_dialog(candidate);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err(_tty_err).context("opening controlling terminal for pairing confirmation");
+            }
+        }
+    };
 
     writeln!(tty, "\n=== sudo-touch pairing confirmation required ===")?;
     writeln!(
@@ -82,6 +95,27 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     let mut entered = String::new();
     BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
     Ok(entered.trim() == candidate.fingerprint)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_pairing_on_macos_dialog(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
+    let message = format!(
+        "A device is requesting to pair with this Mac.\n\nPeer NodeID: {}…\nKey SHA-256: {}…\nFingerprint: {}\n\nOnly authorize if you just scanned the QR code on your phone.",
+        &candidate.peer_node_id[..candidate.peer_node_id.len().min(16)],
+        &candidate.public_key_sha256[..candidate.public_key_sha256.len().min(16)],
+        candidate.fingerprint,
+    );
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg("on run argv\nset msg to item 1 of argv\nset res to display dialog msg with title \"SudoLoco Pairing Confirmation\" buttons {\"Reject\", \"Authorize Device\"} default button \"Reject\" cancel button \"Reject\" giving up after 55\nif gave up of res then return \"timeout\"\nreturn button returned of res\nend run")
+        .arg("--")
+        .arg(&message)
+        .output()
+        .context("launching macOS pairing confirmation dialog")?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "Authorize Device")
 }
 
 /// Everything a device needs to pair with this host.
@@ -158,38 +192,18 @@ pub fn render_qr(payload: &str) -> anyhow::Result<String> {
     Ok(text)
 }
 
-/// Render the payload as a crisp QR PNG image at `path` via `/usr/bin/qrencode`.
-pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+pub mod card;
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+/// Render a private, scannable pairing card.
+pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-
-    let mut child = Command::new("/usr/bin/qrencode")
-        .arg("-s")
-        .arg("8")
-        .arg("-m")
-        .arg("2")
-        .arg("-o")
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| anyhow!("spawning /usr/bin/qrencode: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(payload.as_bytes())?;
-    }
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("qrencode failed ({}): {}", out.status, stderr.trim());
-    }
+    let bytes = card::png(payload)?;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+        .open(path)?.write_all(&bytes)?;
     Ok(())
 }
 
@@ -236,7 +250,7 @@ pub fn format_pairing_output(info: &PairingInfo) -> String {
         "\npairing JSON:\n  {}\n",
         serde_json::to_string(&pairing_json(info)).unwrap_or_default()
     ));
-    if let Ok(qr) = render_qr(&qr_payload(info)) {
+    if let Ok(qr) = card::terminal(&qr_payload(info)) {
         out.push_str("\nScan with your device:\n\n");
         out.push_str(&qr);
         out.push('\n');

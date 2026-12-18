@@ -51,7 +51,7 @@ impl Default for PeerCapabilities {
     }
 }
 
-/// Sanitize an optional human-entered deny reason before returning it to a
+/// Sanitize an optional human-entered decision message before returning it to a
 /// terminal (`stderr`) or recording it in the signed audit chain: strips ANSI
 /// escape sequences (CSI/OSC) and control characters, collapses whitespace, and
 /// caps at [`MAX_DENY_REASON_CHARS`] characters.
@@ -162,7 +162,9 @@ pub struct SudoRequestPayload {
 #[serde(rename_all = "snake_case")]
 pub enum DecisionMethod {
     FaceIdIroh,
+    LocalFingerprint,
     DeniedByUser,
+    Replied,
     Timeout,
     OfflineFailFast,
     Disarmed,
@@ -201,6 +203,8 @@ pub enum NotificationPriority {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DesktopNotification {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_png: Option<String>,
     pub id: String,
     pub host_id: String,
     pub app_name: String,
@@ -293,6 +297,42 @@ impl Default for NotificationRules {
     }
 }
 
+/// A policy commit includes the exact base the editor started from. The
+/// daemon separately checks authority and validates the candidate program.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryChange {
+    Policy { expected: Option<String>, script: Option<String> },
+    Forward(bool),
+    Quiet(QuietHours),
+    App { name: String, rule: AppRule },
+}
+
+impl DeliveryChange {
+    pub fn apply(self, rules: &mut NotificationRules) -> bool {
+        match self {
+            Self::Policy { expected, script } if rules.policy_script == expected => {
+                if script.as_ref().is_some_and(|s| s.trim().is_empty() || s.len() > 8192) {
+                    return false;
+                }
+                rules.policy_script = script;
+            }
+            Self::Forward(enabled) => rules.forward_enabled = enabled,
+            Self::Quiet(q) if q.start_hour < 24 && q.end_hour < 24 && q.start_hour != q.end_hour =>
+                rules.quiet_hours = Some(q),
+            Self::App { name, rule } => {
+                let name = name.trim();
+                if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) { return false; }
+                let key = rules.app_rules.keys().find(|s| s.eq_ignore_ascii_case(name)).cloned();
+                if key.is_none() && rules.app_rules.len() >= 512 { return false; }
+                rules.app_rules.insert(key.unwrap_or_else(|| name.to_owned()), rule);
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 impl NotificationRules {
     pub fn classify_app(&self, app_name: &str) -> AppRule {
         let key = app_name.trim().to_ascii_lowercase();
@@ -344,11 +384,26 @@ pub enum IrohMessage {
         peer_name: String,
         protocol_version: u8,
     },
+    /// Host-to-phone events on a pinned auth connection.
+    HostStatus { #[serde(default)] view_only: bool, armed: bool, rules: Box<NotificationRules>, phone_token: Option<String> },
+    ChangeDelivery { change: DeliveryChange },
+    DeliverySaved { rules: Box<NotificationRules> },
+    FeedHistoryRequest,
+    EarlierActivity { before_id: u64, before_seq: u64 },
+    DecisionPoll { ids: Vec<String> },
+    FeedHistory { notifications: Vec<DesktopNotification>, audits: Vec<AuditRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<(u64, u64)> },
+    HostNotification { notification: DesktopNotification },
+    HostAudit { record: Box<AuditRecord> },
     PendingRequests {
         requests: Vec<SudoRequestPayload>,
     },
+    ReplyRequest { request_id: String, message: String },
     ApproveWebAuthn {
         request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         credential_id: String,
         authenticator_data_b64: String,
         client_data_json_b64: String,
@@ -399,6 +454,7 @@ pub enum IrohMessage {
         max_width: u16,
     },
     StreamStop,
+    StreamUnavailable,
     StreamFrame {
         seq: u64,
         ts_us: u64,
@@ -444,6 +500,8 @@ pub enum IrohMessage {
         snapshot_b64: String,
         metadata_json: String,
     },
+    /// Return a message to the caller without resuming the suspended program.
+    VmReply { vm_id: String, message: String },
     VmResume {
         vm_id: String,
         snapshot_b64: String,
@@ -513,8 +571,19 @@ pub struct PamSocketRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PamSocketResponse {
+    /// Human feedback, separate from the machine-readable authorization result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<AgentFeedback>,
     pub approved: bool,
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "decision", content = "message", rename_all = "snake_case")]
+pub enum AgentFeedback {
+    Approve(String),
+    Reply(String),
+    Decline(String),
 }
 
 /// User agent IPC (`sudo-touchd` <-> `sudo-touch-agent`)

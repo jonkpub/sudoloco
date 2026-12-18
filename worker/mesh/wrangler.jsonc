@@ -1,0 +1,25 @@
+{
+  "name": "sudoloco-mesh-preview",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    { "binding": "MACHINE_HOST", "service": "sudoloco-mesh-volumes-preview", "entrypoint": "DeviceService" }
+  ],
+  "assets": {
+    "directory": "./assets",
+    "binding": "ASSETS",
+    "run_worker_first": ["/v1/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "WORKFLOWS", "class_name": "CoordinatorDO" },
+      { "name": "TASKS", "class_name": "TaskDO" },
+      { "name": "REGISTRY", "class_name": "NodeRegistryDO" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["CoordinatorDO", "TaskDO", "NodeRegistryDO"] }
+  ]
+}

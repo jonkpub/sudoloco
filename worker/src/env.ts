@@ -10,6 +10,8 @@ import type { PushRateLimitDO } from "./push_rate_limit_do.ts";
  * the host; the Worker and `UserHubDO` never hold the key.
  */
 export interface Env {
+  SUDO_TOUCH_HOST_TOKEN: string;
+  SUDO_TOUCH_PHONE_TOKEN: string;
   /** Per-user hub: SQLite audit log, notifications, rules, push subs. */
   USER_HUB: DurableObjectNamespace<UserHubDO>;
   /** One deployment-wide budget that cannot be bypassed with alternate hubs. */
@@ -26,4 +28,6 @@ export interface Env {
   VAPID_SUBJECT: string;
   /** Optional HTTPS (or loopback dev) endpoint of a Spore / unkernel DO for isolated `/api/sandbox/check` runs. */
   UNKERNEL_SANDBOX_URL?: string;
+  /** Private, identity-aware environment provider. Never reuse the public check URL. */
+  UNKERNEL_ENVIRONMENTS?: Fetcher;
 }

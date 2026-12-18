@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#101011" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>Machine · SudoLoco</title>
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="icon" href="./icon-192x192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./vendor/xterm.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./client.js"></script>
+  </head>
+  <body>
+    <svg class="defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <symbol id="shell" viewBox="0 0 24 24">
+          <path d="m4 6 6 6-6 6m9 0h7" />
+        </symbol>
+        <symbol id="folder" viewBox="0 0 24 24">
+          <path
+            d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20"
+          />
+        </symbol>
+        <symbol id="sheet" viewBox="0 0 24 24">
+          <path
+            d="M5 3q0-1 1-1h8l5 5v14q0 1-1 1H6q-1 0-1-1zM13 2v6h6m-10 5h6m-6 4h4"
+          />
+        </symbol>
+        <symbol id="right" viewBox="0 0 24 24">
+          <path d="m9 5 7 7-7 7" />
+        </symbol>
+        <symbol id="refresh" viewBox="0 0 24 24">
+          <path d="M20 10a8 8 0 1 0-.5 6M20 4v6h-6" />
+        </symbol>
+        <symbol id="keyboard" viewBox="0 0 24 24">
+          <rect x="1" y="5" width="22" height="15" rx="2" />
+          <path d="M5 10h.1M8 10h.1M12 10h.1M16 10h.1M19 10h.1M8 15h8" />
+        </symbol>
+      </defs>
+    </svg>
+    <main>
+      <header>
+        <a id="tasks" href="../?tasks=1" hidden aria-label="Back to Tasks"
+          ><svg class="flip"><use href="#right" /></svg
+        ></a>
+        <div class="brand">
+          <img src="./icon-192x192.png" alt="" width="34" height="34" /><strong
+            >SudoLoco</strong
+          >
+        </div>
+        <span id="status" role="status">Machine</span>
+        <button id="more" aria-label="Machine settings" hidden>
+          <svg viewBox="0 0 24 24">
+            <path stroke-width="4" d="M5 12h.1M12 12h.1M19 12h.1" />
+          </svg>
+        </button>
+      </header>
+      <section id="intro">
+        <div class="card">
+          <h1 id="title">Connecting to Linux…</h1>
+          <p id="problem" role="alert" hidden></p>
+          <button id="reconnect" class="gold" hidden>Reconnect</button>
+          <button id="replace" hidden>Back to Activity</button>
+        </div>
+      </section>
+      <section id="workspace" hidden>
+        <div class="tabs" aria-label="Machine views">
+          <button id="terminal-tab" aria-pressed="true">
+            <svg><use href="#shell" /></svg>Terminal
+          </button>
+          <button id="files-tab" aria-pressed="false">
+            <svg><use href="#folder" /></svg>Files
+          </button>
+        </div>
+        <div id="notice" role="status" hidden></div>
+        <section id="terminal-pane" aria-label="Linux terminal">
+          <div class="shellbar" id="shellbar" hidden>
+            <button
+              id="shells"
+              aria-haspopup="dialog"
+              aria-label="Choose shell"
+            >
+              <span id="shell-name">Shells</span
+              ><svg class="down"><use href="#right" /></svg>
+            </button>
+            <span id="lease" role="status"></span>
+            <button id="control" hidden>Take control</button>
+            <button
+              id="new-shell"
+              aria-label="New shell"
+              title="New shell"
+              hidden
+            >
+              +
+            </button>
+          </div>
+          <p id="detached" hidden>
+            Choose a shell to watch or start a new one.
+          </p>
+          <div id="console"></div>
+          <div id="keys" aria-label="Terminal keys">
+            <button data-key="keyboard" aria-label="Show keyboard">
+              <svg><use href="#keyboard" /></svg>
+            </button>
+            <button data-key="esc">Esc</button
+            ><button data-key="tab">Tab</button
+            ><button data-key="ctrl">Ctrl C</button>
+            <button data-key="up" aria-label="Up">↑</button
+            ><button data-key="down" aria-label="Down">↓</button>
+            <button data-key="left" aria-label="Left">←</button
+            ><button data-key="right" aria-label="Right">→</button>
+            <button data-key="enter" aria-label="Enter">↵</button>
+          </div>
+        </section>
+        <section id="files-pane" aria-label="Browse files" hidden>
+          <div class="directory">
+            <button id="back" aria-label="Up one directory">
+              <svg class="flip"><use href="#right" /></svg>
+            </button>
+            <strong id="path"></strong>
+            <button id="refresh-folder" aria-label="Refresh">
+              <svg><use href="#refresh" /></svg>
+            </button>
+          </div>
+          <div id="entries"></div>
+          <pre id="content" hidden></pre>
+        </section>
+      </section>
+      <dialog id="sessions" aria-labelledby="sessions-title">
+        <div>
+          <h2 id="sessions-title">Shells</h2>
+          <button data-close aria-label="Close shells">×</button>
+        </div>
+        <p class="hint">
+          Each shell has its own working directory. They share files on this
+          temporary Linux machine.
+        </p>
+        <section id="session-list"></section>
+        <p class="hint" id="session-help"></p>
+        <button id="release">Release control</button>
+        <button id="detach">Detach from shell</button>
+      </dialog>
+      <dialog id="permission" aria-labelledby="permission-title">
+        <div>
+          <h2 id="permission-title">Terminal control</h2>
+          <button data-close aria-label="Cancel">×</button>
+        </div>
+        <p id="permission-scope"></p>
+        <p class="hint">
+          Control lasts two minutes at a time. A shell can run commands as root
+          in this temporary guest. Other viewers cannot type while you have
+          control.
+        </p>
+        <p id="permission-error" role="alert" hidden></p>
+        <button class="gold" id="approve-control">
+          Enable control with passkey
+        </button>
+      </dialog>
+      <dialog id="options">
+        <div>
+          <h2>Machine</h2>
+          <button id="close" aria-label="Close settings">×</button>
+        </div>
+        <dl>
+          <dt>Machine ID</dt>
+          <dd id="machine"></dd>
+          <dt>Boot ID</dt>
+          <dd id="boot"></dd>
+          <dt>Session ends</dt>
+          <dd id="expires"></dd>
+        </dl>
+        <p class="hint">
+          Disconnecting can discard files on this temporary machine.
+        </p>
+        <button id="disconnect">Disconnect</button>
+      </dialog>
+    </main>
+  </body>
+</html>

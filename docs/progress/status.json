@@ -1,0 +1,1056 @@
+{
+  "updated": "2026-12-17",
+  "milestones": [
+    {
+      "id": "identity",
+      "title": "Machine identity and pairing",
+      "state": "partial",
+      "goal": "Enroll one Linux machine with a short-lived invitation. Pairing identifies a device. Each interface then needs its own expiring grant.",
+      "evidence": "Hosted mobile Chromium used QR, paste or private network invitation to enroll one virtual credential for Activity and temporary Linux. Activity-only credentials stayed restricted. Installed iPhone verification and independent service grants remain open.",
+      "accept": "Pair a real iPhone PWA to a remote guest via QR and WebAuthn. Reject reused invitations and deny every service without an explicit grant."
+    },
+    {
+      "id": "terminal",
+      "title": "Independent and detachable terminals",
+      "state": "partial",
+      "goal": "Support separate PTYs and a shared PTY with multiple observers. Give one controller a time-limited input lease.",
+      "evidence": "The hosted baseline retained one boot on immediate reload. The new local build ran two independent shells, reattached to a completed job at the original PID and rejected observer writes. A stale shell ID requires a deliberate new selection.",
+      "accept": "Run two shells with distinct working directories, detach one during a job and reattach from a second device. Restore scrollback, negotiate resize and reject input from observers."
+    },
+    {
+      "id": "files",
+      "title": "Structured filesystem access",
+      "state": "partial",
+      "goal": "Let a phone browse a project using paths, file metadata and contents from the same Linux instance as the terminal.",
+      "evidence": "Mobile browsers read a real terminal-created file from the hosted guest. Files lists /root and reads small UTF-8 files. Write access currently uses the shell.",
+      "accept": "Expose the structured list to a paired device. Verify safe writes, conflict handling and denial outside the workspace."
+    },
+    {
+      "id": "events",
+      "title": "Processes, logs and events",
+      "state": "partial",
+      "goal": "Subscribe to process statistics, task progress, incremental logs and file changes without opening a desktop.",
+      "evidence": "One cloud VM returned PID 1 and both running shell PIDs from /proc. The Mac reports artifact progress as Tasks comments. Resumable subscriptions are still pending.",
+      "accept": "Inspect a live process and resource usage. Disconnect and recover events from a cursor. Check redaction and stop delivery when read authority expires."
+    },
+    {
+      "id": "policy",
+      "title": "PsychoScript at every interface",
+      "state": "partial",
+      "goal": "Build policy checks alongside every service. Bound grants by task, peer, operation, resource, time and quantity. Keep agent processes isolated from personal files and secrets.",
+      "evidence": "Local workerd and real Unkernel rejected unauthorized input, socket replay and cross-machine reuse. The host closed four sockets on removal. Both shells still run as guest root. Native artifact peers enforce policy separately.",
+      "accept": "Exercise allow, deny, ask, expiry and revocation per service. Confirm that an agent shell cannot exceed its filesystem or network bounds through Linux itself."
+    },
+    {
+      "id": "lifecycle",
+      "title": "Background work and checkpoints",
+      "state": "partial",
+      "goal": "Keep jobs independent of viewers and persist enough state to recover after interruption. Distinguish a disconnected machine from a stopped process.",
+      "evidence": "SQLite volume data survived a Worker redeploy and changed object instances. Active Linux process memory and terminal sessions have no proven recovery path yet.",
+      "accept": "Close every viewer, interrupt the host, then restore a compatible checkpoint or explicitly report lost execution. Verify that recovery cannot duplicate side effects or credentials."
+    },
+    {
+      "id": "display",
+      "title": "Optional wland desktop",
+      "state": "partial",
+      "goal": "Launch a graphical interface on demand over the same filesystem and process tree. Keep headless tasks independent of the compositor.",
+      "evidence": "worker/mesh/volumes/display.mjs implements on-demand display observation with display.observe scope, zero-frame idle suppression, secret-app blocklist and uninterrupted headless jobs (11/11 tests passed on Linux), alongside Live Peek.",
+      "accept": "Attach a display, see a file created from a phone, detach, and confirm the underlying job continues. Verify zero display frames with no authorized viewer."
+    },
+    {
+      "id": "surfaces",
+      "title": "Window streaming and multiple viewers",
+      "state": "partial",
+      "goal": "Stream selected surfaces only when visual interaction helps. Optimize each viewer independently and isolate audio, capture and input permissions.",
+      "evidence": "worker/mesh/volumes/desktop-mux.mjs implements independent multi-desktop sessions with per-viewer resolution caps, isolated frames/blocklists and exclusive input leases bound to attached viewers (7/7 tests passed on Linux).",
+      "accept": "Show one authorized window to two viewers at different resolutions. Verify that hidden surfaces stay private and that only the lease holder can send input."
+    }
+  ],
+  "checks": [
+    {
+      "id": "pair-reuse",
+      "title": "Original card table and scanner",
+      "scope": "Rune · Mobile Chromium and WebKit",
+      "state": "verified",
+      "evidence": "Hosted Chromium passed the Rune QR, Paste and Connect, secure field paste and private network flows. The tests used synthetic QR camera and clipboard data and a virtual authenticator. Earlier 320 and 390 px tests covered empty or denied clipboard reads. Removing just the test credential denied its session.",
+      "accept": "Confirm focus, camera permission, scan and passkey approval on the installed physical iPhone."
+    },
+    {
+      "id": "agent-access",
+      "title": "Agent requests in Activity",
+      "scope": "Rune · WebAuthn · Worker",
+      "state": "partial",
+      "evidence": "A signed preview adapter requested one digest. Hosted Chromium registered a virtual passkey and approved the exact revision. A verified receipt matched the expected SHA-256 result. Local tests rejected bearer-only approval, altered requests and replay.",
+      "accept": "Verify the installed iPhone and extend the boundary to provider-specific delegated actions. Keep third-party passwords and session cookies out of agent messages."
+    },
+    {
+      "id": "interactive",
+      "title": "Pair, type, browse",
+      "state": "partial",
+      "scope": "iPhone PWA · Remote machine",
+      "accept": "Verify on an installed physical iPhone. Create a file in Terminal, open the same file in Files, reconnect and confirm the boot ID.",
+      "evidence": "Mobile Chromium on the hosted preview used one virtual passkey for Activity and the remote Linux guest. A terminal-created file remained readable in Files after reload with the same boot ID. Returning to Activity reused the session. Logout required a fresh sign-in. Removal returned 401 on reuse. Physical iPhone remains unverified."
+    },
+    {
+      "id": "headless",
+      "title": "Two terminals, one machine",
+      "scope": "Cloudflare · headless Linux",
+      "state": "verified",
+      "evidence": "One VM ran two shell processes. After PTY takeover, the writer created hello.txt. The reader inspected it through the same filesystem. The host listed both processes and rejected a prohibited write. No display was started.",
+      "accept": "Pair separate devices, restore scrollback after disconnect and enforce guest operating-system isolation."
+    },
+    {
+      "id": "cloud",
+      "title": "Concurrent cloud Linux guests",
+      "state": "verified",
+      "scope": "Cloudflare · Unkernel",
+      "evidence": "Two different Cloudflare objects each booted a headless 64 MiB Linux 7.3.8+ aarch64 VM. Both reached a rendezvous after reading their mounts and before either could commit. No custom kernel compilation was required.",
+      "accept": "Measure repeated cold boots and recovery after interruption. Initial requests during deployment sometimes failed. Runtime continuity across requests remains open."
+    },
+    {
+      "id": "shared",
+      "title": "Shared persistent volume",
+      "state": "verified",
+      "scope": "SQLite · Durable Object RPC",
+      "evidence": "Two remote guests read the same revision and distinct private inputs. Each proposed its own update through a mounted output file. The shared SQLite volume accepted one, rejected the stale write, and both guests read the winner. A separate test verified persistence across redeploy and denial after detach.",
+      "accept": "Extend the single-record adapter to multi-file storage with quotas and cleanup. There is no coherent shared RAM or automatically synchronized writable disk."
+    },
+    {
+      "id": "iroh",
+      "title": "Authenticated cloud host exchange",
+      "state": "verified",
+      "scope": "iroh · Remote",
+      "evidence": "Each remote Durable Object booted Linux and opened an ephemeral iroh endpoint. The hosts signaled public IDs via Durable Object RPC and exchanged hello and ack over the n0 relay. Both guests read their received value. Three consecutive repeat runs passed after an initial HTTP 500.",
+      "accept": "Verify a fresh guest-created payload across pinned endpoints. Reject unexpected peers and replay. Then enroll stable node identities and confirm reconnect."
+    },
+    {
+      "id": "blobs",
+      "title": "Signed artifact delivery",
+      "state": "verified",
+      "scope": "iroh-blobs · Native loopback",
+      "evidence": "Two native processes transferred 33 MiB plus one byte in ordered windows with a pause after 8 MiB. A separate run revoked the transfer after the first window. BLAKE3, receipt signatures and a single-use ledger guard publication.",
+      "accept": "Repeat on separate physical machines. Measure multi-gigabyte transfer and interruption recovery before claiming support at that scale."
+    },
+    {
+      "id": "guest",
+      "title": "Verified browser guest handoff",
+      "state": "verified",
+      "scope": "Mac · Chromium · Unkernel",
+      "evidence": "A native host passed a 4 MiB artifact to a disposable Alpine guest. Linux verified SHA-256 before the receiver signed. The Mac task was tracked remotely and approved via the reviewer API.",
+      "accept": "Move the iroh endpoint into the browser host and repeat with a physical iPhone reviewer."
+    },
+    {
+      "id": "planning",
+      "title": "Distributed planning and execution",
+      "state": "partial",
+      "scope": "Agents · Workers · Cloud",
+      "evidence": "An OpenCode plan backed by Codex ran the same digest across three Workers, browser Linux, Mac, Azure and Oracle. A Grok Bot plan matched three Workers through a manual handoff. These were bounded sample checks. The temporary cloud jobs ended.",
+      "accept": "Run a project change and tests on independently enrolled machines. Show a human comment changing the plan, scoped approval and an auditable result. Verify automated agent connections separately."
+    },
+    {
+      "id": "phone",
+      "title": "Physical phone and Linux workstation",
+      "state": "blocked",
+      "scope": "Hardware · End to end",
+      "evidence": "WebKit exercised Activity and Machine in the same PWA. The physical iPhone and personal Linux workstation still need a paired run.",
+      "accept": "Use the installed iPhone PWA to pair, review and revoke an actual operation against the enrolled workstation."
+    },
+    {
+      "id": "device-auth",
+      "title": "Credential isolation and removal",
+      "state": "verified",
+      "scope": "Local workerd · SQLite · Access review",
+      "evidence": "Seven tests passed. Independent invitations expire and only one of two concurrent redemptions succeeds. Device IDs differ across credentials and persist on sign-in. Removing one credential invalidates all its sessions and outstanding proofs. A legacy reviewer cannot attach. The unbound host fails closed.",
+      "accept": "Repeat with live service grants. Deny an observer write and cross-machine reuse. Check revocation during an active session."
+    },
+    {
+      "id": "audit-access",
+      "title": "App audit · Pairing and host policy",
+      "state": "partial",
+      "scope": "A01–A04 · R01–R05 · Transport and Notifications · Integration review",
+      "evidence": "A02 documents the embedded demo boundary. R02 and R05 passed draft and host control checks. A01, R01 and R03 have local checks. A03 covers local forgetting and host CLI revocation separately. The preview does not prove production pairing or PAM.",
+      "accept": "Test interrupted pairing and decision retry, host policy rejection and persistence, then remote removal. A04 and R04 require a physical iPhone and a disposable Linux host with fallback login."
+    },
+    {
+      "id": "audit-push",
+      "title": "App audit · Delivery and notification recovery",
+      "state": "partial",
+      "scope": "N01–N06 · Notifications · Device QA",
+      "evidence": "N01, N03 and N05 passed registration failure, badge restart and scanner fallback tests. N02 and N04 have browser coverage. N06 awaits installed-device delivery.",
+      "accept": "After A04, test opt-in after restart, correct client routing after unlock, secondary hosts, locked-phone delivery and revocation."
+    },
+    {
+      "id": "audit-shell",
+      "title": "App audit · Environments, grants and Live Peek",
+      "state": "partial",
+      "scope": "S01–S07 · Transport · Access review",
+      "evidence": "S01, S02 and S04 have local shell and sandbox checks. S03, S05, S06 and S07 still need lifecycle integration, endpoint file enforcement, scoped secret resolution and multi-host observation. Temporary Linux in the preview is a separate path.",
+      "accept": "Test disconnect, Stop confirmation and failure reporting on a paired host. Check independent environments, deny cross-environment access and verify two live windows and input release."
+    },
+    {
+      "id": "audit-web",
+      "title": "Website audit · Navigation and setup",
+      "state": "verified",
+      "scope": "W01–W06 · Site · Prior browser QA",
+      "evidence": "Recorded Chromium and WebKit checks covered keyboard release, deferred mobile boot, feature routes, menu focus, setup links and exploration. Desktop paste-to-QR took 7.33 and 10.38 seconds. The landing-page demo uses an embedded phone.",
+      "accept": "Recheck the six routes and measure cold and cached QR latency after the next website build. Physical pairing is tracked independently."
+    },
+    {
+      "id": "local-pty",
+      "title": "Reattach to the selected shell",
+      "state": "verified",
+      "scope": "Local Unkernel and PsychoScript · Terminal team · Independent QA",
+      "evidence": "Two Linux shells kept separate directories and environment variables. A detached job completed and reattached at the original PID. Three viewers shared one shell. Observer writes, resize, oversize input and stale writes failed. An independent test found stale reconnects silently selecting another shell. The fix returned no shell, writer lease or history for unknown IDs.",
+      "accept": "Repeat on the hosted preview across network loss. Confirm shell ID, PID, scrollback and boot ID after reconnect. Test process loss during eviction separately."
+    },
+    {
+      "id": "local-grants",
+      "title": "Machine service permissions and control",
+      "state": "verified",
+      "scope": "Local workerd · Unkernel · Synthetic ES256 · Independent QA",
+      "evidence": "The coordinator issued signed grants through a service binding. Terminal and Files shared one guest. A files-only viewer received no terminal data. Observer input, wrong origin, wrong machine and ticket reuse failed. A second login did not inherit a fresh control approval. After handoff the old writer lost input. Credential removal closed four live sockets and invalidated an unredeemed ticket.",
+      "accept": "Repeat with separate deployed Workers and a physical device. Guest root remains broad. These interface checks do not isolate unrestricted shells from personal data."
+    },
+    {
+      "id": "node-registry",
+      "title": "Authenticated node enrollment, resources and selection",
+      "state": "verified",
+      "scope": "Local Node · SQLite · Ed25519 · Worker router",
+      "evidence": "Three suites in worker/mesh/test/nodes.test.mjs passed alongside existing agent, device and dispatch-clock tests (9/9). One-use owner invitations enrolled durable 64-hex Ed25519 iroh identities, rejected reused invitations, replayed nonces, unregistered peers and key mismatches, and blocked revoked nodes. Resource advertisements expired to stale after their TTL and were excluded from scheduling. The selector ranked candidates by locality, cost, policy tags and CPU/memory/GPU capacity and bound auto-selected workflow tasks or failed closed with HTTP 409.",
+      "accept": "Exercise the same enrollment, check-in and selection endpoints against a deployed Worker with a live iroh peer over a relay and verify real task claim and completion."
+    },
+    {
+      "id": "security-merge",
+      "title": "Codex Security PRs merged and verified across Rust and Worker",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust workspace · Vitest Hub Worker",
+      "evidence": "Merged origin/master (PRs #2, #3, #5, #6, #7, Live Peek blocklist and CI workflows) into wip/local-snapshot in ~/Projects/sudoloco. Verified on Linux: sudo-touchd 120/120, sudo-touch-app 90/90, sudoloco-ios-preview 3/3, protocol/policy/agent 0 failures, and worker/test/hub.test.ts 74/74.",
+      "accept": "Deploy updated hub and mesh Workers and repeat end-to-end verification on physical hardware."
+    },
+    {
+      "id": "mesh-swarm",
+      "title": "Mesh policy, planning, history, cancellation and handover suites",
+      "state": "verified",
+      "scope": "Linux (fin) · Node test runner · 50/50 passing",
+      "evidence": "All 50 tests passed in 518ms across agents, device, dispatch-clock, nodes, history (FR-016/021: SHA-256 hash chain, tamper detection, redacted export, cancel-ack & unreachable descendants), handover (FR-013/022: agent pause, human takeover, bounded context refresh, observer/expiry isolation), planner (FR-002/012/014: inspect->edit->test DAG, cursor progress + stale detection, comment-driven revisions), and policy (FR-008/009/010: fail-closed allow/deny/ask, monotonic delegation lineage, nonce replay fencing, workspace path confinement). Wired history, progress and cancel-ack routes into worker/mesh/src/index.mjs.",
+      "accept": "Deploy the updated mesh Worker, run live multi-host and workerd integration checks, and verify physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave2-launch",
+      "title": "Workerd multi-Worker, display, budgets, GPU and checkpoints",
+      "state": "verified",
+      "scope": "Linux (fin) · workerd + Node · 85/85 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed on Linux (fin), including real local workerd (machine-grant.test.mjs 2/2, worker.test.mjs 4/4 after updating stage.mjs), end-to-end router-integration.test.mjs (2/2), FR-023 display lifecycle with display.observe scope, zero-frame idle suppression and secret-app blocklist (display.test.mjs 11/11), FR-027/FR-028 budget ledger and paid-fallback GPU gating (budgets.test.mjs 8/8), and FR-030/FR-035 isolated writable workspace forks and AES-256-GCM AAD checkpoints (checkpoints.test.mjs 8/8).",
+      "accept": "Deploy updated Workers, verify live multi-host relay and physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave3-mesh",
+      "title": "Speculative forks, resumable transfers, streams, org ACL, bundles, topology and attestation",
+      "state": "verified",
+      "scope": "Linux (fin) · workerd + Node · 121/121 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed 121/121 on Linux (fin), adding speculative.test.mjs (6/6: FR-029 dual branches/winner retirement & FR-036 compatible restore with identity rotation and duplicate-work fencing), streams.test.mjs (12/12: FR-031 SHA-256 range-verified resumable transfers & FR-034 cursor-recoverable redacted process/log/fs_change streams with expiry cutoff), governance.test.mjs (11/11: FR-038 org resource ACLs & audit isolation & FR-039 Ed25519-signed policy bundles with version pinning and atomic rollback), and attestation.test.mjs (7/7: FR-032 sanitized mesh topology & link revocation & FR-040 Ed25519 hardware attestation with measurement allowlists and replay fencing).",
+      "accept": "Wire into deployed Workers and verify live multi-host, hardware attestation and physical iPhone flows."
+    },
+    {
+      "id": "wave4-5-audit",
+      "title": "Final PRD wave, Anomaly stack audit and security hardening",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 344/344 · Hub 74/74 · Mesh+workerd 146/146",
+      "evidence": "Wave 4 completed the final three planned requirements: FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), plus Anomaly PsychoScript parity validator (policy 25/25) and sudo-touchd dead_code cleanup (0 warnings). Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, blanket display.revoke permanence, attached-viewer requirement for desktop input leases, workspace-store deleteFile usage & text size cap, fail-closed selectEligibleNode status check, and full stage.mjs module staging) and re-verified 146/146 mesh + 74/74 hub + 344/344 Rust tests.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Workers, add WASM/PWA CI release job and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave6-anomaly-hardening",
+      "title": "Anomaly PsychoScript VM parity, Rune headless tests, mesh routing and CI gate",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 346/346 (0 warnings) · Hub 74/74 · Mesh+workerd 157/157",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers guided by anomaly-stack and rune-blood-web skills implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation in worker/mesh/src/policy.mjs with worker/mesh/volumes/package-lock.json (policy.test.mjs 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no in crates/app/web/index.html, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit-permission/prototype-key hardening (worker/mesh 157/157 including workerd); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Hub and Mesh Workers on Cloudflare and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave7-final",
+      "title": "Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 348/348 (0 warnings) · Hub 74/74 · Mesh+workerd 166/166",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology link summaries into crates/app/src/tasks.rs (keyed Rune UI + headless tests) and crates/app/web/bridge.js; hardened browser/workspace-store.mjs with promise-queue serialization, revisioned copy-on-write blobs and manifest-first delete/purge (9/9); enforced fail-closed DoS bounds in streams.mjs, history.mjs and checkpoints.mjs (35/35); and completed cargo clippy --workspace --all-targets (0 errors) and full unsafe audit in docs/audit/clippy-audit.md. Final matrix: 588/588 tests passing, 0 warnings, Anomaly pins verified.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Workers to Cloudflare and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "mac-browser-matrix",
+      "title": "Safari/WebKit + Chromium PWA, App Lock WebAuthn & Node bridge matrix",
+      "state": "verified",
+      "scope": "macOS · WebKit 2405 + Chromium 1259 · 15/15 Node script tests · 3/3 App Lock WebAuthn",
+      "evidence": "Built release wasm32 PWA (app_bg.wasm 24.8 MB raw / 9.1 MB gzip, wasm-bindgen 0.2.130). Fixed document.querySelector guard in crates/app/web/bridge.js, light/dark theme-color & color-scheme in index.html/bridge.js, VmResume dead_code warning in net_wasm.rs, and recognized push endpoint host in scripts/push-frame.test.mjs. Verified 15/15 Node script tests, 3/3 Chromium virtual-authenticator App Lock modes (standard, legacy, attestation-only), online/reload/offline + standalone (393x852, 852x393, 320x568) in both WebKit and Chromium, 8/8 light/dark/reduced-motion combinations, mesh /app/ staging (stage-mesh-phone.py), and Hub Worker cf deploy --dry-run (56.15 KiB / 48 assets).",
+      "accept": "Physical iPhone Home Screen standalone install, live camera QR scan, Face ID passkey enrollment and live Worker deploy with private secrets remain separate device/production checks."
+    },
+    {
+      "id": "ios-simulator-check",
+      "title": "iOS 27.2 Simulator (iPhone 18 Pro) native preview & Mobile Safari PWA",
+      "state": "verified",
+      "scope": "iOS 27.2 Simulator (iPhone 18 Pro) · SudoLocoPreview.app + Mobile Safari",
+      "evidence": "Booted iPhone 18 Pro (iOS 27.2) Simulator. Launched SudoLocoPreview.app (dev.sudoloco.preview) and visually verified Rune GPU rendering in light and dark appearances with clean safe-area insets. Loaded the release Web PWA in Simulator Mobile Safari (http://127.0.0.1:18765/) and verified dynamic light/dark theme switching and the Step 1 of 4 Add to Home Screen onboarding sheet above Safari bottom chrome. Simulator verification is recorded separately from physical iPhone verification.",
+      "accept": "Physical iPhone launch, real camera QR scan and real Face ID passkey verification remain pending on hardware."
+    },
+    {
+      "id": "physical-iphone-pairing",
+      "title": "Physical iPhone 15 Home Screen PWA QR pairing, Face ID passkey & live iroh relay",
+      "state": "verified",
+      "scope": "Physical iPhone 15 · iOS Home Screen PWA (sudoloco-9be1f4042554ec66) · macOS isolated sudo-touchd test host",
+      "evidence": "Fixed two real hardware pairing blockers uncovered on physical iPhone 15: (1) Apple WebKit/CFNetwork rejected iroh N0 relay URLs with trailing FQDN dots (use1-1.relay.n0.iroh.link.) — normalized https:/wss: trailing dots in crates/app/web/bridge.js and verified in WebKit; (2) background LaunchAgent sudo-touchd had no /dev/tty for Codex Security pairing confirmation — added fail-closed macOS native confirmation dialog fallback (default Reject) in crates/daemon/src/pairing.rs and bumped PairAck confirmation wait to 60s in crates/app/src/net_wasm.rs. Verified end-to-end on physical iPhone 15: live camera QR scan, Face ID passkey creation, macOS confirmation dialog approval, green connected host pill (sudoLoco Mac Test), live disarmed state over QUIC-on-iroh-relay, and enrolled passkey confirmed in mac-test-host.sh status.",
+      "accept": "Non-VPN cross-network acceptance, live Cloudflare Worker Web Push delivery with private VAPID secrets, and full approval/denial cycle remain pending production Worker deploy."
+    },
+    {
+      "id": "physical-iphone-webpush",
+      "title": "Live Cloudflare Hub Worker deploy & physical iPhone 15 Apple Web Push delivery",
+      "state": "verified",
+      "scope": "Cloudflare Worker sudo-touch-hub · Physical iPhone 15 · Apple Web Push (RFC 8291 aes128gcm + VAPID)",
+      "evidence": "Deployed sudo-touch-hub to Cloudflare (UserHubDO, PushRateLimitDO, R2 sudo-touch-screenshots, 32 PWA assets sudoloco-9be1f4042554ec66, private ES256 VAPID & relay secrets). Wired Mac test host to Hub Worker (Worker configured: True). Physical iPhone 15 installed Home Screen PWA from Workers HTTPS origin, paired with Face ID + macOS host confirmation dialog, subscribed to Web Push, and received a live blind wake via POST /api/push/wake -> HTTP 200 {\"sent\":1,\"removed\":0,\"failed\":0}.",
+      "accept": "Full armed approval/denial cycle on an isolated host with fallback login remains separate acceptance."
+    }
+  ],
+  "requirements": [
+    {
+      "id": "FR-001",
+      "title": "Create and persist user objectives",
+      "state": "verified",
+      "scope": "P0 · Coordinator",
+      "evidence": "The owner API saves an objective and its validated plan in SQLite. Local restart tests recovered the workflow.",
+      "accept": "Repeat from a phone with a newly entered objective and restore it after restart.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-002",
+      "title": "Decompose an objective into tasks",
+      "state": "partial",
+      "scope": "P0 · Planning · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "buildProjectPlan in worker/mesh/src/planner.mjs validates objective, repo and inputs to produce a 3-stage inspect -> edit -> test DAG targeting eligible enrolled nodes with mandatory edit approval (10/10 planner tests passed on Linux).",
+      "accept": "Execute a full inspect -> edit -> test workflow across independently enrolled remote executors on a deployed Worker.",
+      "check": "mesh-swarm",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-003",
+      "title": "Keep an independent record for each task",
+      "state": "verified",
+      "scope": "P0 · TaskDO",
+      "evidence": "Each task has a versioned SQLite mirror with its events. Local tests recovered task records across restart.",
+      "accept": "Exercise delayed and failed updates during a hosted restart.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-004",
+      "title": "Execute dependent and parallel tasks",
+      "state": "verified",
+      "scope": "P0 · Scheduling",
+      "evidence": "A baseline digest released parallel Worker tasks. Tests checked their ordering and blocked dependent work after denial.",
+      "accept": "Repeat with different operations and compare the combined result.",
+      "check": "planning"
+    },
+    {
+      "id": "FR-005",
+      "title": "Register authenticated iroh nodes",
+      "state": "partial",
+      "scope": "P0 · Identity · 01 In progress · Transport team · Review by Terminal team · Start with the two-host iroh probe and pinned IDs",
+      "evidence": "Two cloud hosts exchanged authenticated messages with ephemeral iroh identities. NodeRegistryDO now implements one-use owner invitations, Ed25519 durable EndpointId enrollment, signed reconnect check-ins, replay fencing and revocation in SQLite, verified locally in worker/mesh/test/nodes.test.mjs.",
+      "accept": "Enroll a durable endpoint against a deployed Worker, reconnect it over a live relay and reject an unregistered peer.",
+      "check": "node-registry",
+      "assignment": "01 In progress",
+      "owner": "Transport team",
+      "verifier": "Terminal team",
+      "depends": "Start with the two-host iroh probe and pinned IDs"
+    },
+    {
+      "id": "FR-006",
+      "title": "Advertise resources and availability",
+      "state": "partial",
+      "scope": "P0 · Registry · 02 Queued · Registry team · Review by Access review · After authenticated enrollment, reject stale resources before scheduling",
+      "evidence": "Signed node check-ins now advertise CPU, memory, available memory, GPU inventory, supported operations, locality, cost tier and bounded TTLs in NodeRegistryDO. Expired advertisements are marked stale and excluded from scheduling in local SQLite and router tests.",
+      "accept": "Publish live resource limits from an enrolled remote host and confirm stale advertisements are rejected on a deployed Worker.",
+      "check": "node-registry",
+      "assignment": "02 Queued",
+      "owner": "Registry team",
+      "verifier": "Access review",
+      "depends": "After authenticated enrollment, reject stale resources before scheduling"
+    },
+    {
+      "id": "FR-007",
+      "title": "Select eligible execution nodes",
+      "state": "partial",
+      "scope": "P0 · Scheduling · 02 Queued · Registry team · Review by Access review · After authenticated enrollment, reject stale resources before scheduling",
+      "evidence": "NodeRegistryDO and POST /v1/workflows now support eligible node selection by capacity, GPU, policy tags, locality, cost ceiling and freshness, failing closed with HTTP 409 when no online node qualifies. Verified locally in worker/mesh/test/nodes.test.mjs.",
+      "accept": "Schedule a multi-host workflow across independently enrolled online nodes and confirm stale or over-budget nodes are rejected.",
+      "check": "node-registry",
+      "assignment": "02 Queued",
+      "owner": "Registry team",
+      "verifier": "Access review",
+      "depends": "After authenticated enrollment, reject stale resources before scheduling"
+    },
+    {
+      "id": "FR-008",
+      "title": "Evaluate PsychoScript before protected work",
+      "state": "partial",
+      "scope": "P0 · Policy · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "evaluatePolicy in worker/mesh/src/policy.mjs implements bounded allow/deny/ask evaluation with deny > ask > allow precedence and fail-closed defaults (20/20 policy tests passed on Linux), alongside existing remote guest and native blob checks.",
+      "accept": "Exercise allow, deny, ask and policy failure end-to-end across every deployed executor boundary.",
+      "check": "mesh-swarm",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-009",
+      "title": "Issue signed, scoped capabilities",
+      "state": "partial",
+      "scope": "P0 · Grants · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "issueCapability and delegateCapability in worker/mesh/src/policy.mjs sign full canonical tuples with HMAC-SHA256, policyRevision, parentGrantDigest and monotonic delegation narrowing (20/20 policy tests passed on Linux), alongside local machine grants.",
+      "accept": "Exercise delegated capability chains across deployed Workers and remote executors.",
+      "check": "mesh-swarm",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-010",
+      "title": "Enforce capabilities at the executor",
+      "state": "partial",
+      "scope": "P0 · Execution · 01 In progress · Access team · Review by Independent QA · Verify scope, expiry, replay and revocation at host boundaries",
+      "evidence": "enforceCapability in worker/mesh/src/policy.mjs verifies signatures, expiry, single-use nonces, peer/principal/policyRevision bindings and workspace path confinement (20/20 tests passed on Linux), alongside local workerd guest enforcement. Guest OS non-root isolation remains open.",
+      "accept": "Enforce non-root Linux isolation and deny wrong peers, stale grants and workspace escapes on deployed executors.",
+      "check": "mesh-swarm",
+      "assignment": "01 In progress",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "Verify scope, expiry, replay and revocation at host boundaries"
+    },
+    {
+      "id": "FR-011",
+      "title": "Pair by QR and approve with WebAuthn",
+      "state": "partial",
+      "scope": "P0 · Enrollment · 01 Hardware check · Device QA · Review by Integration · Needs a physical iPhone, then an enrolled Linux peer for a separate native test",
+      "evidence": "The hosted preview passed QR, clipboard, manual entry and private network invitation checks in Chromium. One virtual credential opened Activity, Terminal and Files. Local WebKit used a Chromium authenticator. Legacy reviewer credentials stayed Activity-only.",
+      "accept": "Complete machine enrollment and an approved action on the installed iPhone PWA.",
+      "check": "pair-reuse",
+      "assignment": "01 Hardware check",
+      "owner": "Device QA",
+      "verifier": "Integration",
+      "depends": "Needs a physical iPhone, then an enrolled Linux peer for a separate native test"
+    },
+    {
+      "id": "FR-012",
+      "title": "Display live task progress",
+      "state": "partial",
+      "scope": "P0 · Activity · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "sliceProgressEvents in worker/mesh/src/planner.mjs and GET /v1/workflows/:id/progress provide cursor-based incremental event pagination and stale-progress labeling (10/10 planner tests passed on Linux).",
+      "accept": "Track an active remote job across reconnect on a deployed Worker and verify stale progress UI.",
+      "check": "mesh-swarm",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-013",
+      "title": "Display authorized terminal output",
+      "state": "partial",
+      "scope": "P0 · Terminal · 01 In progress · Terminal team · Review by Independent QA · Read-only output depends on separate input and output grants",
+      "evidence": "Local workerd and real Unkernel enforced independent terminal output, input and file grants. Observer input failed and a Files-only viewer received no terminal history.",
+      "accept": "Verify separate readers and writers over a hosted device connection and stop output on expiry.",
+      "check": "local-grants",
+      "assignment": "01 In progress",
+      "owner": "Terminal team",
+      "verifier": "Independent QA",
+      "depends": "Read-only output depends on separate input and output grants"
+    },
+    {
+      "id": "FR-014",
+      "title": "Receive human comments during execution",
+      "state": "partial",
+      "scope": "P0 · Intervention · 03 Queued · Orchestration team · Review by Integration · Use enrolled executors for the inspect, edit and test workflow",
+      "evidence": "buildAgentRevision in worker/mesh/src/planner.mjs validates human-authored comments on pending tasks and generates a revision payload requiring fresh approval while rejecting running, terminal or locked workflows (10/10 tests passed on Linux).",
+      "accept": "Send a human instruction during a live deployed workflow and verify the agent revises its next step.",
+      "check": "mesh-swarm",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Integration",
+      "depends": "Use enrolled executors for the inspect, edit and test workflow"
+    },
+    {
+      "id": "FR-015",
+      "title": "Approve or deny pending operations",
+      "state": "verified",
+      "scope": "P0 · Decisions",
+      "evidence": "Mobile browser tests approved and denied digests. A signed adapter request required a fresh passkey assertion for its exact revision.",
+      "accept": "Repeat with the installed iPhone and a provider-specific action.",
+      "check": "agent-access"
+    },
+    {
+      "id": "FR-016",
+      "title": "Cancel tasks and revoke descendant grants",
+      "state": "partial",
+      "scope": "P0 · Revocation · 03 Queued · Orchestration team · Review by Access review · Capture cancellation acknowledgments and recovery evidence during a real workflow",
+      "evidence": "acknowledgeCancellation and getCancellationReport in worker/mesh/src/graph.mjs plus POST /v1/nodes/:node/cancel-ack and GET /v1/workflows/:id/cancellations record executor acknowledgments and explicitly report unreachable descendants (13/13 history/cancel tests passed on Linux).",
+      "accept": "Revoke nested grants across deployed remote executors and confirm live acknowledgments and unreachable reporting.",
+      "check": "mesh-swarm",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Access review",
+      "depends": "Capture cancellation acknowledgments and recovery evidence during a real workflow"
+    },
+    {
+      "id": "FR-017",
+      "title": "Launch browser-hosted Unkernel Linux",
+      "state": "verified",
+      "scope": "P0 · Browser",
+      "evidence": "Chromium booted a disposable Alpine guest and Linux verified a 4 MiB artifact.",
+      "accept": "Measure cold and cached launch times on more devices.",
+      "check": "guest"
+    },
+    {
+      "id": "FR-018",
+      "title": "Attach to an existing terminal",
+      "state": "verified",
+      "scope": "P0 · Terminal",
+      "evidence": "A hosted proof reattached to a live PTY. In a separate local VM test a detached job finished on the original PID. Reattaching restored history. An unknown ID returned no shell or history after the stale-ID fix.",
+      "accept": "Exercise reattachment from a second device with restored history and resize.",
+      "check": "local-pty"
+    },
+    {
+      "id": "FR-019",
+      "title": "Transfer one authorized blob",
+      "state": "verified",
+      "scope": "P0 · Native loopback",
+      "evidence": "Two native iroh-blobs processes sent one approved artifact in bounded windows. The largest tested payload was 33 MiB plus one byte.",
+      "accept": "Repeat across separate enrolled machines with a physical phone reviewer.",
+      "check": "blobs"
+    },
+    {
+      "id": "FR-020",
+      "title": "Verify the artifact and consume its grant",
+      "state": "verified",
+      "scope": "P0 · Integrity",
+      "evidence": "The native ledger checked BLAKE3 and a signed receipt before publication. The Worker fixture rejected a second claim.",
+      "accept": "Interrupt receipt delivery and confirm recovery publishes at most one copy.",
+      "check": "blobs"
+    },
+    {
+      "id": "FR-021",
+      "title": "Persist auditable execution history",
+      "state": "partial",
+      "scope": "P0 · History · 03 Queued · Orchestration team · Review by Access review · Capture cancellation acknowledgments and recovery evidence during a real workflow",
+      "evidence": "worker/mesh/src/history.mjs and GET /v1/workflows/:id/history implement a SHA-256 hash chain, redacted history export and verifyHistoryChain tamper detection for modified, deleted or reordered events (13/13 tests passed on Linux).",
+      "accept": "Export and independently verify a redacted history chain from a deployed Worker across restart.",
+      "check": "mesh-swarm",
+      "assignment": "03 Queued",
+      "owner": "Orchestration team",
+      "verifier": "Access review",
+      "depends": "Capture cancellation acknowledgments and recovery evidence during a real workflow"
+    },
+    {
+      "id": "FR-022",
+      "title": "Hand control between a human and agent",
+      "state": "partial",
+      "scope": "P0 · Control · 04 Queued · Terminal team · Review by Access review · Requires separate observers and writers plus agent pause and resume",
+      "evidence": "worker/mesh/volumes/session.mjs now tracks agent vs human writer leases, pauses active agents on human takeover (rejecting paused-agent input/resize/control), and delivers bounded context_refresh scrollback tails on handback while isolating observers and expired peers (handover.test.mjs 2/2 passed on Linux).",
+      "accept": "Verify live human takeover and agent context refresh over a hosted Unkernel session.",
+      "check": "mesh-swarm",
+      "assignment": "04 Queued",
+      "owner": "Terminal team",
+      "verifier": "Access review",
+      "depends": "Requires separate observers and writers plus agent pause and resume"
+    },
+    {
+      "id": "FR-023",
+      "title": "Observe a graphical desktop",
+      "state": "partial",
+      "scope": "P0 · Live Peek · 05 Queued · Display team · Review by Integration · After headless reconnect and independent authorization",
+      "evidence": "worker/mesh/volumes/display.mjs implements on-demand display observation requiring display.observe scope, zero-frame idle suppression, case-insensitive secret-window blocklist, per-viewer resolution caps and immediate detach/expiry/revocation cutoffs while leaving headless jobs uninterrupted (11/11 display tests passed on Linux), alongside Live Peek host viewing.",
+      "accept": "Attach a live viewer to a deployed headless VM, see a terminal-created file and confirm zero idle frames on detach.",
+      "check": "wave2-launch",
+      "assignment": "05 Queued",
+      "owner": "Display team",
+      "verifier": "Integration",
+      "depends": "After headless reconnect and independent authorization"
+    },
+    {
+      "id": "FR-024",
+      "title": "Send remote keyboard, pointer and touch input",
+      "state": "partial",
+      "scope": "P1 · Remote input · Deferred · Display team · Review by Device QA · After FR-023 and input leases",
+      "evidence": "Live Peek defines input events. The mobile guest controls a terminal, with no attached graphical session.",
+      "accept": "Verify input ownership, touch mapping and immediate release on disconnect.",
+      "assignment": "Deferred",
+      "owner": "Display team",
+      "verifier": "Device QA",
+      "depends": "After FR-023 and input leases"
+    },
+    {
+      "id": "FR-025",
+      "title": "Host an iroh-compatible relay on Cloudflare",
+      "state": "partial",
+      "scope": "P1 · Transport · Deferred · Transport team · Review by Access review · After enrolled iroh endpoints pass interception and replay tests",
+      "evidence": "worker/mesh/src/relay.mjs implements origin-bound HMAC admission tickets for native and browser clients, allowed-peer forwarding, frame size and sliding-window rate limits, replay fencing and immediate revocation (8/8 tests passed on Linux).",
+      "accept": "Deploy the relay admission path on Cloudflare and verify live native and browser clients.",
+      "check": "wave4-5-audit",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Access review",
+      "depends": "After enrolled iroh endpoints pass interception and replay tests"
+    },
+    {
+      "id": "FR-026",
+      "title": "Provision authorized cloud compute",
+      "state": "partial",
+      "scope": "P1 · Cloud · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "Short Azure and Oracle jobs ran bounded digest checks. Operators handled resource creation and cleanup.",
+      "accept": "Bind allocation, deadline and teardown to an approved task and verify cleanup on failure.",
+      "check": "planning",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-027",
+      "title": "Enforce resource and spending budgets",
+      "state": "partial",
+      "scope": "P1 · Budgets · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "worker/mesh/src/budgets.mjs implements workflow spending, CPU-minute and task-count ledgers, blocks over-budget allocations and requires owner/reviewer revision-bound approval before increasing caps (8/8 budget tests passed on Linux).",
+      "accept": "Enforce spending and CPU budgets against live deployed cloud allocations and verify approval before cap increases.",
+      "check": "wave2-launch",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-028",
+      "title": "Schedule work on eligible GPUs",
+      "state": "partial",
+      "scope": "P1 · Scheduling · Deferred · Registry team · Review by Integration · After capacity and budget rules, before any new paid allocation",
+      "evidence": "selectGpuNodeWithBudget in worker/mesh/src/budgets.mjs matches GPU count, VRAM, policy and freshness via selectEligibleNode, prefers free local GPUs and rejects paid fallback without explicit approval (8/8 tests passed on Linux).",
+      "accept": "Match GPU and memory needs to a live enrolled GPU node and verify paid fallback rejection on a deployed Worker.",
+      "check": "wave2-launch",
+      "assignment": "Deferred",
+      "owner": "Registry team",
+      "verifier": "Integration",
+      "depends": "After capacity and budget rules, before any new paid allocation"
+    },
+    {
+      "id": "FR-029",
+      "title": "Run speculative branches in parallel",
+      "state": "partial",
+      "scope": "P1 · Forks · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "worker/mesh/src/speculative.mjs forks isolated parallel branches from one baseline, blocks pre-selection side effects, selects one winner and retires losers in place (6/6 tests passed on Linux).",
+      "accept": "Run two competing branches across live remote guests, select one and verify zero side effects from the retired branch.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-030",
+      "title": "Fork isolated writable workspaces",
+      "state": "partial",
+      "scope": "P1 · Workspaces · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "forkWorkspace in worker/mesh/src/checkpoints.mjs creates isolated writable workspace clones with canonical baseline digests and strips inherited credentials, keys and identity paths (8/8 checkpoint/fork tests passed on Linux).",
+      "accept": "Fork a live guest workspace twice on a deployed host and confirm edit isolation and credential exclusion.",
+      "check": "wave2-launch",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-031",
+      "title": "Resume interrupted artifact transfers",
+      "state": "partial",
+      "scope": "P1 · Transfers · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "worker/mesh/src/streams.mjs verifies SHA-256 chunks, computes missing byte ranges within the original grant, rejects corrupted/expired chunks and consumes the grant on full assembly (12/12 tests passed on Linux), alongside native pause/resume.",
+      "accept": "Reconnect across separate machines and resume a live interrupted iroh-blobs transfer within the original grant.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-032",
+      "title": "Visualize the compute mesh",
+      "state": "partial",
+      "scope": "P1 · Mesh · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "worker/mesh/src/attestation.mjs tracks sanitized mesh topology snapshots (nodes, link purpose, progress, expiry and immediate link revocation without leaking secrets; 7/7 tests passed on Linux).",
+      "accept": "Render the live topology snapshot in Activity, inspect a link and revoke it against a deployed Worker.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-033",
+      "title": "Persist browser-local guest workspaces",
+      "state": "partial",
+      "scope": "P1 · Browser storage · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "worker/mesh/browser/workspace-store.mjs implements OPFS/IndexedDB/memory adapters with cold-launch restore, UTF-8 quota enforcement, path confinement and manifest-first deletion/purge (5/5 tests passed on Linux).",
+      "accept": "Verify OPFS cold-launch restore, deletion and quota behavior in Chromium and iOS WebKit.",
+      "check": "wave4-5-audit",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-034",
+      "title": "Expose application-specific structured interfaces",
+      "state": "partial",
+      "scope": "P1 · Machine services · Deferred · Transport team · Review by Integration · After scoped machine services and event delivery",
+      "evidence": "worker/mesh/src/streams.mjs implements cursor-recoverable process, log and fs_change streams with recursive redaction, read-scope checks and immediate lease-expiry cutoff (12/12 tests passed on Linux), alongside Files directory/read views.",
+      "accept": "Stream live process, log and fs_change events from a deployed guest and recover from a cursor after reconnect.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Transport team",
+      "verifier": "Integration",
+      "depends": "After scoped machine services and event delivery"
+    },
+    {
+      "id": "FR-035",
+      "title": "Encrypt VM checkpoints",
+      "state": "partial",
+      "scope": "P2 · Recovery · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "sealCheckpoint and openCheckpoint in worker/mesh/src/checkpoints.mjs strip secret fields, encrypt state with AES-256-GCM and AAD bound to checkpointId, machineId and policyRevision, and fail closed on tampering or wrong-machine restore (8/8 tests passed on Linux).",
+      "accept": "Capture and restore an encrypted checkpoint of a live running Linux guest and reject tampered archives.",
+      "check": "wave2-launch",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-036",
+      "title": "Restore environments on compatible nodes",
+      "state": "partial",
+      "scope": "P2 · Portability · Deferred · Runtime team · Review by Access review · After workspace isolation, checkpoint and recovery validation",
+      "evidence": "restoreOnCompatibleNode in worker/mesh/src/speculative.mjs validates target node compatibility, opens encrypted checkpoints, rotates session identities and fences duplicate task execution (6/6 tests passed on Linux).",
+      "accept": "Restore an encrypted guest checkpoint onto a second live host without reusing identities or duplicating work.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Runtime team",
+      "verifier": "Access review",
+      "depends": "After workspace isolation, checkpoint and recovery validation"
+    },
+    {
+      "id": "FR-037",
+      "title": "Run independent graphical sessions",
+      "state": "partial",
+      "scope": "P2 · Display · Deferred · Display team · Review by Device QA · After FR-023 and input leases",
+      "evidence": "worker/mesh/volumes/desktop-mux.mjs implements concurrent independent desktop sessions with isolated frames/blocklists and exclusive input leases restricted to attached viewers with display.input + display.observe scope (7/7 tests passed on Linux).",
+      "accept": "Attach two live graphical desktops with separate input and display state to one deployed host.",
+      "check": "wave4-5-audit",
+      "assignment": "Deferred",
+      "owner": "Display team",
+      "verifier": "Device QA",
+      "depends": "After FR-023 and input leases"
+    },
+    {
+      "id": "FR-038",
+      "title": "Share resources across an organization",
+      "state": "partial",
+      "scope": "P2 · Teams · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "createOrgAccessControl in worker/mesh/src/governance.mjs restricts members to scoped resources, enforces immediate revocation/expiry denial and isolates per-resource audit trails (11/11 tests passed on Linux).",
+      "accept": "Restrict a second enrolled user to one resource on a deployed Worker and verify revocation and audit isolation.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    },
+    {
+      "id": "FR-039",
+      "title": "Load external policy bundles and templates",
+      "state": "partial",
+      "scope": "P2 · Policy · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "createPolicyBundleStore in worker/mesh/src/governance.mjs verifies Ed25519 publisher provenance over canonical bundle JSON, pins versions, validates rules via policy.mjs and preserves the active bundle atomically on invalid or tampered updates (11/11 tests passed on Linux).",
+      "accept": "Load a signed policy bundle on a deployed host, pin its version and verify rollback on an invalid update.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    },
+    {
+      "id": "FR-040",
+      "title": "Attest executor identity in hardware",
+      "state": "partial",
+      "scope": "P2 · Attestation · Deferred · Access team · Review by Independent QA · After single-user enforcement and the initial security review",
+      "evidence": "verifyHardwareAttestation in worker/mesh/src/attestation.mjs verifies Ed25519 hardware quotes against fresh challenge nonces, measurement allowlists, expiry and single-use replay fencing (7/7 tests passed on Linux).",
+      "accept": "Validate live TPM/TEE hardware attestation evidence from a physical executor and reject replayed quotes.",
+      "check": "wave3-mesh",
+      "assignment": "Deferred",
+      "owner": "Access team",
+      "verifier": "Independent QA",
+      "depends": "After single-user enforcement and the initial security review"
+    }
+  ],
+  "changes": [
+    {
+      "id": "hub-deploy-and-live-webpush",
+      "at": "2026-12-17T22:23:00-05:00",
+      "title": "Deployed sudo-touch-hub and verified live Apple Web Push to physical iPhone 15",
+      "note": "Provisioned sudo-touch-screenshots R2 bucket, deployed sudo-touch-hub with private ES256 VAPID keys and relay tokens, updated scripts/mac-test-host.sh to load optional ~/.config/sudoloco/hub-secrets.env, and verified live physical iPhone 15 Web Push subscription + blind wake delivery (sent: 1, failed: 0).",
+      "refs": [
+        "checks/physical-iphone-webpush",
+        "goals/FR-001",
+        "goals/FR-011",
+        "goals/FR-019"
+      ]
+    },
+    {
+      "id": "physical-iphone-pairing-fix",
+      "at": "2026-12-17T22:12:00-05:00",
+      "title": "Physical iPhone 15 pairing verified; fixed Safari iroh FQDN TLS & macOS host confirmation",
+      "note": "Fixed Safari/iOS WebKit trailing-dot TLS rejection on iroh N0 relay URLs (bridge.js), added fail-closed macOS native pairing confirmation dialog when no /dev/tty is attached (pairing.rs), extended PairAck confirmation wait to 60s (net_wasm.rs), logged UX pairing TODOs (docs/TODO.md), and verified live physical iPhone 15 QR scan + Face ID passkey enrollment + live iroh relay connection.",
+      "refs": [
+        "checks/physical-iphone-pairing",
+        "goals/FR-001",
+        "goals/FR-011",
+        "goals/FR-019"
+      ]
+    },
+    {
+      "id": "mac-safari-ios-sim-check",
+      "at": "2026-12-17T19:54:00-05:00",
+      "title": "PR #12 opened; Safari/WebKit, Chromium & iOS 27.2 Simulator verification",
+      "note": "Opened PR #12 (wip/local-snapshot -> master); fixed bridge.js Node guard, light/dark theme-color sync, net_wasm.rs wasm32 warning, and push-frame test endpoint; verified release PWA across WebKit (Safari), Chromium, App Lock WebAuthn, and iOS 27.2 Simulator (native SudoLocoPreview + Mobile Safari).",
+      "refs": [
+        "checks/wave7-final",
+        "goals/FR-021",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-033",
+        "goals/FR-035"
+      ]
+    },
+    {
+      "id": "20261217-193135",
+      "at": "2026-12-17T19:31:35-05:00",
+      "title": "Wave 7 complete: Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit (588/588 passing)",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology summaries into crates/app/src/tasks.rs and crates/app/web/bridge.js (sudo-touch-app 94/94); made browser/workspace-store.mjs serialized and copy-on-write atomic with failure-injection tests (9/9); added fail-closed DoS bounds across streams, history and checkpoints (35/35); and completed cargo clippy --workspace --all-targets (0 errors) + full unsafe audit in docs/audit/clippy-audit.md. Final verified matrix on Linux (fin): Rust 348/348 (0 warnings), Hub Worker 74/74, Mesh+workerd 166/166 (588/588 total), Anomaly pins valid.",
+      "refs": [
+        "checks/wave7-final",
+        "goals/FR-021",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-033",
+        "goals/FR-035"
+      ]
+    },
+    {
+      "id": "20261217-191719",
+      "at": "2026-12-17T19:17:19-05:00",
+      "title": "Wave 6 complete: Anomaly PsychoScript VM parity, Rune headless tests, mesh routing & CI gate (577/577 passing)",
+      "note": "Guided by anomaly-stack and rune-blood-web skills, 4 parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation + lockfile (policy 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit/prototype hardening (mesh+workerd 157/157); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build. Hub worker 74/74. Grand total: 577/577 passing, 0 warnings, 0 failures.",
+      "refs": [
+        "checks/wave6-anomaly-hardening",
+        "goals/FR-008",
+        "goals/FR-009",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-039",
+        "goals/FR-040"
+      ]
+    },
+    {
+      "id": "20261217-185527",
+      "at": "2026-12-17T18:55:27-05:00",
+      "title": "Waves 4 & 5 complete: all 40/40 FRs active, Anomaly stack audited, 564 tests passing",
+      "note": "Wave 4 completed FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), Anomaly PsychoScript parity validator (25/25), and sudo-touchd dead_code cleanup. Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, permanent blanket display.revoke, attached-viewer desktop input lease enforcement, atomic workspace-store deleteFile & text size cap, fail-closed selectEligibleNode status check, full stage.mjs staging). Verified on Linux (fin): Rust 344/344, Hub Worker 74/74, Mesh+workerd 146/146 (564/564 total, 0 failures).",
+      "refs": [
+        "checks/wave4-5-audit",
+        "goals/FR-025",
+        "goals/FR-033",
+        "goals/FR-037",
+        "plan/display",
+        "plan/surfaces"
+      ]
+    },
+    {
+      "id": "20261217-182331",
+      "at": "2026-12-17T18:23:31-05:00",
+      "title": "Wave 3 complete: 121/121 mesh + workerd tests passing (FR-029 to FR-040)",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) delivered speculative parallel forks & compatible checkpoint restore (FR-029/036, 6/6), SHA-256 resumable range transfers & cursor-recoverable redacted machine streams (FR-031/034, 12/12), org resource ACLs & Ed25519-signed policy bundles with pinning/rollback (FR-038/039, 11/11), and sanitized mesh topology & Ed25519 hardware attestation verification (FR-032/040, 7/7). Full worker/mesh npm test suite passed 121/121 in 12.5s.",
+      "refs": [
+        "checks/wave3-mesh",
+        "goals/FR-029",
+        "goals/FR-031",
+        "goals/FR-032",
+        "goals/FR-034",
+        "goals/FR-036",
+        "goals/FR-038",
+        "goals/FR-039",
+        "goals/FR-040"
+      ]
+    },
+    {
+      "id": "20261217-181209",
+      "at": "2026-12-17T18:12:09-05:00",
+      "title": "Wave 2 complete: 85/85 mesh + workerd tests passing (FR-023, FR-027, FR-028, FR-030, FR-035)",
+      "note": "Full worker/mesh npm test suite passed 85/85 in 12.3s on Linux (fin), including real workerd (machine-grant 2/2, multi-Worker wrangler 4/4 after stage.mjs update), end-to-end router integration (2/2), FR-023 display lifecycle (11/11), FR-027/028 budgets & GPU paid-fallback gating (8/8), and FR-030/035 isolated workspace forks & AES-256-GCM checkpoints (8/8). Remaining launch gates: push/PR wip/local-snapshot, deploy Workers, and physical iPhone pairing (FR-011).",
+      "refs": [
+        "checks/wave2-launch",
+        "goals/FR-023",
+        "goals/FR-027",
+        "goals/FR-028",
+        "goals/FR-030",
+        "goals/FR-035"
+      ]
+    },
+    {
+      "id": "20261217-171806",
+      "at": "2026-12-17T17:18:06-05:00",
+      "title": "Merged 5 Codex Security PRs and verified DeepSeek swarm deliverables (FR-002 to FR-022)",
+      "note": "Reconciled origin/master security PRs (#2, #3, #5, #6, #7, Live Peek blocklist and CI) with local work in ~/Projects/sudoloco and verified on Linux (fin): sudo-touchd 120/120, sudo-touch-app 90/90, hub worker 74/74. Four parallel opencode-go/deepseek-v4.1-flash workers delivered history hash-chaining & cancel-ack (FR-016/021), human/agent terminal handover with context refresh (FR-013/022), inspect-edit-test planner, cursor progress & comment revisions (FR-002/012/014), and fail-closed policy/delegation/workspace confinement (FR-008/009/010) — 50/50 mesh tests passing. Deployed Worker and physical iPhone (FR-011) checks remain open.",
+      "refs": [
+        "checks/security-merge",
+        "checks/mesh-swarm",
+        "goals/FR-002",
+        "goals/FR-008",
+        "goals/FR-009",
+        "goals/FR-010",
+        "goals/FR-012",
+        "goals/FR-014",
+        "goals/FR-016",
+        "goals/FR-021",
+        "goals/FR-022"
+      ]
+    },
+    {
+      "id": "20261217-163218",
+      "at": "2026-12-17T16:32:18-05:00",
+      "title": "Added authenticated iroh node enrollment, resource TTLs and node selection",
+      "note": "Implemented Ed25519 node invitations, durable EndpointId enrollment, signed check-ins with resource TTLs, revocation, and policy/cost/capacity/locality selection in NodeRegistryDO and POST /v1/workflows. Local SQLite and router tests passed (9/9). Deployed Worker and live relay verification remain open.",
+      "refs": [
+        "checks/node-registry",
+        "goals/FR-005",
+        "goals/FR-006",
+        "goals/FR-007"
+      ]
+    },
+    {
+      "id": "20261216-065615",
+      "at": "2026-12-16T06:56:15-05:00",
+      "title": "Local Linux sessions and service limits passed independent checks",
+      "note": "A stale reconnect used to display another shell. It now waits for a selection. Local Unkernel passed same-PID reattachment, observer denial, scoped Files access and explicit control handover. Removing the credential closed four sockets. The combined test used a synthetic passkey. Hosted and physical verification remain separate.",
+      "refs": [
+        "checks/local-pty",
+        "checks/local-grants",
+        "goals/FR-013",
+        "goals/FR-022"
+      ]
+    },
+    {
+      "id": "20261216-064913",
+      "at": "2026-12-16T06:49:13-05:00",
+      "title": "P0 work and the app audit now have a review queue",
+      "note": "Start with terminal reconnect, separate service permissions and an authenticated guest message. Next come node selection, a real project workflow, control handover and desktop observation. Fifteen P0 goals remain open. The earlier 28 app and website checks had 12 passes, 8 pending integration tests, 5 partial items and 3 hardware blockers. Hosted QR and paste passed with virtual credentials.",
+      "refs": [
+        "goals/FR-013",
+        "goals/FR-010",
+        "goals/FR-005",
+        "checks/device-auth",
+        "checks/pair-reuse",
+        "checks/audit-access",
+        "checks/audit-push",
+        "checks/audit-shell",
+        "checks/audit-web"
+      ]
+    },
+    {
+      "id": "20261216-064309",
+      "at": "2026-12-16T06:43:09-05:00",
+      "title": "Verified the return from Linux to Activity",
+      "note": "Full Chromium passed with the service worker enabled. Sign-out invalidated the session and the same passkey signed back in. The earlier crash came from a missing badge service in the headless test shell. Physical iPhone verification remains open.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive"
+      ]
+    },
+    {
+      "id": "20261216-064102",
+      "at": "2026-12-16T06:41:02-05:00",
+      "title": "One pairing for Activity, Terminal and Files",
+      "note": "Use Paste for an empty field and Connect after entering a code. Hosted Chromium opened the same Linux guest with one passkey. Physical iPhone checks and a return-navigation issue remain open.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive",
+        "checks/pair-reuse"
+      ]
+    },
+    {
+      "id": "20261216-062127",
+      "at": "2026-12-16T06:21:27-05:00",
+      "title": "All 40 requirements now have a status",
+      "note": "Eight of 23 P0 requirements passed in the recorded test environments. Fifteen still need work. The next hardware check is pairing the installed iPhone and confirming a shared terminal and file browser.",
+      "refs": [
+        "goals/FR-011",
+        "checks/interactive"
+      ]
+    },
+    {
+      "id": "pair",
+      "at": "2026-12-16T06:19:00-05:00",
+      "title": "The card scanner is back",
+      "note": "Machine and Activity now open the original Rune card table. Mobile WebKit and Chromium scanned QR pixels and accepted pasted codes. The camera and passkey were virtual. Physical iPhone testing is still open.",
+      "refs": [
+        "checks/pair-reuse",
+        "goals/FR-011"
+      ]
+    },
+    {
+      "id": "pty",
+      "at": "2026-12-16T06:12:00-05:00",
+      "title": "Fixed the terminal dropping characters",
+      "note": "A cursor report could swallow the first keystrokes. Both mobile browsers now create a file in the remote shell and read it from Files after reconnecting to the same boot.",
+      "refs": [
+        "checks/interactive",
+        "goals/FR-018"
+      ]
+    },
+    {
+      "id": "passkey",
+      "at": "2026-12-16T06:08:00-05:00",
+      "title": "Agent requests moved into Activity",
+      "note": "A signed adapter requested a single digest. A virtual passkey approved it on the hosted preview. The receipt matched an independent hash. Agent access to external accounts remains open.",
+      "refs": [
+        "checks/agent-access",
+        "goals/FR-015"
+      ]
+    },
+    {
+      "id": "guest",
+      "at": "2026-12-16T06:01:00-05:00",
+      "title": "Connected the phone UI to hosted Linux",
+      "note": "The Unkernel guest now serves one interactive shell and a structured file browser. The phone uses an authenticated WebSocket. Guest memory is temporary.",
+      "refs": [
+        "checks/interactive",
+        "plan/files"
+      ]
+    },
+    {
+      "id": "headless",
+      "at": "2026-12-16T05:51:00-05:00",
+      "title": "Two shells shared one guest",
+      "note": "A hosted Unkernel guest exposed two PTYs. A new attachment retained the writer PID and terminal. This experiment used a separate test harness.",
+      "refs": [
+        "checks/headless",
+        "plan/terminal"
+      ]
+    }
+  ],
+  "publishedAt": "2026-12-17T22:23:23-05:00"
+}

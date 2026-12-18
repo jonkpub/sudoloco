@@ -54,6 +54,23 @@ if ! command -v wasm-bindgen >/dev/null || [[ $(wasm-bindgen --version) != "wasm
     exit 2
 fi
 
+# Apple ar/ranlib can silently discard wasm objects from ring's archive.
+# Keep native builds on Xcode and respect explicit cross-tool overrides.
+if [[ $(uname -s) == Darwin && -z ${AR_wasm32_unknown_unknown:-} && -z ${TARGET_AR:-} ]]; then
+    llvm_ar=$(command -v llvm-ar || true)
+    if [[ -z $llvm_ar ]] && command -v brew >/dev/null; then
+        llvm_ar="$(brew --prefix llvm)/bin/llvm-ar"
+    fi
+    if [[ ! -x $llvm_ar ]]; then
+        echo 'Install LLVM with brew install llvm or set AR_wasm32_unknown_unknown to llvm-ar.' >&2
+        exit 2
+    fi
+    export AR_wasm32_unknown_unknown="$llvm_ar"
+    if [[ -z ${CC_wasm32_unknown_unknown:-} && -z ${TARGET_CC:-} && -x $(dirname "$llvm_ar")/clang ]]; then
+        export CC_wasm32_unknown_unknown="$(dirname "$llvm_ar")/clang"
+    fi
+fi
+
 profile=release
 build=(--release)
 if $dev; then
@@ -73,6 +90,7 @@ fi
 artifact="$root/target/wasm32-unknown-unknown/$profile/sudo_touch_app.wasm"
 
 echo "building $package for wasm32-unknown-unknown ($profile)…"
+if [[ ${SUDOLOCO_DESIGN_LAB:-0} == 1 ]]; then build+=(--features design-lab); fi
 "$cargo" build -p "$package" --lib --target wasm32-unknown-unknown "${build[@]}"
 if [[ ! -f $artifact ]]; then
     echo "cargo finished but $artifact is missing. If cargo ran on another machine, set CARGO to a local cargo binary." >&2
@@ -116,7 +134,26 @@ cp "$root/crates/app/web/index.html" \
    "$root/crates/app/web/apple-touch-icon-167x167.png" \
    "$root/crates/app/web/apple-touch-icon-180x180.png" \
    "$root/crates/app/web/bridge.js" \
+   "$root/crates/app/web/jsQR.js" \
+   "$root/crates/app/web/jsQR.LICENSE" \
    "$next/"
+
+# Cache the matching wasm-bindgen snippets and rotate the shell as a unit.
+python3 - "$next" <<'PYWEB'
+from pathlib import Path
+from hashlib import sha256
+import sys
+root = Path(sys.argv[1])
+digest = sha256()
+for path in sorted(root.rglob('*')):
+    if path.is_file():
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(path.read_bytes())
+sw = root / 'sw.js'
+snippets = sorted('./' + path.relative_to(root).as_posix() for path in (root/'snippets').rglob('*.js'))
+sw.write_text(sw.read_text().replace('sudoloco-v0.2.2', 'sudoloco-' + digest.hexdigest()[:16])
+              .replace('const SHELL = [', 'const SHELL = [' + ','.join(map(repr, snippets)) + (',' if snippets else '')))
+PYWEB
 
 for entry in "$next"/*; do
     if [[ -d $entry ]]; then rm -rf "${out:?}/$(basename "$entry")"; fi
@@ -129,5 +166,5 @@ echo "PWA written to $out (serve it over HTTPS, or localhost for development)"
 
 if $serve; then
     echo "serving http://localhost:8000 — WebGPU needs localhost or HTTPS"
-    exec python3 -m http.server 8000 -d "$out"
+    exec python3 -m http.server 8000 --bind 127.0.0.1 -d "$out"
 fi

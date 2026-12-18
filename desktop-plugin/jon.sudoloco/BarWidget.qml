@@ -14,9 +14,8 @@ BarWidget {
 
   // Public state properties (avoid reserved Item names like state/visible/enabled/width/opacity)
   property bool popupOpen: false
-  property bool meshArmed: true
-  property bool forwardEnabled: true
-  property string screenshotMode: "window" // "window" | "display" | "off"
+  property bool meshArmed: false
+  property bool forwardEnabled: false
   property string hostName: ""
   property string irohNodeId: ""
   property string workerMode: "Direct P2P"
@@ -73,7 +72,8 @@ BarWidget {
   function isValidQrPath(path) {
     var p = String(path || "").replace(/^\s+|\s+$/g, "")
     if (p.indexOf("..") !== -1) return false
-    return /^\/tmp\/sudoloco-[A-Za-z0-9._-]+\.png$/.test(p)
+    var base = Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")
+    return p === base + "/sudoloco/pair.png"
   }
 
   function isValidPairingUrl(url) {
@@ -113,8 +113,6 @@ BarWidget {
     root.statusError = ""
     root.meshArmed = data.armed !== false
     root.forwardEnabled = data.forward_enabled !== false
-    var ss = String(data.screenshot_mode || "window").toLowerCase()
-    root.screenshotMode = (ss === "window" || ss === "display" || ss === "off") ? ss : "window"
     root.hostName = sanitizePlainText(data.hostname || "", 48)
     root.irohNodeId = sanitizePlainText(data.iroh_node_id || "", 96).replace(/[^a-zA-Z0-9_-]/g, "")
     root.workerUrl = isValidPairingUrl(data.worker_url) ? String(data.worker_url) : ""
@@ -184,7 +182,6 @@ BarWidget {
     root.busyAction = true
     if (key === "armed") root.meshArmed = (value === "true")
     else if (key === "forward") root.forwardEnabled = (value === "true")
-    else if (key === "screenshots") root.screenshotMode = value
 
     actionProc.command = [root.helperPath, "toggle", key, value]
     actionProc.running = true
@@ -192,6 +189,9 @@ BarWidget {
 
   function regenerateQr() {
     if (qrProc.running) return
+    root.qrImagePath = ""
+    root.pairingUrl = ""
+    root.statusError = ""
     root.busyAction = true
     qrProc.command = [root.helperPath, "qr"]
     qrProc.running = true
@@ -199,7 +199,7 @@ BarWidget {
 
   function copyPairingUrl() {
     if (!isValidPairingUrl(root.pairingUrl) || copyProc.running) return
-    copyProc.command = [root.helperPath, "copy-url", root.pairingUrl]
+    copyProc.command = [root.helperPath, "copy-url"]
     copyProc.running = true
   }
 
@@ -241,6 +241,8 @@ BarWidget {
       root.busyAction = false
       if (exitCode === 0) {
         root.applyStatusJson(actionOut.text)
+      } else {
+        root.statusError = strings.t("error.helper")
       }
     }
   }
@@ -252,6 +254,8 @@ BarWidget {
       root.busyAction = false
       if (exitCode === 0) {
         root.applyQrJson(qrOut.text)
+      } else {
+        root.statusError = strings.t("error.pair")
       }
     }
   }

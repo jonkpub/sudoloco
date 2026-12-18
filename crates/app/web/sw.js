@@ -15,12 +15,47 @@ const SHELL = [
   './icon-512x512.png',
   './icon-512x512-maskable.png',
   './apple-touch-icon.png',
+  './jsQR.js',
   './bridge.js',
   './app.js',
   './app_bg.wasm',
 ];
 
+// Keep the unread count independent of shell upgrades. A feed snapshot
+// supersedes all wake increments queued before it. Never cache wake data.
+const BADGE_STORE = 'sl-unread-v1';
+const appUrl = () => new URL('./', self.registration.scope || self.location.href);
 let badgeCount = 0;
+let badgeWrites = Promise.resolve();
+function updateBadge(snapshot) {
+  badgeWrites = badgeWrites.then(async () => {
+    let cache, key;
+    try {
+      key = new URL('.unread', appUrl()).href;
+      cache = await caches.open(BADGE_STORE);
+      if (snapshot === undefined) {
+        const previous = await cache.match(key);
+        if (previous) badgeCount = Number(await previous.text()) || 0;
+      }
+    } catch { /* private browsing can disable storage */ }
+    await applyAppBadge(snapshot === undefined ? badgeCount + 1 : snapshot);
+    try {
+      await cache?.put(key, new Response(String(badgeCount)));
+    } catch { /* fall back to the in-memory count */ }
+  });
+  return badgeWrites;
+}
+
+async function appWindows() {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const base = appUrl();
+  const entry = new URL('index.html', base).pathname;
+  return clients.filter(client => {
+    if (!client.url || client.frameType === 'nested') return false;
+    const url = new URL(client.url);
+    return url.origin === base.origin && (url.pathname === base.pathname || url.pathname === entry);
+  });
+}
 
 async function applyAppBadge(count) {
   badgeCount = Math.max(0, Number(count) || 0);
@@ -38,7 +73,7 @@ async function applyAppBadge(count) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    await Promise.allSettled(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' }))));
+    await Promise.all(SHELL.map((url) => cache.add(new Request(url, { cache: 'reload' }))));
     await self.skipWaiting();
   })());
 });
@@ -46,7 +81,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k.startsWith('sudoloco-') && k !== CACHE).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -54,22 +89,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/v1/')) return;
 
   event.respondWith((async () => {
-    const cached = await caches.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
-    if (cached) {
-      event.waitUntil((async () => {
-        try {
-          const fresh = await fetch(event.request, { cache: 'reload' });
-          if (fresh && fresh.ok) {
-            const cache = await caches.open(CACHE);
-            await cache.put(event.request, fresh.clone());
-          }
-        } catch { /* offline: cached shell */ }
-      })());
-      return cached;
-    }
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(event.request, { ignoreSearch: event.request.mode === 'navigate' });
+    if (cached) return cached;
     return fetch(event.request);
   })());
 });
@@ -77,7 +102,7 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (data && data.type === 'badge') {
-    event.waitUntil(applyAppBadge(data.count));
+    event.waitUntil(updateBadge(data.count));
   }
 });
 
@@ -88,28 +113,39 @@ self.addEventListener('push', (event) => {
   try { wake = event.data ? event.data.json() : {}; } catch { /* blind by design */ }
   if (wake.type !== 'wake') return;
   event.waitUntil((async () => {
-    await applyAppBadge(badgeCount + 1);
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    await updateBadge();
+    const clients = await appWindows();
     for (const client of clients) {
       client.postMessage(wake);
-      if ('focus' in client) return client.focus();
     }
     return self.registration.showNotification('sudoloco', {
       body: wake.kind === 'sudo' ? 'A sudo approval is waiting.' : 'New activity on your host.',
       icon: './icon-192x192.png',
       badge: './icon-192x192.png',
       tag: `sudo-touch-${wake.kind}`,
-      silent: wake.kind !== 'sudo',
+      // Opaque wake IDs select a card only after the app has authenticated.
+      data: { kind: wake.kind, id: wake.id },
+      silent: false,
     });
   })());
 });
 
 self.addEventListener('notificationclick', (event) => {
+  const {kind,id} = event.notification.data || {};
+  const route = kind === 'sudo' && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+    ? id : '';
   event.notification.close();
-  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+  event.waitUntil(appWindows().then(async (clients) => {
     for (const client of clients) {
-      if ('focus' in client) return client.focus();
+      try {
+        // Focusing resumes host sync. Navigation would discard unsaved drafts.
+        await client.focus();
+        client.postMessage?.({type:'review-wake',id:route});
+        return;
+      } catch { /* client closed between matchAll and focus */ }
     }
-    return self.clients.openWindow('./');
+    const url = appUrl();
+    if (route) url.hash = 'review/' + route;
+    return self.clients.openWindow(url.href);
   }));
 });
