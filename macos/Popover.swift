@@ -35,8 +35,9 @@ struct PopoverCallbacks {
   var onCopyQR: (() -> Void)?
   var onShareQR: ((NSView) -> Void)?
   var onCopyNode: (() -> Void)?
-  var onRequestAccess: (() -> Void)?
-  var onRequestScreen: (() -> Void)?
+  var onRequestAccess: ((NSRect?) -> Void)?
+  var onRequestScreen: ((NSRect?) -> Void)?
+  var onOpenOnboarding: (() -> Void)?
   var onConfigure: (() -> Void)?
   var onAuthenticateBiometric: (() -> Void)?
   var onDecidePairing: ((Bool) -> Void)?
@@ -353,6 +354,9 @@ final class PopoverViewController: NSViewController {
   // Footer
   private let pairRow = PopoverActionRow(
     title: "Pair Phone via QR…", trailing: "", icon: Icons.playingCards())
+  private let setupGuideRow = PopoverActionRow(
+    title: "Setup & Permissions…", trailing: "",
+    icon: NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: "Permissions"))
   private let loginRow = PopoverActionRow(title: "Start at Login", trailing: "")
   private let refreshRow = PopoverActionRow(title: "Refresh", trailing: "⌘R")
   private let quitRow = PopoverActionRow(title: "Quit SudoLoco", trailing: "⌘Q")
@@ -828,11 +832,12 @@ final class PopoverViewController: NSViewController {
         self.render()
       }
     }
+    setupGuideRow.onClick = { [weak self] in self?.callbacks.onOpenOnboarding?() }
     loginRow.onClick = { [weak self] in self?.callbacks.onToggleLogin?() }
     refreshRow.onClick = { [weak self] in self?.callbacks.onRefresh?() }
     quitRow.onClick = { [weak self] in self?.callbacks.onQuit?() }
 
-    let footerStack = NSStackView(views: [versionRow, pairRow, loginRow, refreshRow, quitRow])
+    let footerStack = NSStackView(views: [versionRow, pairRow, setupGuideRow, loginRow, refreshRow, quitRow])
     footerStack.orientation = .vertical
     footerStack.alignment = .leading
     footerStack.spacing = 2
@@ -1009,8 +1014,14 @@ final class PopoverViewController: NSViewController {
   @objc private func copyQRClicked() { callbacks.onCopyQR?() }
   @objc private func shareQRClicked() { callbacks.onShareQR?(shareQRButton) }
   @objc private func rotateQRClicked() { callbacks.onEnsureQR?(true) }
-  @objc private func accessClicked() { callbacks.onRequestAccess?() }
-  @objc private func screenClicked() { callbacks.onRequestScreen?() }
+  private func controlsCardScreenRect() -> NSRect? {
+    guard let win = view.window else { return nil }
+    let target = controlsCard.isHidden ? view : controlsCard
+    let inWin = target.convert(target.bounds, to: nil)
+    return win.convertToScreen(inWin)
+  }
+  @objc private func accessClicked() { callbacks.onRequestAccess?(controlsCardScreenRect()) }
+  @objc private func screenClicked() { callbacks.onRequestScreen?(controlsCardScreenRect()) }
   @objc private func configureClicked() { callbacks.onConfigure?() }
   @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
   @objc private func pairApproveClicked() { animatePairingDecision(approved: true) }

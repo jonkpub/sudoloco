@@ -3,6 +3,7 @@
 <key>CFBundleIdentifier</key><string>dev.sudoloco.desktop</string>
 <key>CFBundleName</key><string>SudoLoco</string>
 <key>CFBundleExecutable</key><string>SudoLoco</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>0.2.0</string>

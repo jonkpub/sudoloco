@@ -519,7 +519,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var handoffActivity: NSUserActivity?
   var outsideClickMonitor: Any?
   var localKeyMonitor: Any?
-  let permissionGuide = PermissionGuideController()
+  let onboarding = OnboardingWindowController()
   var pendingPairPeer = ""
   var pendingPairFingerprint = ""
 
@@ -707,8 +707,12 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
         picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
       },
       onCopyNode: { [weak self] in self?.copyNode() },
-      onRequestAccess: { [weak self] in self?.access() },
-      onRequestScreen: { [weak self] in self?.screen() },
+      onRequestAccess: { [weak self] rect in self?.liftPermission(.accessibility, from: rect) },
+      onRequestScreen: { [weak self] rect in self?.liftPermission(.screenRecording, from: rect) },
+      onOpenOnboarding: { [weak self] in
+        self?.popover.performClose(nil)
+        self?.showOnboarding()
+      },
       onConfigure: { [weak self] in
         self?.popover.performClose(nil)
         self?.configure()
@@ -1000,15 +1004,23 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     host.agent?.waitUntilExit()
     refresh()
   }
+  func liftPermission(_ kind: PermissionKind, from sourceRect: NSRect?) {
+    let rect = sourceRect ?? popover.contentViewController?.view.window?.frame
+    popover.performClose(nil)
+    if kind == .accessibility {
+      _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": false] as CFDictionary)
+    } else {
+      _ = CGRequestScreenCaptureAccess()
+    }
+    onboarding.guide.onGranted = { [weak self] _ in self?.syncPopoverModel() }
+    onboarding.guide.onReturn = { [weak self] _ in self?.syncPopoverModel() }
+    onboarding.guide.show(kind: kind, from: rect)
+  }
   @objc func access() {
-    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    permissionGuide.onGranted = { [weak self] in self?.syncPopoverModel() }
-    permissionGuide.show(kind: .accessibility)
+    liftPermission(.accessibility, from: nil)
   }
   @objc func screen() {
-    _ = CGRequestScreenCaptureAccess()
-    permissionGuide.onGranted = { [weak self] in self?.syncPopoverModel() }
-    permissionGuide.show(kind: .screenRecording)
+    liftPermission(.screenRecording, from: nil)
   }
   @objc func refresh() {
     counter = 0
@@ -1090,56 +1102,23 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     guard !headless, !isTestMenu, !onboardingShown else { return }
     guard host.running else { return }
     onboardingShown = true
-    guard pairedPeers().isEmpty else { return }
+    guard pairedPeers().isEmpty || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() else {
+      return
+    }
     showOnboarding()
   }
   func showOnboarding() {
-    guard onboardingWindow == nil else { return }
-    let panel = NSPanel(
-      contentRect: NSRect(x: 0, y: 0, width: 390, height: 180),
-      styleMask: [.titled, .closable], backing: .buffered, defer: false)
-    panel.title = "Welcome to SudoLoco"
-    panel.isReleasedWhenClosed = false
-    panel.isFloatingPanel = true
-    panel.level = .floating
-    panel.hidesOnDeactivate = false
-    panel.isMovableByWindowBackground = true
-    panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-    panel.delegate = self
-    let content = NSView(frame: NSRect(x: 0, y: 0, width: 390, height: 180))
-    let icon = NSImageView(frame: NSRect(x: 20, y: 110, width: 40, height: 40))
-    icon.image = NSImage(
-      systemSymbolName: "arrow.up.right.circle.fill", accessibilityDescription: "Menu bar")
-    icon.contentTintColor = .controlAccentColor
-    icon.imageScaling = .scaleProportionallyUpOrDown
-    let title = NSTextField(labelWithString: "Pair your phone")
-    title.frame = NSRect(x: 72, y: 144, width: 298, height: 20)
-    title.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
-    let body = NSTextField(
-      wrappingLabelWithString:
-        "Click the SudoLoco icon in the top menu bar to open the quick menu, then choose Pair Phone via QR. Scan the code with your installed SudoLoco web app and confirm this Mac before creating a passkey."
-    )
-    body.frame = NSRect(x: 72, y: 68, width: 298, height: 70)
-    body.font = NSFont.systemFont(ofSize: 12)
-    body.textColor = .secondaryLabelColor
-    body.isSelectable = false
-    let openButton = NSButton(
-      title: "Open Quick Menu", target: self, action: #selector(openQuickMenuFromOnboarding))
-    openButton.frame = NSRect(x: 248, y: 18, width: 122, height: 30)
-    openButton.bezelStyle = .rounded
-    let closeButton = NSButton(
-      title: "Got It", target: self, action: #selector(dismissOnboarding))
-    closeButton.frame = NSRect(x: 158, y: 18, width: 80, height: 30)
-    closeButton.bezelStyle = .rounded
-    let views: [NSView] = [icon, title, body, openButton, closeButton]
-    for view in views { content.addSubview(view) }
-    panel.contentView = content
-    panel.center()
-    onboardingWindow = panel
-    NSApp.activate(ignoringOtherApps: true)
-    panel.makeKeyAndOrderFront(nil)
+    onboarding.onComplete = { [weak self] in
+      guard let self else { return }
+      self.syncPopoverModel()
+      if self.pairedPeers().isEmpty, let button = self.item?.button, !self.popover.isShown {
+        self.togglePopover(button)
+      }
+    }
+    onboarding.show()
   }
   func closeOnboarding() {
+    onboarding.close()
     guard let panel = onboardingWindow else { return }
     onboardingWindow = nil
     panel.close()
