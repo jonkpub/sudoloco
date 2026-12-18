@@ -519,6 +519,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var handoffActivity: NSUserActivity?
   var outsideClickMonitor: Any?
   var localKeyMonitor: Any?
+  let permissionGuide = PermissionGuideController()
+  var pendingPairPeer = ""
+  var pendingPairFingerprint = ""
 
   static func detectBiometrics() -> (available: Bool, label: String) {
     let ctx = LAContext()
@@ -612,6 +615,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     updateStatusIcon()
     if host.running {
       prunePairingState()
+      pollPendingPairConfirmation()
       maybeShowOnboarding()
     }
     syncPopoverModel()
@@ -728,6 +732,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
           }
         }
       },
+      onDecidePairing: { [weak self] approved in
+        self?.writePairingDecision(approved: approved)
+      },
       onRefresh: { [weak self] in self?.refresh() },
       onQuit: { NSApp.terminate(nil) }
     )
@@ -761,9 +768,52 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       copiedFlash: popoverCopiedFlash,
       biometricAvailable: bio.available,
       biometricLabel: bio.available ? bio.label : "Touch ID",
-      biometricStatus: popoverBiometricStatus
+      biometricStatus: popoverBiometricStatus,
+      pendingPairPeer: pendingPairPeer,
+      pendingPairFingerprint: pendingPairFingerprint
     )
     popoverVC.update(state, autoShowQR: autoShowQR)
+  }
+  private func pollPendingPairConfirmation() {
+    let reqPath = root + "/pending_pair.json"
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: reqPath)),
+      let json = try? JSONSerialization.jsonObject(with: data) as? JSON,
+      let peer = json["peer_node_id"] as? String,
+      let fp = json["fingerprint"] as? String, !fp.isEmpty
+    else {
+      if !pendingPairFingerprint.isEmpty {
+        pendingPairPeer = ""
+        pendingPairFingerprint = ""
+      }
+      return
+    }
+    let isNew = (fp != pendingPairFingerprint)
+    pendingPairPeer = peer
+    pendingPairFingerprint = fp
+    if isNew && !popover.isShown, let button = item?.button {
+      syncPopoverModel()
+      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      NSApp.activate(ignoringOtherApps: true)
+      installDismissMonitors()
+    }
+  }
+  private func writePairingDecision(approved: Bool) {
+    let fp = pendingPairFingerprint
+    guard !fp.isEmpty else { return }
+    let decPath = root + "/pending_pair_decision.json"
+    let payload: JSON = ["fingerprint": fp, "approved": approved]
+    if let data = try? JSONSerialization.data(withJSONObject: payload) {
+      files.createFile(
+        atPath: decPath, contents: data, attributes: [.posixPermissions: 0o600])
+    }
+    pendingPairPeer = ""
+    pendingPairFingerprint = ""
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+      host.refresh()
+      self?.prunePairingState()
+      self?.updateStatusIcon()
+      self?.syncPopoverModel()
+    }
   }
   @objc func togglePopover(_ sender: Any?) {
     closeOnboarding()
@@ -952,13 +1002,13 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   }
   @objc func access() {
     _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    NSWorkspace.shared.open(
-      URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    permissionGuide.onGranted = { [weak self] in self?.syncPopoverModel() }
+    permissionGuide.show(kind: .accessibility)
   }
   @objc func screen() {
     _ = CGRequestScreenCaptureAccess()
-    NSWorkspace.shared.open(
-      URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+    permissionGuide.onGranted = { [weak self] in self?.syncPopoverModel() }
+    permissionGuide.show(kind: .screenRecording)
   }
   @objc func refresh() {
     counter = 0

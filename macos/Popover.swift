@@ -21,6 +21,8 @@ struct PopoverState {
   var biometricAvailable = false
   var biometricLabel = "Touch ID"
   var biometricStatus = ""
+  var pendingPairPeer = ""
+  var pendingPairFingerprint = ""
 }
 
 struct PopoverCallbacks {
@@ -37,6 +39,7 @@ struct PopoverCallbacks {
   var onRequestScreen: (() -> Void)?
   var onConfigure: (() -> Void)?
   var onAuthenticateBiometric: (() -> Void)?
+  var onDecidePairing: ((Bool) -> Void)?
   var onRefresh: (() -> Void)?
   var onQuit: (() -> Void)?
 }
@@ -319,6 +322,14 @@ final class PopoverViewController: NSViewController {
   private let copyQRButton = NSButton(title: "Copy Link", target: nil, action: nil)
   private let rotateQRButton = NSButton(title: "Rotate QR", target: nil, action: nil)
 
+  // Inline Pairing Confirmation card (replaces osascript popup)
+  private let pairConfirmCard = CardView()
+  private let pairConfirmDetail = NSTextField(labelWithString: "")
+  private let pairConfirmStatus = NSTextField(labelWithString: "")
+  private let pairApproveButton = NSButton(title: "Confirm", target: nil, action: nil)
+  private let pairDenyButton = NSButton(title: "Deny", target: nil, action: nil)
+  private var pairConfirmAnimating = false
+
   // Controls card
   private let controlsCard = CardView()
   private let forwardSwitch = NSSwitch()
@@ -369,6 +380,7 @@ final class PopoverViewController: NSViewController {
     buildHeader()
     rootStack.addArrangedSubview(HairlineView())
     buildDevicesCard()
+    buildPairConfirmCard()
     buildQRCard()
     buildControlsCard()
     buildBiometricCard()
@@ -490,6 +502,101 @@ final class PopoverViewController: NSViewController {
     ])
 
     rootStack.addArrangedSubview(devicesCard)
+  }
+
+  private func buildPairConfirmCard() {
+    let iconBadge = NSView()
+    iconBadge.translatesAutoresizingMaskIntoConstraints = false
+    iconBadge.wantsLayer = true
+    iconBadge.layer?.backgroundColor = NSColor.systemGreen.withAlphaComponent(0.18).cgColor
+    iconBadge.layer?.cornerRadius = 18
+    NSLayoutConstraint.activate([
+      iconBadge.widthAnchor.constraint(equalToConstant: 36),
+      iconBadge.heightAnchor.constraint(equalToConstant: 36),
+    ])
+
+    let phoneIcon = NSImageView()
+    phoneIcon.translatesAutoresizingMaskIntoConstraints = false
+    let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+    phoneIcon.image = NSImage(
+      systemSymbolName: "iphone.radiowaves.left.and.right", accessibilityDescription: "Phone")?
+      .withSymbolConfiguration(cfg)
+    phoneIcon.contentTintColor = .systemGreen
+    iconBadge.addSubview(phoneIcon)
+    NSLayoutConstraint.activate([
+      phoneIcon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+      phoneIcon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+    ])
+
+    let title = NSTextField(labelWithString: "Approve New Device?")
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
+    title.textColor = .labelColor
+    title.alignment = .center
+
+    pairConfirmDetail.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+    pairConfirmDetail.textColor = .secondaryLabelColor
+    pairConfirmDetail.alignment = .center
+
+    pairConfirmStatus.font = .systemFont(ofSize: 12, weight: .semibold)
+    pairConfirmStatus.textColor = .systemGreen
+    pairConfirmStatus.alignment = .center
+    pairConfirmStatus.isHidden = true
+
+    pairApproveButton.bezelStyle = .rounded
+    pairApproveButton.wantsLayer = true
+    pairApproveButton.isBordered = false
+    pairApproveButton.layer?.backgroundColor = NSColor.systemGreen.cgColor
+    pairApproveButton.layer?.cornerRadius = 8
+    pairApproveButton.attributedTitle = NSAttributedString(
+      string: "✓  Confirm",
+      attributes: [
+        .foregroundColor: NSColor.white,
+        .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+      ])
+    pairApproveButton.target = self
+    pairApproveButton.action = #selector(pairApproveClicked)
+
+    pairDenyButton.bezelStyle = .rounded
+    pairDenyButton.wantsLayer = true
+    pairDenyButton.isBordered = false
+    pairDenyButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.18).cgColor
+    pairDenyButton.layer?.cornerRadius = 8
+    pairDenyButton.attributedTitle = NSAttributedString(
+      string: "✕  Deny",
+      attributes: [
+        .foregroundColor: NSColor.systemRed,
+        .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+      ])
+    pairDenyButton.target = self
+    pairDenyButton.action = #selector(pairDenyClicked)
+
+    let buttons = NSStackView(views: [pairDenyButton, pairApproveButton])
+    buttons.orientation = .horizontal
+    buttons.distribution = .fillEqually
+    buttons.spacing = 8
+    NSLayoutConstraint.activate([
+      pairApproveButton.heightAnchor.constraint(equalToConstant: 32),
+      pairDenyButton.heightAnchor.constraint(equalToConstant: 32),
+    ])
+
+    let stack = NSStackView(views: [iconBadge, title, pairConfirmDetail, pairConfirmStatus, buttons])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 7
+    stack.setCustomSpacing(10, after: pairConfirmDetail)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    pairConfirmCard.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: pairConfirmCard.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: pairConfirmCard.bottomAnchor, constant: -14),
+      stack.leadingAnchor.constraint(equalTo: pairConfirmCard.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: pairConfirmCard.trailingAnchor, constant: -12),
+      buttons.widthAnchor.constraint(equalTo: stack.widthAnchor),
+    ])
+
+    pairConfirmCard.isHidden = true
+    rootStack.addArrangedSubview(pairConfirmCard)
   }
 
   private func buildQRCard() {
@@ -803,10 +910,22 @@ final class PopoverViewController: NSViewController {
     }
 
     // Center card selection
-    let showQRNow = state.running && (showingQR || state.peers.isEmpty)
+    let hasPendingConfirm = !state.pendingPairFingerprint.isEmpty
+    let showQRNow = state.running && !hasPendingConfirm && (showingQR || state.peers.isEmpty)
+    if !pairConfirmAnimating {
+      pairConfirmCard.isHidden = !hasPendingConfirm
+      pairConfirmCard.alphaValue = 1.0
+      pairConfirmStatus.isHidden = true
+      pairApproveButton.isEnabled = true
+      pairDenyButton.isEnabled = true
+    }
+    if hasPendingConfirm {
+      pairConfirmDetail.stringValue =
+        "Device \(state.pendingPairPeer.prefix(10))… · \(state.pendingPairFingerprint.prefix(10))…"
+    }
     qrCard.isHidden = !showQRNow
-    controlsCard.isHidden = !(state.running && !showQRNow)
-    biometricCard.isHidden = !(state.running && !showQRNow && state.biometricAvailable)
+    controlsCard.isHidden = !(state.running && !showQRNow && !hasPendingConfirm)
+    biometricCard.isHidden = !(state.running && !showQRNow && !hasPendingConfirm && state.biometricAvailable)
     offlineCard.isHidden = state.running
     setupButton.isHidden = !state.needsSetup
 
@@ -894,4 +1013,33 @@ final class PopoverViewController: NSViewController {
   @objc private func screenClicked() { callbacks.onRequestScreen?() }
   @objc private func configureClicked() { callbacks.onConfigure?() }
   @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
+  @objc private func pairApproveClicked() { animatePairingDecision(approved: true) }
+  @objc private func pairDenyClicked() { animatePairingDecision(approved: false) }
+
+  private func animatePairingDecision(approved: Bool) {
+    guard !pairConfirmAnimating else { return }
+    pairConfirmAnimating = true
+    pairApproveButton.isEnabled = false
+    pairDenyButton.isEnabled = false
+    pairConfirmStatus.stringValue = approved ? "✓  Device Authorized" : "✕  Pairing Denied"
+    pairConfirmStatus.textColor = approved ? .systemGreen : .systemRed
+    pairConfirmStatus.isHidden = false
+    callbacks.onDecidePairing?(approved)
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
+      guard let self else { return }
+      NSAnimationContext.runAnimationGroup(
+        { ctx in
+          ctx.duration = 0.28
+          ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+          self.pairConfirmCard.animator().alphaValue = 0.0
+        },
+        completionHandler: {
+          self.pairConfirmAnimating = false
+          self.pairConfirmCard.isHidden = true
+          self.pairConfirmCard.alphaValue = 1.0
+          self.render()
+        })
+    }
+  }
 }

@@ -1195,6 +1195,7 @@ impl App {
         if let Some(h) = s.hosts.first() {
             s.host = PairedHost { hostname: h.hostname.clone(), node_id: h.node_id.clone() };
             s.passkey_enrolled = true;
+            s.seed_welcome_feed(&h.node_id.clone(), &h.hostname.clone());
             s.net = Some(crate::net_wasm::connect(&h.node_id, handle));
         }
         let _ = s.restore_policy_draft();
@@ -1939,7 +1940,55 @@ impl App {
         self.link = Link::Direct { rtt_ms: 24 };
         self.vault_unlocked = false;
         self.vault_ttl_secs = 0;
+        self.seed_welcome_feed(&node, &name);
         Ok((node, parsed.pairing_token, name, parsed.rp_id))
+    }
+
+    /// Seed interactive Welcome and Next Steps cards into the Activity feed right
+    /// after pairing so the feed is immediately helpful rather than empty.
+    pub fn seed_welcome_feed(&mut self, node: &str, hostname: &str) {
+        let prefix: String = node.chars().take(12).collect();
+        let now = unix_now();
+        let cards = [
+            (
+                format!("welcome-intro-{prefix}"),
+                "Welcome to SudoLoco".to_string(),
+                format!(
+                    "Paired with {hostname} over encrypted iroh P2P. Approve remote sudo prompts with Face ID and stay in control from anywhere."
+                ),
+                NotificationPriority::Priority,
+                now,
+            ),
+            (
+                format!("welcome-next-{prefix}"),
+                "Next steps".to_string(),
+                "Run `sudo true` on your computer to test Face ID approval, or open the Papi menu-bar icon to enable Live Peek and Notification Forwarding."
+                    .to_string(),
+                NotificationPriority::Normal,
+                now.saturating_sub(1),
+            ),
+        ];
+        for (id, summary, body, priority, ts) in cards {
+            let row = FeedRow {
+                kind: FeedKind::Notification,
+                notification: DesktopNotification {
+                    icon_png: None,
+                    id,
+                    host_id: node.to_string(),
+                    app_name: "SudoLoco".into(),
+                    summary,
+                    body,
+                    urgency: 1,
+                    priority,
+                    timestamp: ts,
+                    read: false,
+                },
+                request_id: None,
+            };
+            if !self.inbox.archived(&row.key()) {
+                self.merge_feed(row);
+            }
+        }
     }
 
     pub fn pairing_label(&self) -> &'static str {

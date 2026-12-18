@@ -47,6 +47,11 @@ pub fn pairing_confirmation(
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
     #[cfg(target_os = "macos")]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
+        if let Ok(dir) = std::env::var("SUDOLOCO_DATA_DIR") {
+            if !dir.is_empty() {
+                return confirm_pairing_via_gui_file(candidate, std::path::Path::new(&dir));
+            }
+        }
         return confirm_pairing_on_macos_dialog(candidate);
     }
 
@@ -100,6 +105,52 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     let mut entered = String::new();
     BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
     Ok(entered.trim() == candidate.fingerprint)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_pairing_via_gui_file(
+    candidate: &PairingConfirmation,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<bool> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let req_path = data_dir.join("pending_pair.json");
+    let dec_path = data_dir.join("pending_pair_decision.json");
+    let _ = std::fs::remove_file(&dec_path);
+
+    let payload = serde_json::json!({
+        "peer_node_id": candidate.peer_node_id,
+        "fingerprint": candidate.fingerprint,
+        "public_key_sha256": candidate.public_key_sha256,
+    });
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&req_path)
+        .context("writing pending_pair.json for GUI confirmation")?;
+    f.write_all(payload.to_string().as_bytes())?;
+    drop(f);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(55);
+    let mut approved = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(raw) = std::fs::read_to_string(&dec_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if val["fingerprint"].as_str() == Some(candidate.fingerprint.as_str()) {
+                    approved = val["approved"].as_bool() == Some(true);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+
+    let _ = std::fs::remove_file(&req_path);
+    let _ = std::fs::remove_file(&dec_path);
+    Ok(approved)
 }
 
 #[cfg(target_os = "macos")]
