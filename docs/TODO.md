@@ -10,6 +10,9 @@ Tracked follow-up items captured during physical device testing and launch prep.
 - [ ] **Smooth QR camera dismiss transition**:
   Fix the jerky animation when closing the QR scanner camera view back down into the pairing/connecting sheet right after a QR scan succeeds — use a clean eased/spring collapse without a layout jump (respecting `prefers-reduced-motion`).
 
+- [ ] **Mascot login wink & mouth-curl animation polish**:
+  Fix the mascot wink animation on app login/open so it always plays cleanly to completion (never stalling partway through in an awkward state) and rework the corner-of-mouth curl paired with the wink so the expression looks natural.
+
 - [ ] **Onboarding welcome & next-steps push notifications**:
   Right after the user enables push notifications during setup, fire a welcome push notification (confirming end-to-end delivery immediately) followed by a brief "what to do next" notification/guide.
 
