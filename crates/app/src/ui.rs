@@ -600,6 +600,18 @@ fn pair_waiting(s: &App) -> bool {
     }
 }
 
+fn can_cancel_pairing(s: &App) -> bool {
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    {
+        s.cancel_pairing.is_some()
+    }
+    #[cfg(not(all(target_arch = "wasm32", not(site_preview))))]
+    {
+        let _ = s;
+        false
+    }
+}
+
 fn pair_wait_detail(s: &App) -> &'static str {
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     {
@@ -768,6 +780,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     // Step 3: Enroll Face ID Passkey (only shown until enrolled).
     if !s.passkey_enrolled || s.pairing.is_some() || s.device_invite.is_some() {
         let waiting = pair_waiting(s);
+        let can_cancel = can_cancel_pairing(s);
         let mut step = col()
             .key("enroll-faceid-step")
             .w_full()
@@ -780,7 +793,33 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                 pair_wait_detail(s),
             ));
         }
-        let step = step
+        let passkey_btn = if can_cancel {
+            Button::new(s.pairing_label())
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Regular)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.enroll_passkey();
+                    tx.instant();
+                })
+                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                .key("enroll-passkey-btn")
+        } else {
+            Button::new(s.pairing_label())
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .icon(&FACE_ID)
+                .disabled(s.pairing_busy)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    if s.pairing_busy { return; }
+                    s.enroll_passkey();
+                    tx.instant();
+                })
+                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                .key("enroll-passkey-btn")
+        };
+        step = step
             .child(
                 text(if waiting { "Connecting to host" } else { "Protect with a passkey" })
                     .font(k.ty.ui_medium)
@@ -797,24 +836,35 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .color(k.c.text_muted)
                     .align(rune::Align::Center).wrap(),
             )
-            .child(
-                Button::new(s.pairing_label())
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .icon(&FACE_ID)
-                    .expanded(true)
+            .child(passkey_btn);
+        if !waiting && !s.pairing_busy && s.pairing.is_some() {
+            step = step.child(
+                Button::new("Scan a different QR")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
                     .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.enroll_passkey();
+                        s.pairing = None;
+                        s.toast = None;
                         tx.instant();
                     })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("enroll-passkey-btn"),
+                    .build(k)
+                    .key("pair-different-qr-btn"),
             );
+        }
         return body.child(card(step, k));
     }
 
     // Step 4: Enable Instant Approval Alerts (only shown until subscribed).
     if !s.push_subscribed && !s.skip_alerts {
+        let waiting_host = !s.hosts.is_empty() && matches!(s.link, Link::Offline { .. });
+        let push_label = if s.push_busy {
+            "Enabling…"
+        } else if waiting_host {
+            "Connecting to host…"
+        } else {
+            "Enable Notifications"
+        };
+        let push_disabled = s.push_busy || waiting_host;
         let step = col()
             .key("enable-alerts-step")
             .w_full()
@@ -832,13 +882,20 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .align(rune::Align::Center).wrap(),
             )
             .child(
-                Button::new("Enable Notifications")
+                Button::new(push_label)
                     .variant(ButtonVariant::Contrast)
                     .control_size(ControlSize::Regular)
+                    .disabled(push_disabled)
                     .expanded(true)
                     .on_press(|s: &mut App, tx: &mut Tx| {
+                        if s.push_busy { return; }
                         s.enable_push_notifications();
-                        tx.instant();
+                        if !s.pair_sheet.is_open() {
+                            tx.haptic(rune::Haptic::Selection);
+                            tx.animated();
+                        } else {
+                            tx.instant();
+                        }
                     })
                     .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
                     .key("enable-push-btn"),
@@ -846,11 +903,18 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             .child(
                 Button::new("Continue without alerts")
                     .variant(ButtonVariant::GhostMuted)
+                    .disabled(s.push_busy)
                     .on_press(|s: &mut App, tx: &mut Tx| {
                         s.skip_alerts = true;
-                        tx.instant();
+                        s.toast = None;
+                        drop(s.pair_sheet.close());
+                        tx.haptic(rune::Haptic::Selection);
+                        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                        crate::bridge::selection_tick();
+                        tx.animated();
                     })
-                    .build(k),
+                    .build(k)
+                    .key("skip-alerts-btn"),
             );
         return body.child(card(step, k));
     }
@@ -883,8 +947,24 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             .align(rune::Align::Center).wrap(),
         )
         .child(
-            Button::new("Pair Another Host via QR")
+            Button::new("Done")
                 .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.toast = None;
+                    drop(s.pair_sheet.close());
+                    tx.haptic(rune::Haptic::Selection);
+                    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                    crate::bridge::selection_tick();
+                    tx.animated();
+                })
+                .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                .key("pair-done-btn"),
+        )
+        .child(
+            Button::new("Pair Another Host via QR")
+                .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Regular)
                 .icon(&QR_ICON)
                 .expanded(true)
@@ -2010,8 +2090,9 @@ fn feed_row(s: &App, r: &state::FeedRow, k: &rune_kit::Kit) -> El {
         None => el(),
     };
     let leading = app_icon(s, &n.app_name, &n.host_id, request);
-    let title = if request { n.summary.clone() } else { n.app_name.clone() };
-    let preview = if request || n.summary.is_empty() { n.body.clone() }
+    let welcome = n.id.starts_with("welcome-");
+    let title = if request || welcome { n.summary.clone() } else { n.app_name.clone() };
+    let preview = if request || welcome || n.summary.is_empty() { n.body.clone() }
         else if n.body.is_empty() { n.summary.clone() }
         else { format!("{} · {}", n.summary, n.body) };
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -2025,14 +2106,18 @@ fn feed_row(s: &App, r: &state::FeedRow, k: &rune_kit::Kit) -> El {
             .child(marker)
             .child(text(state::ago(n.timestamp,now)).font(k.ty.small).color(k.c.text_muted)));
     if open {
-        if !request { content = content.child(text(n.summary.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap()); }
+        if !request && !welcome { content = content.child(text(n.summary.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap()); }
         if !n.body.is_empty() { content = content.child(text(n.body.clone()).font(k.ty.ui).color(k.c.text_base).wrap()); }
         content = content.child(text(format!("{status} · {} UTC", state::hhmm(n.timestamp)))
             .font(k.ty.small).color(k.c.text_muted));
+    } else if welcome {
+        if !n.body.is_empty() {
+            content = content.child(text(n.body.clone()).font(k.ty.ui).color(k.c.text_muted).wrap());
+        }
     } else {
         content = content.child(text(preview.replace(['\r','\n'], " ")).font(k.ty.ui).color(k.c.text_muted).truncate());
     }
-    if open && !request && s.selected_source(&n.host_id) {
+    if open && !request && !welcome && s.selected_source(&n.host_id) {
         content = content.child(col().pt(8.0).child(rule_picker(s, &n.app_name, k)));
     }
     let action = |id: &str, label: &str, op| {
@@ -2806,7 +2891,13 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
 
     // Push wakes: subscription + test, device-level.
     body = body.child(section_title("Push", k));
-    let subscribe_label = if s.push_subscribed { "Subscribed ✓" } else { "Subscribe" };
+    let subscribe_label = if s.push_busy {
+        "Enabling…"
+    } else if s.push_subscribed {
+        "Subscribed ✓"
+    } else {
+        "Subscribe"
+    };
     let subscribe = Button::new(subscribe_label)
         .variant(if s.push_subscribed {
             ButtonVariant::Neutral
@@ -2814,7 +2905,9 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
             ButtonVariant::Contrast
         })
         .control_size(ControlSize::Regular)
+        .disabled(s.push_busy)
         .on_press(|s: &mut App, tx: &mut Tx| {
+            if s.push_busy { return; }
             s.enable_push_notifications();
             tx.instant();
         })

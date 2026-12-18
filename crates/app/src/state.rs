@@ -658,6 +658,7 @@ pub struct App {
     pub rules: NotificationRules,
     pub discovered_apps: Vec<String>,
     pub push_subscribed: bool,
+    pub push_busy: bool,
     pub skip_alerts: bool,
     pub passkey_enrolled: bool,
     /// The Prefs tab's active sub-screen (the list, or one of its six panes).
@@ -981,6 +982,7 @@ pub fn sample() -> App {
             "Telegram".into(),
         ],
         push_subscribed: true,
+        push_busy: false,
         skip_alerts: false,
         passkey_enrolled: true,
         prefs_pane: PrefsPane::List,
@@ -1155,6 +1157,7 @@ impl App {
         s.policy_edit = TextEdit::new("");
         s.remote_armed = false;
         s.push_subscribed = false;
+        s.push_busy = false;
         s.passkey_enrolled = false;
         s
     }
@@ -1467,8 +1470,11 @@ impl App {
             }
         }
         self.notif_hosts_expanded.entry(n.host_id.clone()).or_insert(true);
-        if row.kind == FeedKind::Notification && self.selected_source(&n.host_id)
-            && !self.discovered_apps.iter().any(|a| a.eq_ignore_ascii_case(&n.app_name)) {
+        if row.kind == FeedKind::Notification
+            && !n.id.starts_with("welcome-")
+            && self.selected_source(&n.host_id)
+            && !self.discovered_apps.iter().any(|a| a.eq_ignore_ascii_case(&n.app_name))
+        {
             self.discovered_apps.push(n.app_name.clone());
         }
         self.feed.insert(0, row);
@@ -1960,7 +1966,7 @@ impl App {
                 format!("welcome-intro-{prefix}"),
                 "Welcome to SudoLoco".to_string(),
                 format!(
-                    "Paired with {hostname} over encrypted iroh P2P. Approve remote sudo prompts with Face ID and stay in control from anywhere."
+                    "Paired with {hostname} over encrypted P2P. Approve remote sudo prompts with Face ID."
                 ),
                 NotificationPriority::Priority,
                 now,
@@ -1968,8 +1974,9 @@ impl App {
             (
                 format!("welcome-next-{prefix}"),
                 "Next steps".to_string(),
-                "Run `sudo true` on your computer to test Face ID approval, or open the Papi menu-bar icon to enable Live Peek and Notification Forwarding."
-                    .to_string(),
+                format!(
+                    "Run sudo true on {hostname} to test Face ID approval, or open the menu bar icon to configure Live Peek and alerts."
+                ),
                 NotificationPriority::Normal,
                 now.saturating_sub(1),
             ),
@@ -2047,14 +2054,60 @@ impl App {
     }
 
     pub fn enable_push_notifications(&mut self) {
+        if self.push_busy {
+            return;
+        }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(handle) = self.app_handle.clone() {
-            crate::net_wasm::subscribe_push_in_app(handle);
+            self.push_busy = true;
+            wasm_bindgen_futures::spawn_local(async move {
+                let status = crate::bridge::notification_status();
+                if status == "needs-homescreen" {
+                    handle.update(|s, tx| {
+                        s.push_busy = false;
+                        s.show_toast("iPhone: Share -> Add to Home Screen first for Web Push & badges");
+                        tx.instant();
+                    });
+                    return;
+                }
+                match crate::bridge::push_subscribe().await {
+                    Ok(_endpoint) => {
+                        handle.update(move |s, tx| {
+                            s.push_busy = false;
+                            s.push_subscribed = true;
+                            s.sync_app_badge();
+                            tx.haptic(rune::Haptic::Selection);
+                            crate::bridge::selection_tick();
+                            if s.pair_sheet.is_open() {
+                                drop(s.pair_sheet.close());
+                                s.toast = None;
+                                tx.animated();
+                            } else {
+                                s.show_toast("Push notifications and badges enabled");
+                                tx.instant();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        handle.update(move |s, tx| {
+                            s.push_busy = false;
+                            s.show_toast(format!("Push setup failed: {e}"));
+                            tx.instant();
+                        });
+                    }
+                }
+            });
             return;
         }
         self.push_subscribed = true;
+        self.push_busy = false;
         self.sync_app_badge();
-        self.show_toast("Push & home-screen icon badges enabled");
+        if self.pair_sheet.is_open() {
+            drop(self.pair_sheet.close());
+            self.toast = None;
+        } else {
+            self.show_toast("Push & home-screen icon badges enabled");
+        }
     }
 
     pub fn open_quick_shell(&mut self, target: ShellTarget) {

@@ -500,7 +500,7 @@ final class InlinePairingView: NSView {
   }
 }
 
-final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, NSPopoverDelegate {
+final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDelegate {
   var item: NSStatusItem?
   let menu = NSMenu()
   var signals = [DispatchSourceSignal]()
@@ -509,8 +509,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var autoHidePairing = false
   var pairingBaseline = 0
   var inlinePairingView: InlinePairingView?
-  var onboardingWindow: NSPanel?
-  var onboardingShown = false
   let popover = NSPopover()
   let popoverVC = PopoverViewController()
   var popoverQRError = ""
@@ -562,13 +560,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       configure()
     }
     tick()
-    if !headless && !isTestMenu {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-        guard let self else { return }
-        if !host.running { host.refresh() }
-        self.maybeShowOnboarding()
-      }
-    }
     if isTestMenu && overrideDir != nil {
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
         self.menuNeedsUpdate(self.menu)
@@ -584,11 +575,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     Timer.scheduledTimer(withTimeInterval: 0.9, repeats: true) { [weak self] _ in self?.tick() }
   }
   func applicationWillTerminate(_ note: Notification) { host.stop() }
-  func windowWillClose(_ notification: Notification) {
-    if let window = notification.object as? NSWindow, window === onboardingWindow {
-      onboardingWindow = nil
-    }
-  }
   func updateStatusIcon() {
     let running = host.running
     let armed = running && host.status["disarmed"] as? Bool == false
@@ -623,10 +609,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       autoHidePairing = false
       inlinePairingView = nil
     }
-    if !peers.isEmpty {
-      onboardingWindow?.close()
-      onboardingWindow = nil
-    }
   }
   func tick() {
     if counter % 6 == 0 {
@@ -636,7 +618,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     if host.running {
       prunePairingState()
       pollPendingPairConfirmation()
-      maybeShowOnboarding()
     }
     syncPopoverModel()
     counter += 1
@@ -721,8 +702,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       },
       onShareQR: { [weak self] anchor in
         guard let self, let pairing = self.pendingPairing else { return }
-        let shareItem: Any =
-          (pairing.url.flatMap { URL(string: $0) }) ?? URL(string: pairing.payload) ?? pairing.payload
+        let shareURL = pairing.url.flatMap(URL.init(string:)) ?? URL(string: pairing.payload)
+        let shareItem: Any = shareURL ?? pairing.payload
         let picker = NSSharingServicePicker(items: [shareItem])
         picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
       },
@@ -740,8 +721,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
         ctx.evaluatePolicy(
           .deviceOwnerAuthentication,
           localizedReason: "Authenticate SudoLoco host changes"
-        ) { success, _ in
+        ) { [weak self] success, _ in
           DispatchQueue.main.async {
+            guard let self else { return }
             self.popoverBiometricStatus =
               success ? "Verified locally just now." : "Authentication canceled."
             self.syncPopoverModel()
@@ -837,7 +819,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     }
   }
   @objc func togglePopover(_ sender: Any?) {
-    closeOnboarding()
+    dismissPermissionGuide()
     guard let button = item?.button else { return }
     if popover.isShown {
       popover.performClose(sender)
@@ -866,13 +848,26 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       self.popover.performClose(nil)
     }
     localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-      if event.keyCode == 53, let self, self.popover.isShown {
+      guard let self, self.popover.isShown else { return event }
+      if event.keyCode == 53 {
         if self.permissionGuide.isActive {
           self.permissionGuide.glideBackAndClose(granted: false)
           return nil
         }
         self.popover.performClose(nil)
         return nil
+      }
+      if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "r":
+          self.refresh()
+          return nil
+        case "q":
+          NSApp.terminate(nil)
+          return nil
+        default:
+          break
+        }
       }
       return event
     }
@@ -948,7 +943,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     entry.representedObject = value
     return entry
   }
-  func menuWillOpen(_ menu: NSMenu) { closeOnboarding() }
+  func menuWillOpen(_ menu: NSMenu) { dismissPermissionGuide() }
   func menuDidClose(_ menu: NSMenu) { inlinePairingView = nil }
   func menuNeedsUpdate(_ menu: NSMenu) {
     host.refresh()
@@ -1135,29 +1130,10 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       inlinePairingView?.setStatus("Pairing unavailable. Check the host and try again.")
     }
   }
-  func maybeShowOnboarding() {
-    // Setup steps now surface via the Papi menu-bar badge + inline macOS setup cards inside the dropdown.
-    onboardingShown = true
-  }
-  func showOnboarding() {
-    if !popover.isShown, let button = item?.button {
-      togglePopover(button)
-    }
-  }
-  func closeOnboarding() {
+  func dismissPermissionGuide() {
     permissionGuide.closeImmediate()
     popover.behavior = .transient
-    guard let panel = onboardingWindow else { return }
-    onboardingWindow = nil
-    panel.close()
   }
-  @objc func openQuickMenuFromOnboarding() {
-    closeOnboarding()
-    DispatchQueue.main.async { [weak self] in
-      self?.item?.button?.performClick(nil)
-    }
-  }
-  @objc func dismissOnboarding() { closeOnboarding() }
 }
 
 umask(0o077)

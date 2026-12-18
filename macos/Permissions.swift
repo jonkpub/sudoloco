@@ -102,8 +102,120 @@ private final class FloatingCardPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
-private final class FirstMouseButton: NSButton {
+final class HoverPillButton: NSButton {
+  var baseColor: NSColor { didSet { updateFill(animated: false) } }
+  var hoverColor: NSColor? { didSet { updateFill(animated: false) } }
+  var pressedColor: NSColor? { didSet { updateFill(animated: false) } }
+  private var trackingArea: NSTrackingArea?
+  private var isHovered = false
+  private var isPressed = false
+
+  override var isEnabled: Bool {
+    didSet {
+      alphaValue = isEnabled ? 1.0 : 0.5
+      if !isEnabled {
+        isHovered = false
+        isPressed = false
+      }
+      updateFill(animated: false)
+    }
+  }
+
+  init(
+    title: String = "", baseColor: NSColor, hoverColor: NSColor? = nil,
+    pressedColor: NSColor? = nil, cornerRadius: CGFloat = 8,
+    target: AnyObject? = nil, action: Selector? = nil
+  ) {
+    self.baseColor = baseColor
+    self.hoverColor = hoverColor
+    self.pressedColor = pressedColor
+    super.init(frame: .zero)
+    self.title = title
+    self.target = target
+    self.action = action
+    bezelStyle = .regularSquare
+    isBordered = false
+    wantsLayer = true
+    layer?.cornerRadius = cornerRadius
+    updateFill(animated: false)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func resetCursorRects() {
+    addCursorRect(bounds, cursor: .pointingHand)
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area = trackingArea { removeTrackingArea(area) }
+    let area = NSTrackingArea(
+      rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    trackingArea = area
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    guard isEnabled else { return }
+    isHovered = true
+    updateFill(animated: true)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    isHovered = false
+    isPressed = false
+    updateFill(animated: true)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard isEnabled else { return }
+    isPressed = true
+    updateFill(animated: false)
+    super.mouseDown(with: event)
+    isPressed = false
+    updateFill(animated: true)
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateFill(animated: false)
+  }
+
+  private func resolvedColor() -> NSColor {
+    let base = baseColor.usingColorSpace(.sRGB) ?? baseColor
+    if isPressed {
+      if let pressedColor { return pressedColor }
+      if base.alphaComponent < 0.5 {
+        return base.withAlphaComponent(max(base.alphaComponent * 0.72, 0.06))
+      }
+      return base.blended(withFraction: 0.18, of: .black) ?? base
+    }
+    if isHovered {
+      if let hoverColor { return hoverColor }
+      if base.alphaComponent < 0.5 {
+        return base.withAlphaComponent(min(base.alphaComponent + 0.12, 1.0))
+      }
+      return base.blended(withFraction: 0.14, of: .white) ?? base
+    }
+    return baseColor
+  }
+
+  private func updateFill(animated: Bool) {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      let cg = self.resolvedColor().cgColor
+      if animated {
+        NSAnimationContext.runAnimationGroup { ctx in
+          ctx.duration = 0.12
+          ctx.allowsImplicitAnimation = true
+          self.layer?.backgroundColor = cg
+        }
+      } else {
+        self.layer?.backgroundColor = cg
+      }
+    }
+  }
 }
 
 /// Bouncing SudoLoco gold upward arrow above the draggable System Settings row.
@@ -455,12 +567,10 @@ final class PermissionGuideController {
     topRow.alignment = .centerY
     topRow.spacing = 9
 
-    let back = FirstMouseButton(title: "", target: self, action: #selector(backClicked))
-    back.bezelStyle = .regularSquare
-    back.isBordered = false
-    back.wantsLayer = true
-    back.layer?.cornerRadius = 15
-    back.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
+    let back = HoverPillButton(
+      baseColor: NSColor.labelColor.withAlphaComponent(0.10),
+      hoverColor: NSColor.labelColor.withAlphaComponent(0.20),
+      cornerRadius: 15, target: self, action: #selector(backClicked))
     back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
     back.contentTintColor = SudoBrand.ivoryMuted
     back.toolTip = "Return card to SudoLoco"

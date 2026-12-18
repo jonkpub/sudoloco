@@ -220,6 +220,7 @@ Column {
           }
 
           Text {
+            visible: root.host.pairedPeers.length > 0
             textFormat: Text.PlainText
             text: root.devicesExpanded ? "\u{F0140}" : "\u{F0142}"
             color: Qt.darker(Commons.Color.popups.text, 1.6)
@@ -311,7 +312,7 @@ Column {
             var arm = 22
             var w = width
             var h = height
-            ctx.strokeStyle = Qt.rgba(0.65, 0.68, 0.74, 0.65)
+            ctx.strokeStyle = Qt.rgba(0.74, 0.64, 0.44, 0.78)
             ctx.lineWidth = 2.6
             ctx.lineCap = "round"
             ctx.lineJoin = "round"
@@ -371,18 +372,18 @@ Column {
               : ""
           }
 
-          // Centered rotating SudoLoco medallion (taco, tequila, chili, Papi sombrero)
+          // Centered rotating SudoLoco medallion (Papi sombrero, taco, tequila, chili)
           Rectangle {
             visible: qrImage.status === Image.Ready
-            width: Math.round(parent.width * 0.22)
+            width: Math.round(parent.width * 0.19)
             height: width
-            radius: Math.round(width * 0.28)
+            radius: width / 2
             anchors.centerIn: parent
-            color: "#fffbf2"
+            color: "#0e0d0c"
             border.width: 2
-            border.color: "#e3a83b"
+            border.color: "#dfb042"
 
-            readonly property var badges: ["\u{1F32E}", "\u{1F943}", "\u{1F336}", "PAPI"]
+            readonly property var badges: ["PAPI", "\u{1F32E}", "\u{1F943}", "\u{1F336}"]
             readonly property string currentBadge: badges[root.host.qrRevision % badges.length]
 
             PapiMark {
@@ -390,7 +391,7 @@ Column {
               anchors.centerIn: parent
               width: Math.round(parent.width * 0.68)
               height: width
-              strokeColor: "#141210"
+              strokeColor: "#f5edda"
               armed: true
             }
 

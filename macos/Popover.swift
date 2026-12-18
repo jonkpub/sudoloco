@@ -301,7 +301,8 @@ private final class SetupStepCard: NSView {
   private let glyphView = NSImageView()
   private let titleLabel = NSTextField(labelWithString: "")
   private let subtitleLabel = NSTextField(labelWithString: "")
-  private let allowButton = NSButton(title: "Allow", target: nil, action: nil)
+  private let allowButton = HoverPillButton(
+    title: "Allow", baseColor: SudoBrand.gold, cornerRadius: 12)
   private let checkBadge = NSView()
   private let checkGlyph = NSImageView()
   private var heightConstraint: NSLayoutConstraint!
@@ -362,10 +363,6 @@ private final class SetupStepCard: NSView {
     textStack.alignment = .leading
     textStack.spacing = 1
 
-    allowButton.isBordered = false
-    allowButton.wantsLayer = true
-    allowButton.layer?.cornerRadius = 12
-    allowButton.layer?.backgroundColor = SudoBrand.gold.cgColor
     allowButton.attributedTitle = NSAttributedString(
       string: "Allow",
       attributes: [
@@ -549,6 +546,7 @@ final class PopoverViewController: NSViewController {
   private var state = PopoverState()
   private var showingQR = false
   private var devicesExpanded = false
+  private var nodeCopiedFlash = false
   private var syncing = false
 
   private let rootStack = NSStackView()
@@ -579,8 +577,13 @@ final class PopoverViewController: NSViewController {
   private let pairConfirmCard = CardView()
   private let pairConfirmDetail = NSTextField(labelWithString: "")
   private let pairConfirmStatus = NSTextField(labelWithString: "")
-  private let pairApproveButton = NSButton(title: "Confirm", target: nil, action: nil)
-  private let pairDenyButton = NSButton(title: "Deny", target: nil, action: nil)
+  private let pairApproveButton = HoverPillButton(
+    title: "Confirm", baseColor: .systemGreen, cornerRadius: 8)
+  private let pairDenyButton = HoverPillButton(
+    title: "Deny",
+    baseColor: NSColor.systemRed.withAlphaComponent(0.18),
+    hoverColor: NSColor.systemRed.withAlphaComponent(0.28),
+    cornerRadius: 8)
   private var pairConfirmAnimating = false
 
   // Inline macOS Setup Notification Cards (disappear with green check + slide away when granted)
@@ -812,11 +815,6 @@ final class PopoverViewController: NSViewController {
     pairConfirmStatus.alignment = .center
     pairConfirmStatus.isHidden = true
 
-    pairApproveButton.bezelStyle = .rounded
-    pairApproveButton.wantsLayer = true
-    pairApproveButton.isBordered = false
-    pairApproveButton.layer?.backgroundColor = NSColor.systemGreen.cgColor
-    pairApproveButton.layer?.cornerRadius = 8
     pairApproveButton.attributedTitle = NSAttributedString(
       string: "✓  Confirm",
       attributes: [
@@ -826,11 +824,6 @@ final class PopoverViewController: NSViewController {
     pairApproveButton.target = self
     pairApproveButton.action = #selector(pairApproveClicked)
 
-    pairDenyButton.bezelStyle = .rounded
-    pairDenyButton.wantsLayer = true
-    pairDenyButton.isBordered = false
-    pairDenyButton.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.18).cgColor
-    pairDenyButton.layer?.cornerRadius = 8
     pairDenyButton.attributedTitle = NSAttributedString(
       string: "✕  Deny",
       attributes: [
@@ -1075,11 +1068,11 @@ final class PopoverViewController: NSViewController {
       guard let self else { return }
       if self.showingQR && !self.state.peers.isEmpty {
         self.showingQR = false
-        self.render()
+        self.render(animated: true)
       } else {
         self.showingQR = true
         self.callbacks.onEnsureQR?(false)
-        self.render()
+        self.render(animated: true)
       }
     }
     loginRow.onClick = { [weak self] in self?.callbacks.onToggleLogin?() }
@@ -1108,7 +1101,7 @@ final class PopoverViewController: NSViewController {
     if isViewLoaded { render() }
   }
 
-  private func render() {
+  private func render(animated: Bool = false) {
     syncing = true
     defer { syncing = false }
 
@@ -1128,8 +1121,14 @@ final class PopoverViewController: NSViewController {
     let count = state.peers.count
     devicesHeadline.stringValue =
       count == 0 ? "Ready to Pair" : (count == 1 ? "1 Device Paired" : "\(count) Devices Paired")
-    let prefix = state.nodeID.isEmpty ? "" : " · \(state.nodeID.prefix(12))…"
-    devicesSubline.stringValue = "\(state.hostname)\(prefix)"
+    if nodeCopiedFlash {
+      devicesSubline.stringValue = "Copied Node ID!"
+      devicesSubline.textColor = .systemGreen
+    } else {
+      let prefix = state.nodeID.isEmpty ? "" : " · \(state.nodeID.prefix(12))…"
+      devicesSubline.stringValue = "\(state.hostname)\(prefix)"
+      devicesSubline.textColor = .secondaryLabelColor
+    }
     devicesDot.color = !state.running ? .systemRed : (state.armed ? .systemBlue : .systemOrange)
     devicesChevron.image = NSImage(
       systemSymbolName: devicesExpanded ? "chevron.down" : "chevron.right",
@@ -1252,7 +1251,7 @@ final class PopoverViewController: NSViewController {
       title: (showQRNow && !state.peers.isEmpty) ? "Hide Pairing QR" : "Pair Phone via QR…")
     loginRow.update(trailing: state.loginEnabled ? "✓" : "")
 
-    updatePreferredContentSize(animated: false)
+    updatePreferredContentSize(animated: animated)
   }
 
   private func updatePreferredContentSize(animated: Bool) {
@@ -1262,6 +1261,7 @@ final class PopoverViewController: NSViewController {
     if animated {
       NSAnimationContext.runAnimationGroup { ctx in
         ctx.duration = 0.24
+        ctx.allowsImplicitAnimation = true
         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
         self.preferredContentSize = target
       }
@@ -1291,9 +1291,17 @@ final class PopoverViewController: NSViewController {
   @objc private func devicesCardClicked() {
     if state.peers.isEmpty {
       callbacks.onCopyNode?()
+      nodeCopiedFlash = true
+      devicesSubline.stringValue = "Copied Node ID!"
+      devicesSubline.textColor = .systemGreen
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+        guard let self else { return }
+        self.nodeCopiedFlash = false
+        self.render()
+      }
     } else {
       devicesExpanded.toggle()
-      render()
+      render(animated: true)
     }
   }
   @objc private func copyQRClicked() { callbacks.onCopyQR?() }
@@ -1339,7 +1347,7 @@ final class PopoverViewController: NSViewController {
           self.pairConfirmAnimating = false
           self.pairConfirmCard.isHidden = true
           self.pairConfirmCard.alphaValue = 1.0
-          self.render()
+          self.render(animated: true)
         })
     }
   }

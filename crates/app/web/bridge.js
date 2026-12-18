@@ -1038,17 +1038,34 @@
     try {
       detector = new BarcodeDetector({ formats: ['qr_code'] });
     } catch { fallback(); }
+    const formatCameraError = (error) => {
+      const name = error?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        return new Error('Camera access denied. Allow Camera in iOS Settings, or paste the pairing link.');
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return new Error('No camera found on this device. Paste the pairing link instead.');
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError') {
+        return new Error('Camera is busy in another app. Close it and retry, or paste the pairing link.');
+      }
+      return error instanceof Error ? error : new Error('Unable to open camera. Paste the pairing link instead.');
+    };
     const camera = navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: 'environment' },
         width: { ideal: 1920 },
         height: { ideal: 1080 },
       },
-    }).catch(() => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }));
+    }).catch((err) => {
+      if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') throw err;
+      return navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    });
     const overlay = document.createElement('div');
     Object.assign(overlay.style, {
       position: 'fixed', inset: '0', background: '#0b0c0e', zIndex: '90',
       display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px',
+      padding: 'env(safe-area-inset-top) 16px env(safe-area-inset-bottom)', boxSizing: 'border-box',
       fontFamily: 'system-ui, sans-serif', color: '#e8e8e8',
       transformOrigin: 'center bottom', willChange: 'opacity, transform',
     });
@@ -1066,13 +1083,31 @@
     frame.append(video);
     const title = document.createElement('strong');
     title.textContent = 'Scan the pairing QR code';
-    const cancel = document.createElement('button');
-    cancel.textContent = 'Cancel Scan';
-    Object.assign(cancel.style, {
-      padding: '10px 18px', borderRadius: '10px', border: '1px solid #3f3f46',
-      background: '#161616', color: '#e8e8e8', fontSize: '14px',
+    const hint = document.createElement('div');
+    hint.textContent = 'Tap viewfinder to focus';
+    Object.assign(hint.style, {
+      fontSize: '13px', color: '#a1a1aa', textAlign: 'center',
     });
-    overlay.append(title, frame, cancel);
+    const controls = document.createElement('div');
+    Object.assign(controls.style, {
+      display: 'flex', gap: '10px', alignItems: 'center', justifyContent: 'center',
+    });
+    const controlStyle = {
+      minHeight: '44px', padding: '10px 18px', borderRadius: '12px',
+      border: '1px solid #3f3f46', background: '#161616', color: '#e8e8e8',
+      fontSize: '14px', fontWeight: '500', cursor: 'pointer',
+    };
+    const torchBtn = document.createElement('button');
+    torchBtn.type = 'button';
+    torchBtn.textContent = 'Flashlight';
+    torchBtn.hidden = true;
+    Object.assign(torchBtn.style, controlStyle);
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel Scan';
+    Object.assign(cancel.style, controlStyle);
+    controls.append(torchBtn, cancel);
+    overlay.append(title, frame, hint, controls);
     document.body.appendChild(overlay);
     try {
       liftKings(frame, video, x, y);
@@ -1135,6 +1170,23 @@
           return;
         }
         const track = stream.getVideoTracks?.()[0];
+        if (track?.getCapabilities?.()?.torch) {
+          let torchOn = false;
+          torchBtn.hidden = false;
+          torchBtn.setAttribute('aria-pressed', 'false');
+          torchBtn.onclick = async () => {
+            const next = !torchOn;
+            try {
+              await track.applyConstraints({ advanced: [{ torch: next }] });
+              torchOn = next;
+              torchBtn.textContent = torchOn ? 'Flashlight On' : 'Flashlight';
+              torchBtn.setAttribute('aria-pressed', String(torchOn));
+              torchBtn.style.background = torchOn ? '#dfb042' : '#161616';
+              torchBtn.style.color = torchOn ? '#101113' : '#e8e8e8';
+              torchBtn.style.borderColor = torchOn ? '#dfb042' : '#3f3f46';
+            } catch { /* ignore unsupported torch toggle */ }
+          };
+        }
         const applyAutofocus = async (pulse) => {
           if (!track?.applyConstraints) return;
           try {
@@ -1177,7 +1229,7 @@
         const reveal = video.getAnimations?.() || [];
         if (reveal.length) await Promise.allSettled(reveal.map(a => a.finished));
         if (!done) requestAnimationFrame(tick);
-      }).catch(error => { cleanup().then(() => reject(error)); });
+      }).catch(error => { cleanup().then(() => reject(formatCameraError(error))); });
     });
   }
 
