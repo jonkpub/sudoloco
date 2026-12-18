@@ -7,7 +7,9 @@ import {
   issueCapability,
   delegateCapability,
   enforceCapability,
+  evaluatePsychoScriptInVm,
   validatePsychoScriptPolicy,
+  validatePsychoScriptPolicyAsync,
 } from "../src/policy.mjs";
 import { digest } from "../src/crypto.mjs";
 
@@ -370,6 +372,32 @@ test("issueCapability signs the full capability tuple", async () => {
   );
   assert.ok(numericRevision);
   assert.equal(numericRevision.policyRevision, 0);
+});
+
+test("issueCapability rejects delegationDepth > 0 without parentGrantDigest", async () => {
+  for (const fields of [
+    capabilityFields({ delegationDepth: 1 }),
+    capabilityFields({ delegationDepth: 1, maxDelegationDepth: 2 }),
+    capabilityFields({ delegationDepth: 2, maxDelegationDepth: 2 }),
+    capabilityFields({
+      delegationDepth: 1,
+      maxDelegationDepth: 2,
+      parentGrantDigest: null,
+    }),
+  ]) {
+    assert.equal(await issueCapability(key, fields), null);
+  }
+  const withParent = await issueCapability(
+    key,
+    capabilityFields({
+      delegationDepth: 1,
+      maxDelegationDepth: 2,
+      parentGrantDigest: "a".repeat(64),
+    }),
+  );
+  assert.ok(withParent);
+  assert.equal(withParent.delegationDepth, 1);
+  assert.equal(withParent.parentGrantDigest, "a".repeat(64));
 });
 
 test("issueCapability rejects invalid keys, fields and deadlines", async () => {
@@ -1233,4 +1261,85 @@ test("validatePsychoScriptPolicy rejects forbidden host globals", () => {
     `function routeNotification(ctx) { return ctx.process === 1 ? "mute" : "normal"; }`,
   );
   assert.equal(member.valid, true);
+});
+
+test("validatePsychoScriptPolicy allows unused allow identifiers in valid hook code", async () => {
+  const script = `const allow = 1; function routeNotification(ctx) { return "mute"; }`;
+  const sync = validatePsychoScriptPolicy(script);
+  assert.equal(sync.valid, true);
+  assert.equal(sync.reason, "ok");
+  const asyncResult = await validatePsychoScriptPolicyAsync(script);
+  assert.equal(asyncResult.valid, true);
+  assert.equal(asyncResult.reason, "ok");
+});
+
+test("validatePsychoScriptPolicyAsync rejects computed allow and wrong return types in the VM", async () => {
+  const computed = [
+    `function evaluateSudo(ctx) { return "al" + "low"; }`,
+    `const first = "al"; function evaluateSudo(ctx) { return first + "low"; }`,
+    `function evaluateSudo(ctx) { const parts = ["al", "low"]; return parts.join(""); }`,
+  ];
+  for (const script of computed) {
+    const result = await validatePsychoScriptPolicyAsync(script);
+    assert.equal(result.valid, false, script);
+    assert.equal(result.reason, "forbidden-auto-allow", script);
+  }
+
+  for (const script of [
+    `function routeNotification(ctx) { return 123; }`,
+    `function evaluateSudo(ctx) { return 123; }`,
+    `function evaluateSudo(ctx) { return null; }`,
+    `function routeNotification(ctx) { return ["normal", "deny"]; }`,
+    `function evaluateSudo(ctx) { return "unknown"; }`,
+    `function routeNotification(ctx) { return "unknown"; }`,
+  ]) {
+    const result = await validatePsychoScriptPolicyAsync(script);
+    assert.equal(result.valid, false, script);
+    assert.ok(
+      ["invalid-decision", "invalid-script"].includes(result.reason),
+      `${script} -> ${result.reason}`,
+    );
+  }
+
+  const valid = await validatePsychoScriptPolicyAsync(
+    `function evaluateSudo(ctx) {
+      if (ctx.command.includes("rm -rf /")) return "deny";
+      return "require_faceid";
+    }`,
+  );
+  assert.equal(valid.valid, true);
+  assert.equal(valid.reason, "ok");
+});
+
+test("evaluatePsychoScriptInVm runs a hook in the confined VM with synthetic ctx", async () => {
+  const missing = await evaluatePsychoScriptInVm(
+    `function routeNotification(ctx) { return "mute"; }`,
+    { hook: "evaluateSudo", ctx: { command: "id" } },
+  );
+  assert.equal(missing.ok, true);
+  assert.equal(missing.value, null);
+
+  const value = await evaluatePsychoScriptInVm(
+    `function routeNotification(ctx) { return ctx.app === "Mail" ? "mute" : "normal"; }`,
+    {
+      hook: "routeNotification",
+      ctx: { app: "Mail" },
+      timeoutMs: 150,
+    },
+  );
+  assert.equal(value.ok, true);
+  assert.deepEqual(value.value, ["mute"]);
+
+  const forbiddenGlobal = await evaluatePsychoScriptInVm(
+    `function evaluateSudo(ctx) { return process.env; }`,
+    { hook: "evaluateSudo", ctx: {} },
+  );
+  assert.equal(forbiddenGlobal.ok, false);
+
+  const timeout = await evaluatePsychoScriptInVm(`while (true) {}`, {
+    hook: "routeNotification",
+    ctx: {},
+    timeoutMs: 20,
+  });
+  assert.equal(timeout.ok, false);
 });

@@ -59,7 +59,10 @@ pub(super) fn attach(cmd: &mut Command, cols: u16, rows: u16) -> io::Result<Term
             Ok(())
         });
     }
-    Ok(Arc::new(AsyncFd::new(master)?))
+    // SAFETY: `master` uniquely owns the open PTY descriptor and moves into
+    // the AsyncFd, staying open and referring to the same file description for
+    // the AsyncFd's entire lifetime.
+    Ok(Arc::new(unsafe { AsyncFd::register(master) }?))
 }
 
 pub(super) fn resize(term: &Terminal, cols: u16, rows: u16) -> io::Result<()> {

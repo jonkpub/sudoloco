@@ -171,6 +171,32 @@ test("FR-029 rejects invalid run and branch configuration", async () => {
   );
 });
 
+test("FR-029 rejects prototype-key paths in speculative writes and baselines", async () => {
+  const run = await createSpeculativeRun(baseline(), { runId: "run-proto" });
+  const branch = run.branch("a");
+  for (const path of [
+    "__proto__",
+    "constructor",
+    "prototype",
+    "src/__proto__",
+    "src/constructor",
+  ]) {
+    throwsProblem(() => branch.writeFile(path, { polluted: true }), 400, /path/i);
+  }
+  assert.equal(Object.hasOwn(branch.workspace.files, "__proto__"), false);
+  assert.equal(Object.getPrototypeOf(branch.workspace.files), Object.prototype);
+  assert.equal(branch.workspace.files.polluted, undefined);
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+
+  await assert.rejects(() =>
+    createSpeculativeRun(
+      { files: { ["__proto__"]: "x" } },
+      { runId: "run-bad-baseline" },
+    ),
+  );
+});
+
 test("FR-029 selects a winner, retires losers and blocks all loser writes/side effects", async () => {
   const run = await createSpeculativeRun(baseline(), { runId: "run-1" });
   const branchA = run.branch("a");

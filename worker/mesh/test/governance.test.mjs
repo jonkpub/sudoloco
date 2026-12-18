@@ -241,11 +241,16 @@ test("FR-038: grants expire at expiresAt and lose access immediately", () => {
 
 test("FR-038: audit entries are scoped per resource and isolated across members", () => {
   const acl = org();
-  grant(acl);
+  grant(acl, { permissions: ["read", "write", "audit.read"] });
   grant(acl, {
     memberId: "bob",
     resourceId: "resource-b",
-    permissions: ["read"],
+    permissions: ["read", "audit.read"],
+  });
+  grant(acl, {
+    memberId: "carol",
+    resourceId: "resource-a",
+    permissions: ["write"],
   });
   recordScopedAudit(acl, {
     memberId: "alice",
@@ -316,6 +321,16 @@ test("FR-038: audit entries are scoped per resource and isolated across members"
       now: NOW + 10,
     }).map((entry) => entry.action),
     ["attempted-read-b", "read-b"],
+  );
+  // A grant without audit.read (including read/write access) cannot list audit.
+  assert.deepEqual(
+    listScopedAudit(acl, {
+      requesterId: "carol",
+      resourceId: "resource-a",
+      isOwner: false,
+      now: NOW + 10,
+    }),
+    [],
   );
   // Owner sees each resource's entries and is not limited by grants.
   assert.deepEqual(
@@ -776,4 +791,92 @@ test("FR-039: invalid or tampered updates preserve the pinned active bundle atom
   assert.equal(fresh.history.length, 2);
   assert.equal(fresh.history[0].version, "1.0.0");
   assert.equal(fresh.history[1].version, "2.0.0");
+});
+
+test("FR-039: unpinned bundles reject version and policyRevision downgrades", async () => {
+  const store = makeStore();
+  const v2 = makeBundle({ version: "2.0.0", policyRevision: "rev-2" });
+  const loaded = await verifyAndLoadBundle(store, {
+    bundle: v2,
+    signature: signBundle(v2),
+    now: NOW,
+  });
+  assert.equal(loaded.ok, true);
+  const activeBefore = store.active;
+  const digestBefore = store.activeDigest;
+  const historyBefore = store.history.length;
+
+  const olderVersion = makeBundle({
+    version: "1.9.0",
+    policyRevision: "rev-3",
+    rules: [{ decision: "deny", reason: "downgrade" }],
+  });
+  const versionDowngrade = await verifyAndLoadBundle(store, {
+    bundle: olderVersion,
+    signature: signBundle(olderVersion),
+    now: NOW + 1,
+  });
+  assert.equal(versionDowngrade.ok, false);
+  assert.equal(versionDowngrade.reason, "version-downgrade");
+
+  const olderRevision = makeBundle({
+    version: "3.0.0",
+    policyRevision: "rev-1",
+    rules: [{ decision: "deny", reason: "downgrade" }],
+  });
+  const revisionDowngrade = await verifyAndLoadBundle(store, {
+    bundle: olderRevision,
+    signature: signBundle(olderRevision),
+    now: NOW + 2,
+  });
+  assert.equal(revisionDowngrade.ok, false);
+  assert.equal(revisionDowngrade.reason, "policy-revision-downgrade");
+  assert.equal(store.active, activeBefore);
+  assert.equal(store.activeDigest, digestBefore);
+  assert.equal(store.active.version, "2.0.0");
+  assert.equal(store.active.policyRevision, "rev-2");
+  assert.equal(store.history.length, historyBefore);
+
+  // Numeric versions compare numerically rather than as strings.
+  const numeric = makeStore();
+  const numericV10 = makeBundle({ version: 10, policyRevision: 10 });
+  assert.equal(
+    (
+      await verifyAndLoadBundle(numeric, {
+        bundle: numericV10,
+        signature: signBundle(numericV10),
+        now: NOW,
+      })
+    ).ok,
+    true,
+  );
+  const numericV9 = makeBundle({ version: 9, policyRevision: 11 });
+  const numericDowngrade = await verifyAndLoadBundle(numeric, {
+    bundle: numericV9,
+    signature: signBundle(numericV9),
+    now: NOW + 1,
+  });
+  assert.equal(numericDowngrade.ok, false);
+  assert.equal(numericDowngrade.reason, "version-downgrade");
+
+  // A valid higher version/revision still advances the active policy.
+  const v4 = makeBundle({ version: "4.0.0", policyRevision: "rev-4" });
+  const upgrade = await verifyAndLoadBundle(store, {
+    bundle: v4,
+    signature: signBundle(v4),
+    now: NOW + 3,
+  });
+  assert.equal(upgrade.ok, true);
+  assert.equal(store.active.version, "4.0.0");
+
+  // An explicit pin allows loading the pinned version even when older.
+  pinVersion(store, "1.9.0");
+  const pinnedOlder = await verifyAndLoadBundle(store, {
+    bundle: olderVersion,
+    signature: signBundle(olderVersion),
+    now: NOW + 4,
+  });
+  assert.equal(pinnedOlder.ok, true);
+  assert.equal(store.active.version, "1.9.0");
+  assert.equal(store.active.policyRevision, "rev-3");
 });

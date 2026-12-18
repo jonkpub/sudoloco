@@ -3296,7 +3296,7 @@ fn kb(bytes: usize) -> String {
 mod tests {
     use super::*;
     use crate::state::{SCENES, sample};
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
     const W: f32 = VIEW_W;
     const H: f32 = VIEW_H;
@@ -4209,6 +4209,77 @@ mod tests {
             assert_eq!(rt.state.prefs_pane, crate::state::PrefsPane::List);
             assert!(rt.presented("prefs-list").is_some());
         }
+    }
+
+    #[test]
+    fn reduced_motion_renders_the_settled_notice_without_animation_frames() {
+        fn with_notice(elapsed_ms: u64) -> App {
+            let mut s = sample();
+            s.show_toast("Reduced motion check");
+            s.toast.as_mut().unwrap().elapsed = std::time::Duration::from_millis(elapsed_ms);
+            s
+        }
+        let toast = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("toast"))
+                .expect("the floating notice is mounted")
+        };
+
+        let mut animated = Runtime::new(with_notice(0), view, (393., 852.), Env::new(true, 2.0));
+        animated.frame(0.0);
+        assert!(!animated.reduced_motion());
+        assert!(toast(&animated).opacity < 0.01, "the notice starts faded out");
+
+        let mut settled = Runtime::new(with_notice(1000), view, (393., 852.), Env::new(true, 2.0));
+        settled.frame(0.0);
+        let settled_toast = toast(&settled);
+        assert!(settled_toast.opacity > 0.99, "the animated notice settles");
+
+        let mut reduced = Runtime::new(with_notice(0), view, (393., 852.), Env::new(true, 2.0));
+        reduced.set_system_reduced_motion(true);
+        reduced.frame(0.0);
+        assert!(reduced.reduced_motion());
+        let immediate = toast(&reduced);
+        assert!(
+            (immediate.opacity - 1.0).abs() < 0.001,
+            "reduced motion skips the entrance fade: {}",
+            immediate.opacity
+        );
+        assert!(
+            (immediate.rect[1] - settled_toast.rect[1]).abs() < 0.5,
+            "reduced motion lands on the settled notice position"
+        );
+    }
+
+    #[test]
+    fn shell_command_input_is_reachable_by_tab_and_submits_on_return() {
+        let mut rt = settled(Some("shell"));
+        let focused_input = |rt: &Runtime<App>| {
+            rt.elements().iter().any(|e| {
+                e.focused
+                    && e.key.as_deref() == Some("input")
+                    && e.path.contains("/shell-cmd-input/")
+            })
+        };
+        for _ in 0..40 {
+            if focused_input(&rt) {
+                break;
+            }
+            rt.key(KeyEvent { key: Key::Tab, mods: Mods::default() });
+            rt.frame(0.0);
+        }
+        assert!(focused_input(&rt), "Tab reaches the command input");
+        for ch in "uname -a".chars() {
+            rt.key(KeyEvent { key: Key::Text(ch.to_string()), mods: Mods::default() });
+            rt.frame(0.0);
+        }
+        assert_eq!(rt.state.shell.input.text, "uname -a");
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        rt.frame(0.0);
+        assert!(rt.state.shell.input.text.is_empty(), "Return submits and clears the field");
+        assert!(rt.state.shell.lines.iter().any(|l| l.text == "$ uname -a"));
+        assert!(!rt.state.shell.running);
     }
 
     #[test]

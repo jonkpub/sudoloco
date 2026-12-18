@@ -8,6 +8,10 @@ publish = false
 [lib]
 crate-type = ["staticlib", "rlib"]
 
-[dependencies]
+[target.'cfg(target_os = "ios")'.dependencies]
+sudo-touch-app = { path = "../crates/app" }
+rune = { workspace = true, default-features = true }
+
+[dev-dependencies]
 sudo-touch-app = { path = "../crates/app" }
 rune = { workspace = true, default-features = true }

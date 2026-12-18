@@ -258,6 +258,14 @@
       "scope": "Linux (fin) · Rust 344/344 · Hub 74/74 · Mesh+workerd 146/146",
       "evidence": "Wave 4 completed the final three planned requirements: FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), plus Anomaly PsychoScript parity validator (policy 25/25) and sudo-touchd dead_code cleanup (0 warnings). Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, blanket display.revoke permanence, attached-viewer requirement for desktop input leases, workspace-store deleteFile usage & text size cap, fail-closed selectEligibleNode status check, and full stage.mjs module staging) and re-verified 146/146 mesh + 74/74 hub + 344/344 Rust tests.",
       "accept": "Push wip/local-snapshot PR, deploy updated Workers, add WASM/PWA CI release job and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave6-anomaly-hardening",
+      "title": "Anomaly PsychoScript VM parity, Rune headless tests, mesh routing and CI gate",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 346/346 (0 warnings) · Hub 74/74 · Mesh+workerd 157/157",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers guided by anomaly-stack and rune-blood-web skills implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation in worker/mesh/src/policy.mjs with worker/mesh/volumes/package-lock.json (policy.test.mjs 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no in crates/app/web/index.html, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit-permission/prototype-key hardening (worker/mesh 157/157 including workerd); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Hub and Mesh Workers on Cloudflare and complete physical iPhone pairing (FR-011)."
     }
   ],
   "requirements": [
@@ -751,6 +759,21 @@
   ],
   "changes": [
     {
+      "id": "20261217-191719",
+      "at": "2026-12-17T19:17:19-05:00",
+      "title": "Wave 6 complete: Anomaly PsychoScript VM parity, Rune headless tests, mesh routing & CI gate (577/577 passing)",
+      "note": "Guided by anomaly-stack and rune-blood-web skills, 4 parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation + lockfile (policy 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit/prototype hardening (mesh+workerd 157/157); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build. Hub worker 74/74. Grand total: 577/577 passing, 0 warnings, 0 failures.",
+      "refs": [
+        "checks/wave6-anomaly-hardening",
+        "goals/FR-008",
+        "goals/FR-009",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-039",
+        "goals/FR-040"
+      ]
+    },
+    {
       "id": "20261217-185527",
       "at": "2026-12-17T18:55:27-05:00",
       "title": "Waves 4 & 5 complete: all 40/40 FRs active, Anomaly stack audited, 564 tests passing",
@@ -937,5 +960,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T18:55:27-05:00"
+  "publishedAt": "2026-12-17T19:17:19-05:00"
 }

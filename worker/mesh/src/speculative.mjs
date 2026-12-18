@@ -65,6 +65,11 @@ function normalizeRelativePath(value) {
   for (const part of value.split("/")) {
     if (part === "" || part === ".") continue;
     check(part !== "..", 400, "Invalid branch path");
+    check(
+      part !== "__proto__" && part !== "constructor" && part !== "prototype",
+      400,
+      "Invalid branch path",
+    );
     segments.push(part);
   }
   check(segments.length > 0, 400, "Invalid branch path");
@@ -494,7 +499,14 @@ function isIdentityFilePath(path) {
   const base = segments[segments.length - 1];
   if (base === ".env" || base.startsWith(".env.")) return true;
   if (segments.includes(".ssh")) return true;
-  if (base.startsWith("id_ed25519") || base.startsWith("id_rsa")) return true;
+  if (
+    base.startsWith("id_ed25519") ||
+    base.startsWith("id_rsa") ||
+    base.startsWith("id_ecdsa") ||
+    base.startsWith("id_dsa")
+  )
+    return true;
+  if (base === ".netrc" || base === ".git-credentials") return true;
   if (base.endsWith(".pem") || base.endsWith(".key")) return true;
   if (base.includes("token") || base.includes("secret")) return true;
   if (lower.includes(".sudoloco/identity")) return true;

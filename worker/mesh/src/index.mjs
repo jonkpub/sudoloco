@@ -28,6 +28,19 @@ import {
 } from "./graph.mjs";
 import { exportRedactedHistory } from "./history.mjs";
 import { sliceProgressEvents } from "./planner.mjs";
+import {
+  createMeshTopologyTracker,
+  issueAttestationChallenge,
+  registerLink,
+  revokeLink,
+  snapshotTopology,
+  verifyHardwareAttestation,
+} from "./attestation.mjs";
+import { approveBudgetIncrease, createBudgetLedger } from "./budgets.mjs";
+import {
+  createPolicyBundleStore,
+  verifyAndLoadBundle,
+} from "./governance.mjs";
 
 import { digest, receipt, signature, same } from "./crypto.mjs";
 import {
@@ -41,6 +54,93 @@ import {
   authorizeResponse,
 } from "./transfers.mjs";
 const registry = (env) => env.REGISTRY.getByName("workspace");
+
+function policyPublishers(env) {
+  const raw = env.MESH_POLICY_PUBLISHERS ?? env.MESH_TRUSTED_PUBLISHERS;
+  if (raw === undefined || raw === null) return {};
+  if (raw instanceof Map) return raw;
+  if (typeof raw === "string") {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      check(false, 503, "Invalid policy publishers configuration");
+    }
+    return parsed;
+  }
+  return raw;
+}
+
+function policyFailureStatus(reason) {
+  if (reason === "bundle-too-large") return 413;
+  if (
+    reason === "version-pinned" ||
+    reason === "version-downgrade" ||
+    reason === "policy-revision-downgrade"
+  )
+    return 409;
+  if (
+    reason === "untrusted-publisher" ||
+    reason === "invalid-signature"
+  )
+    return 403;
+  return 400;
+}
+
+function nodeHardwareConfig(env, nodeId) {
+  const raw = env.MESH_HARDWARE_KEYS;
+  if (raw === undefined || raw === null) return {};
+  let config;
+  try {
+    config = typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch {
+    return {};
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config))
+    return {};
+  const entry = config[nodeId];
+  if (typeof entry === "string") return { trustedHardwareKeyHex: entry };
+  if (entry && typeof entry === "object" && !Array.isArray(entry))
+    return {
+      trustedHardwareKeyHex:
+        entry.trustedHardwareKeyHex ?? entry.publicKey ?? entry.key,
+      approvedMeasurements:
+        entry.approvedMeasurements ?? entry.measurements,
+    };
+  return {};
+}
+
+function freezeValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Object.isFrozen(value)) return value;
+  for (const key of Object.keys(value)) freezeValue(value[key]);
+  return Object.freeze(value);
+}
+
+function parseChallengeQuote(quote) {
+  let value = quote;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      check(false, 400, "Invalid attestation quote");
+    }
+  }
+  if (Array.isArray(value)) {
+    check(
+      value.length === 7 && value[0] === "sudoloco-attest-v1",
+      400,
+      "Invalid attestation quote",
+    );
+    return { nodeId: value[1], challengeNonce: value[2] };
+  }
+  check(
+    value && typeof value === "object" && !Array.isArray(value),
+    400,
+    "Invalid attestation quote",
+  );
+  return { nodeId: value.nodeId, challengeNonce: value.challengeNonce };
+}
 function workers(env) {
   if (!env.MESH_WORKERS) return {};
   let services;
@@ -114,7 +214,234 @@ export class NodeRegistryDO extends DurableObject {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY, revision INTEGER, stamp INTEGER, data TEXT)",
     );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS topology_links (link_id TEXT PRIMARY KEY, data TEXT)",
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS attest_challenges (nonce TEXT PRIMARY KEY, node TEXT, issued_at INTEGER, expires_at INTEGER, used INTEGER DEFAULT 0)",
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS attest_nonces (nonce TEXT PRIMARY KEY, consumed_at INTEGER)",
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS attestations (node TEXT PRIMARY KEY, data TEXT)",
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS policy_store (id INTEGER PRIMARY KEY, data TEXT)",
+    );
     installNodes(this.sql);
+    this.topology = createMeshTopologyTracker();
+    for (const row of this.sql.exec("SELECT data FROM topology_links").toArray()) {
+      const link = JSON.parse(row.data);
+      this.topology.links.set(link.linkId, link);
+    }
+    this.policy = createPolicyBundleStore({
+      trustedPublishers: policyPublishers(env),
+    });
+    const policyRow = this.sql
+      .exec("SELECT data FROM policy_store WHERE id=1")
+      .toArray()[0];
+    if (policyRow) {
+      const saved = JSON.parse(policyRow.data);
+      if (saved && typeof saved === "object") {
+        this.policy.active = saved.active ? freezeValue(saved.active) : null;
+        this.policy.activeSignature = saved.activeSignature ?? null;
+        this.policy.activeDigest = saved.activeDigest ?? null;
+        this.policy.loadedAt = saved.loadedAt ?? null;
+        this.policy.pinnedVersion = saved.pinnedVersion ?? null;
+        this.policy.history = Array.isArray(saved.history) ? saved.history : [];
+      }
+    }
+  }
+  meshTopology() {
+    return {
+      data: snapshotTopology(
+        this.topology,
+        this.listNodes().nodes,
+        Date.now(),
+      ),
+    };
+  }
+  meshLinkRegister(data) {
+    try {
+      const link = registerLink(this.topology, data);
+      const stored = this.topology.links.get(link.linkId);
+      this.sql.exec(
+        "INSERT OR REPLACE INTO topology_links VALUES(?,?)",
+        link.linkId,
+        JSON.stringify(stored),
+      );
+      return { data: link };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
+  }
+  meshLinkRevoke(linkId, options) {
+    try {
+      const link = revokeLink(this.topology, linkId, options);
+      const stored = this.topology.links.get(linkId);
+      this.sql.exec(
+        "INSERT OR REPLACE INTO topology_links VALUES(?,?)",
+        linkId,
+        JSON.stringify(stored),
+      );
+      return { data: link };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
+  }
+  attestChallenge(nodeId, data) {
+    try {
+      check(validId(nodeId), 400, "Invalid node ID");
+      check(
+        data === undefined ||
+          (data && typeof data === "object" && !Array.isArray(data)),
+        400,
+        "Invalid attestation challenge request",
+      );
+      const ttlMs = data?.ttlMs ?? 30_000;
+      const challenge = issueAttestationChallenge({
+        nodeId,
+        ttlMs,
+        now: Date.now(),
+      });
+      this.sql.exec(
+        "INSERT INTO attest_challenges VALUES(?,?,?,?,0)",
+        challenge.challengeNonce,
+        nodeId,
+        challenge.issuedAt,
+        challenge.expiresAt,
+      );
+      return { data: challenge };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
+  }
+  async attest(nodeId, data) {
+    try {
+      check(validId(nodeId), 400, "Invalid node ID");
+      check(
+        data && typeof data === "object" && !Array.isArray(data),
+        400,
+        "Invalid attestation request",
+      );
+      const binding = parseChallengeQuote(data.quote);
+      check(binding.nodeId === nodeId, 403, "Attestation node mismatch");
+      check(
+        typeof binding.challengeNonce === "string" &&
+          binding.challengeNonce.length >= 1 &&
+          binding.challengeNonce.length <= 128,
+        400,
+        "Invalid attestation challenge",
+      );
+      const challenge = this.sql
+        .exec(
+          "SELECT * FROM attest_challenges WHERE nonce=?",
+          binding.challengeNonce,
+        )
+        .toArray()[0];
+      check(
+        challenge && challenge.node === nodeId,
+        401,
+        "Unknown attestation challenge",
+      );
+      check(!challenge.used, 409, "Attestation challenge already used");
+      const now = Date.now();
+      check(now < challenge.expires_at, 401, "Attestation challenge expired");
+      const consumedNonces = new Set(
+        this.sql
+          .exec("SELECT nonce FROM attest_nonces")
+          .toArray()
+          .map((row) => row.nonce),
+      );
+      const config = nodeHardwareConfig(this.env, nodeId);
+      const verified = await verifyHardwareAttestation({
+        quote: data.quote,
+        signature: data.signature,
+        trustedHardwareKeyHex:
+          data.trustedHardwareKeyHex ??
+          data.hardwareKeyHex ??
+          data.hardwarePublicKey ??
+          config.trustedHardwareKeyHex,
+        expectedChallenge: {
+          nodeId: challenge.node,
+          challengeNonce: challenge.nonce,
+          expiresAt: challenge.expires_at,
+        },
+        approvedMeasurements:
+          data.approvedMeasurements ??
+          data.measurements ??
+          config.approvedMeasurements,
+        consumedNonces,
+        now,
+      });
+      this.sql.exec(
+        "INSERT OR IGNORE INTO attest_nonces VALUES(?,?)",
+        binding.challengeNonce,
+        now,
+      );
+      this.sql.exec(
+        "UPDATE attest_challenges SET used=1 WHERE nonce=?",
+        binding.challengeNonce,
+      );
+      this.sql.exec(
+        "INSERT OR REPLACE INTO attestations VALUES(?,?)",
+        nodeId,
+        JSON.stringify({ ...verified, verifiedAt: now }),
+      );
+      this.sql.exec(
+        "DELETE FROM attest_challenges WHERE expires_at < ?",
+        now - 86_400_000,
+      );
+      return { data: verified };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
+  }
+  policyBundles() {
+    const store = this.policy;
+    return {
+      data: {
+        active: store.active,
+        activeSignature: store.activeSignature,
+        activeDigest: store.activeDigest,
+        loadedAt: store.loadedAt,
+        pinnedVersion: store.pinnedVersion,
+        history: store.history,
+        bundles: store.history,
+      },
+    };
+  }
+  async policyLoad(request) {
+    try {
+      const result = await verifyAndLoadBundle(this.policy, request);
+      if (!result.ok)
+        return {
+          status: policyFailureStatus(result.reason),
+          error: result.reason,
+          reason: result.reason,
+        };
+      const store = this.policy;
+      this.sql.exec(
+        "INSERT OR REPLACE INTO policy_store VALUES(1,?)",
+        JSON.stringify({
+          active: store.active,
+          activeSignature: store.activeSignature,
+          activeDigest: store.activeDigest,
+          loadedAt: store.loadedAt,
+          pinnedVersion: store.pinnedVersion,
+          history: store.history,
+        }),
+      );
+      return { data: result };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
   }
   async reviewAuth(command) {
     return reviewAuth(this.ctx, command);
@@ -262,7 +589,33 @@ export class CoordinatorDO extends DurableObject {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS graph (id INTEGER PRIMARY KEY, data TEXT, projected INTEGER DEFAULT 0)",
     );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS budgets (id INTEGER PRIMARY KEY, data TEXT)",
+    );
     setupTransfers(this.sql);
+  }
+  readBudget(workflowId) {
+    const current = this.current();
+    check(current.w.id === workflowId, 404, "Unknown workflow");
+    const row = this.sql
+      .exec("SELECT data FROM budgets WHERE id=1")
+      .toArray()[0];
+    if (row) {
+      const ledger = JSON.parse(row.data);
+      if (ledger.workflowId === workflowId) return ledger;
+    }
+    const ledger = createBudgetLedger({
+      workflowId,
+      maxSpend: 0,
+      maxCpuMinutes: 0,
+      maxTasks: 32,
+      allowPaidFallback: false,
+    });
+    this.sql.exec(
+      "INSERT OR REPLACE INTO budgets VALUES(1,?)",
+      JSON.stringify(ledger),
+    );
+    return ledger;
   }
   current() {
     const row = this.sql.exec("SELECT * FROM graph").toArray()[0];
@@ -291,6 +644,23 @@ export class CoordinatorDO extends DurableObject {
           Object.keys(workers(this.env)),
           command.verifiedAgent,
         );
+        if (body?.budget !== undefined) {
+          check(
+            body.budget &&
+              typeof body.budget === "object" &&
+              !Array.isArray(body.budget),
+            400,
+            "Invalid workflow budget",
+          );
+          const ledger = createBudgetLedger({
+            ...body.budget,
+            workflowId: id,
+          });
+          this.sql.exec(
+            "INSERT OR REPLACE INTO budgets VALUES(1,?)",
+            JSON.stringify(ledger),
+          );
+        }
       } else {
         ({ w, projected } = this.current());
         revision = w.revision;
@@ -461,6 +831,18 @@ export class CoordinatorDO extends DurableObject {
   async dispatch(command) {
     try {
       const { node, body, id, op } = command;
+      if (op === "budget") {
+        return { data: this.readBudget(id) };
+      }
+      if (op === "budget-approve") {
+        const ledger = this.readBudget(id);
+        approveBudgetIncrease(ledger, { ...body, actor: command.actor });
+        this.sql.exec(
+          "UPDATE budgets SET data=? WHERE id=1",
+          JSON.stringify(ledger),
+        );
+        return { data: ledger };
+      }
       if (op === "complete") {
         const t = active(this.current().w, node, body.grant, Date.now());
         check((t.executor ?? "pull") === "pull", 403, "Invalid executor");
@@ -573,6 +955,10 @@ async function json(request) {
     if (e instanceof Problem) throw e;
     throw new Problem(400, "Invalid JSON");
   }
+}
+async function optionalJson(request) {
+  if (!request.body) return {};
+  return json(request);
 }
 const reply = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -703,16 +1089,28 @@ async function api(request, env, path) {
   const nodeRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/(claim|complete|cancel-ack)$/);
   const nodeCheckinRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/checkin$/);
   const nodeRevokeRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/revoke$/);
+  const nodeAttestChallengeRoute = path.match(
+    /^\/v1\/nodes\/([\w-]+)\/attest-challenge$/,
+  );
+  const nodeAttestRoute = path.match(/^\/v1\/nodes\/([\w-]+)\/attest$/);
+  const meshLinkRevokeRoute = path.match(
+    /^\/v1\/mesh\/links\/([\w-]+)\/revoke$/,
+  );
   const transferRoute = path.match(
     /^\/v1\/workflows\/([\w-]+)\/transfers(?:\/([\w-]+)\/(approve|deny|revoke))?$/,
   );
   const relayRoute = path.match(
     /^\/v1\/nodes\/([\w-]+)\/transfer\/(offer|upload|claim|receipt)$/,
   );
+  const workerServices = workers(env);
   const staticNodeIds = [
     ...Object.keys(credentials),
-    ...Object.keys(workers(env)),
+    ...Object.keys(workerServices),
   ];
+  const nodeAuthenticated = (node) =>
+    actor !== null ||
+    (Object.hasOwn(credentials, node) && same(token, credentials[node])) ||
+    (Object.hasOwn(workerServices, node) && same(token, workerServices[node].key));
   if (post && path === "/v1/nodes/invite") {
     check(actor === "owner", 403, "Owner required");
     const res = await registry(env).nodeInvite(await json(request), staticNodeIds);
@@ -753,6 +1151,39 @@ async function api(request, env, path) {
   if (post && nodeRevokeRoute) {
     check(actor === "owner", 403, "Owner required");
     const res = await registry(env).nodeRevoke(nodeRevokeRoute[1]);
+    return res.error ? reply({ error: res.error }, res.status) : reply(res.data, 200);
+  }
+  if (post && (nodeAttestChallengeRoute || nodeAttestRoute)) {
+    const node = (nodeAttestChallengeRoute ?? nodeAttestRoute)[1];
+    check(nodeAuthenticated(node), 401, "Node authentication required");
+    const url = new URL(request.url);
+    check(
+      !url.search &&
+        (url.protocol === "https:" ||
+          ["127.0.0.1", "localhost"].includes(url.hostname)),
+      403,
+      "Secure origin required",
+    );
+    const body = await optionalJson(request);
+    const res = nodeAttestChallengeRoute
+      ? registry(env).attestChallenge(node, body)
+      : await registry(env).attest(node, body);
+    return res.error ? reply({ error: res.error }, res.status) : reply(res.data, 200);
+  }
+  if (post && path === "/v1/mesh/links") {
+    check(actor, 401, "Authentication required");
+    check(actor === "owner", 403, "Owner required");
+    const res = await registry(env).meshLinkRegister(await json(request));
+    return res.error ? reply({ error: res.error }, res.status) : reply(res.data, 201);
+  }
+  if (post && meshLinkRevokeRoute) {
+    check(actor, 401, "Authentication required");
+    check(actor === "owner", 403, "Owner required");
+    await optionalJson(request);
+    const res = await registry(env).meshLinkRevoke(
+      meshLinkRevokeRoute[1],
+      { actor, at: Date.now() },
+    );
     return res.error ? reply({ error: res.error }, res.status) : reply(res.data, 200);
   }
   if (post && path === "/v1/nodes/select") {
@@ -796,6 +1227,31 @@ async function api(request, env, path) {
     check(actor, 401, "Authentication required");
     if (get && path === "/v1/nodes")
       return reply(await registry(env).listNodes());
+    if (get && path === "/v1/mesh/topology")
+      return reply((await registry(env).meshTopology()).data);
+    if (path === "/v1/policy/bundles") {
+      if (get) return reply((await registry(env).policyBundles()).data);
+      check(post, 405, "Unsupported method");
+      check(actor === "owner", 403, "Owner required");
+      let body = verifiedBody ?? (await json(request));
+      if (
+        body &&
+        typeof body === "object" &&
+        !Object.hasOwn(body, "bundle") &&
+        body.signature !== undefined &&
+        body.publisherId !== undefined
+      ) {
+        const { signature, ...bundle } = body;
+        body = { bundle, signature };
+      }
+      const res = await registry(env).policyLoad(body);
+      return res.error
+        ? reply(
+            { ok: false, error: res.error, reason: res.reason },
+            res.status,
+          )
+        : reply(res.data, 200);
+    }
     if (get && path === "/v1/workflows")
       return reply(await registry(env).list());
     if (post && path === "/v1/workflows") {
@@ -831,10 +1287,26 @@ async function api(request, env, path) {
         enrolledNodes,
       };
     } else {
+      const budgetRoute = path.match(
+        /^\/v1\/workflows\/([\w-]+)\/budget(?:\/(approve))?$/,
+      );
       const wfSub = path.match(
         /^\/v1\/workflows\/([\w-]+)\/(history|progress|cancellations)$/,
       );
-      if (get && wfSub) {
+      if (budgetRoute) {
+        const [, id, approve] = budgetRoute;
+        check(
+          (get && !approve) || (post && approve),
+          405,
+          "Unsupported request",
+        );
+        if (get) {
+          command = { op: "budget", id };
+        } else {
+          const body = verifiedBody ?? (await optionalJson(request));
+          command = { op: "budget-approve", id, actor, body };
+        }
+      } else if (get && wfSub) {
         const [, id, sub] = wfSub;
         const url = new URL(request.url);
         const query =

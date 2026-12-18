@@ -3,9 +3,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+  timingSafeEqual,
+} from "node:crypto";
 import { registerHooks } from "node:module";
 import { verifyHistoryChain } from "../src/history.mjs";
+import { canonicalBundleJson } from "../src/governance.mjs";
 
 if (typeof crypto.subtle.timingSafeEqual !== "function") {
   crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
@@ -67,13 +73,14 @@ function makeCtx(t) {
   };
 }
 
-function createEnv(t) {
+function createEnv(t, extraEnv = {}) {
   const ownerKey = randomBytes(32).toString("hex");
   const pullKey = randomBytes(32).toString("hex");
   const coordinators = new Map();
   const tasks = new Map();
   let registryDo;
   const env = {
+    ...extraEnv,
     MESH_OWNER: ownerKey,
     MESH_NODES: JSON.stringify({ laptop: pullKey }),
     ASSETS: {
@@ -118,7 +125,7 @@ function call(env, path, { method = "GET", token, body } = {}) {
   );
 }
 
-async function createWorkflow(env, ownerKey) {
+async function createWorkflow(env, ownerKey, extra = {}) {
   const res = await call(env, "/v1/workflows", {
     method: "POST",
     token: ownerKey,
@@ -135,6 +142,7 @@ async function createWorkflow(env, ownerKey) {
           approval: true,
         },
       ],
+      ...extra,
     },
   });
   assert.equal(res.status, 201, await res.clone().text());
@@ -395,4 +403,376 @@ test("router integration: missing or wrong bearer token gets 401 on history, pro
       assert.ok(payload.error.length > 0);
     }
   }
+});
+
+test("router integration: mesh topology, link registration and revocation", async (t) => {
+  const { env, ownerKey } = createEnv(t);
+  const unauthenticated = await call(env, "/v1/mesh/topology");
+  assert.equal(unauthenticated.status, 401);
+
+  const initialRes = await call(env, "/v1/mesh/topology", { token: ownerKey });
+  assert.equal(initialRes.status, 200, await initialRes.clone().text());
+  const initial = await initialRes.json();
+  assert.ok(initial.nodes.some((node) => node.id === "laptop"));
+  assert.deepEqual(initial.links, []);
+  assert.deepEqual(initial.activeLinks, []);
+
+  const expiresAt = Date.now() + 60_000;
+  const registerRes = await call(env, "/v1/mesh/links", {
+    method: "POST",
+    token: ownerKey,
+    body: {
+      linkId: "link-1",
+      sourceNode: "laptop",
+      targetNode: "gpu-node",
+      purpose: "stream model output",
+      progress: 25,
+      expiresAt,
+      grantId: "grant-1",
+      token: "RAW_SECRET_TOKEN",
+    },
+  });
+  assert.equal(registerRes.status, 201, await registerRes.clone().text());
+  const link = await registerRes.json();
+  assert.equal(link.linkId, "link-1");
+  assert.equal(link.status, "active");
+  assert.equal(JSON.stringify(link).includes("RAW_SECRET_TOKEN"), false);
+
+  const withLink = await (
+    await call(env, "/v1/mesh/topology", { token: ownerKey })
+  ).json();
+  assert.equal(withLink.activeLinks.length, 1);
+  assert.equal(withLink.links[0].progress, 25);
+  assert.equal(JSON.stringify(withLink).includes("RAW_SECRET_TOKEN"), false);
+
+  const revokeUnauthenticated = await call(
+    env,
+    "/v1/mesh/links/link-1/revoke",
+    { method: "POST", body: {} },
+  );
+  assert.equal(revokeUnauthenticated.status, 401);
+
+  const revokeRes = await call(env, "/v1/mesh/links/link-1/revoke", {
+    method: "POST",
+    token: ownerKey,
+    body: { reason: "compromised" },
+  });
+  assert.equal(revokeRes.status, 200, await revokeRes.clone().text());
+  const revoked = await revokeRes.json();
+  assert.equal(revoked.status, "revoked");
+  assert.equal(revoked.revokedBy, "owner");
+
+  const after = await (
+    await call(env, "/v1/mesh/topology", { token: ownerKey })
+  ).json();
+  assert.equal(after.activeLinks.length, 0);
+  assert.equal(after.revokedLinks.length, 1);
+  assert.equal(after.revokedLinks[0].linkId, "link-1");
+
+  const missingRes = await call(env, "/v1/mesh/links/missing-link/revoke", {
+    method: "POST",
+    token: ownerKey,
+    body: {},
+  });
+  assert.equal(missingRes.status, 404);
+});
+
+test("router integration: hardware attestation challenge binding and replay fencing", async (t) => {
+  const { env, ownerKey, pullKey } = createEnv(t);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const trustedHardwareKeyHex = spki
+    .subarray(spki.length - 32)
+    .toString("hex");
+
+  const unauthenticated = await call(
+    env,
+    "/v1/nodes/laptop/attest-challenge",
+    { method: "POST", body: {} },
+  );
+  assert.equal(unauthenticated.status, 401);
+
+  const challengeRes = await call(
+    env,
+    "/v1/nodes/laptop/attest-challenge",
+    { method: "POST", token: pullKey, body: { ttlMs: 30_000 } },
+  );
+  assert.equal(challengeRes.status, 200, await challengeRes.clone().text());
+  const challenge = await challengeRes.json();
+  assert.equal(challenge.nodeId, "laptop");
+  assert.match(challenge.challengeNonce, /^[0-9a-f]{64}$/);
+  assert.ok(challenge.expiresAt > challenge.issuedAt);
+
+  const measurement = "sha256:" + "c".repeat(64);
+  const issuedAt = Date.now();
+  const expiresAt = issuedAt + 30_000;
+  const quote = {
+    nodeId: "laptop",
+    challengeNonce: challenge.challengeNonce,
+    measurement,
+    hardwareModel: "Secure Enclave / TPM 2.0",
+    issuedAt,
+    expiresAt,
+  };
+  const statement = JSON.stringify([
+    "sudoloco-attest-v1",
+    quote.nodeId,
+    quote.challengeNonce,
+    quote.measurement,
+    quote.hardwareModel,
+    quote.issuedAt,
+    quote.expiresAt,
+  ]);
+  const signature = sign(
+    null,
+    Buffer.from(statement),
+    privateKey,
+  ).toString("hex");
+  const attestBody = {
+    quote,
+    signature,
+    trustedHardwareKeyHex,
+    approvedMeasurements: [measurement],
+  };
+
+  // A structured challenge binds verification to the route node ID.
+  const wrongNodeRes = await call(env, "/v1/nodes/other-node/attest", {
+    method: "POST",
+    token: ownerKey,
+    body: attestBody,
+  });
+  assert.equal(wrongNodeRes.status, 403);
+
+  const attestRes = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: pullKey,
+    body: attestBody,
+  });
+  assert.equal(attestRes.status, 200, await attestRes.clone().text());
+  const verified = await attestRes.json();
+  assert.equal(verified.verified, true);
+  assert.equal(verified.nodeId, "laptop");
+  assert.equal(verified.measurement, measurement);
+  assert.equal(verified.challengeNonce, challenge.challengeNonce);
+
+  // Replaying the consumed challenge/quote is rejected.
+  const replayRes = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: pullKey,
+    body: attestBody,
+  });
+  assert.equal(replayRes.status, 409, await replayRes.clone().text());
+
+  // An unapproved measurement fails closed even with a valid signature.
+  const challenge2Res = await call(
+    env,
+    "/v1/nodes/laptop/attest-challenge",
+    { method: "POST", token: pullKey, body: {} },
+  );
+  assert.equal(challenge2Res.status, 200);
+  const challenge2 = await challenge2Res.json();
+  const quote2 = {
+    ...quote,
+    challengeNonce: challenge2.challengeNonce,
+    measurement: "sha256:unapproved",
+  };
+  const statement2 = JSON.stringify([
+    "sudoloco-attest-v1",
+    quote2.nodeId,
+    quote2.challengeNonce,
+    quote2.measurement,
+    quote2.hardwareModel,
+    quote2.issuedAt,
+    quote2.expiresAt,
+  ]);
+  const signature2 = sign(
+    null,
+    Buffer.from(statement2),
+    privateKey,
+  ).toString("hex");
+  const unapprovedRes = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: pullKey,
+    body: {
+      quote: quote2,
+      signature: signature2,
+      trustedHardwareKeyHex,
+      approvedMeasurements: [measurement],
+    },
+  });
+  assert.equal(unapprovedRes.status, 403);
+});
+
+test("router integration: workflow budget read and revision-bound approval", async (t) => {
+  const { env, ownerKey } = createEnv(t);
+  const created = await createWorkflow(env, ownerKey, {
+    budget: { maxSpend: 10, maxTasks: 4, maxCpuMinutes: 10 },
+  });
+  const workflowId = created.id;
+
+  const missingAuth = await call(env, `/v1/workflows/${workflowId}/budget`);
+  assert.equal(missingAuth.status, 401);
+
+  const budgetRes = await call(
+    env,
+    `/v1/workflows/${workflowId}/budget`,
+    { token: ownerKey },
+  );
+  assert.equal(budgetRes.status, 200, await budgetRes.clone().text());
+  const budget = await budgetRes.json();
+  assert.equal(budget.workflowId, workflowId);
+  assert.equal(budget.maxSpend, 10);
+  assert.equal(budget.maxTasks, 4);
+  assert.equal(budget.maxCpuMinutes, 10);
+  assert.equal(budget.spent, 0);
+  assert.equal(budget.revision, 0);
+
+  const approveRes = await call(
+    env,
+    `/v1/workflows/${workflowId}/budget/approve`,
+    {
+      method: "POST",
+      token: ownerKey,
+      body: { newMaxSpend: 20, revision: 0 },
+    },
+  );
+  assert.equal(approveRes.status, 200, await approveRes.clone().text());
+  const approved = await approveRes.json();
+  assert.equal(approved.maxSpend, 20);
+  assert.equal(approved.revision, 1);
+  assert.equal(approved.approvals.length, 1);
+  assert.equal(approved.approvals[0].actor, "owner");
+  assert.equal(approved.approvals[0].priorMaxSpend, 10);
+  assert.equal(approved.approvals[0].newMaxSpend, 20);
+
+  const staleRes = await call(
+    env,
+    `/v1/workflows/${workflowId}/budget/approve`,
+    {
+      method: "POST",
+      token: ownerKey,
+      body: { newMaxSpend: 30, revision: 0 },
+    },
+  );
+  assert.equal(staleRes.status, 409);
+
+  const wrongMethod = await call(
+    env,
+    `/v1/workflows/${workflowId}/budget`,
+    { method: "POST", token: ownerKey, body: {} },
+  );
+  assert.equal(wrongMethod.status, 405);
+
+  // Workflows created without an explicit budget get a bounded default ledger.
+  const plain = await createWorkflow(env, ownerKey);
+  const defaultRes = await call(env, `/v1/workflows/${plain.id}/budget`, {
+    token: ownerKey,
+  });
+  assert.equal(defaultRes.status, 200);
+  const defaultBudget = await defaultRes.json();
+  assert.equal(defaultBudget.workflowId, plain.id);
+  assert.equal(defaultBudget.maxSpend, 0);
+  assert.equal(defaultBudget.revision, 0);
+});
+
+test("router integration: signed policy bundle load, readback and downgrade rejection", async (t) => {
+  const publisher = generateKeyPairSync("ed25519");
+  const publicKey = publisher.publicKey
+    .export({ format: "der", type: "spki" })
+    .subarray(-32)
+    .toString("hex");
+  const { env, ownerKey } = createEnv(t, {
+    MESH_POLICY_PUBLISHERS: JSON.stringify({ acme: publicKey }),
+  });
+  const signBundle = (bundle) =>
+    sign(
+      null,
+      Buffer.from(canonicalBundleJson(bundle), "utf8"),
+      publisher.privateKey,
+    ).toString("hex");
+
+  const unauth = await call(env, "/v1/policy/bundles");
+  assert.equal(unauth.status, 401);
+
+  const emptyRes = await call(env, "/v1/policy/bundles", {
+    token: ownerKey,
+  });
+  assert.equal(emptyRes.status, 200, await emptyRes.clone().text());
+  const empty = await emptyRes.json();
+  assert.equal(empty.active, null);
+  assert.equal(empty.pinnedVersion, null);
+
+  const bundle = {
+    version: "2.0.0",
+    publisherId: "acme",
+    policyRevision: "rev-2",
+    rules: [
+      {
+        decision: "allow",
+        reason: "reads allowed",
+        match: { operation: "read" },
+      },
+    ],
+  };
+  const loadRes = await call(env, "/v1/policy/bundles", {
+    method: "POST",
+    token: ownerKey,
+    body: { bundle, signature: signBundle(bundle) },
+  });
+  assert.equal(loadRes.status, 200, await loadRes.clone().text());
+  const loaded = await loadRes.json();
+  assert.equal(loaded.ok, true);
+  assert.equal(loaded.reason, "loaded");
+  assert.equal(loaded.version, "2.0.0");
+  assert.match(loaded.digest, /^[0-9a-f]{64}$/);
+
+  const state = await (
+    await call(env, "/v1/policy/bundles", { token: ownerKey })
+  ).json();
+  assert.equal(state.active.version, "2.0.0");
+  assert.equal(state.active.policyRevision, "rev-2");
+  assert.equal(state.activeDigest, loaded.digest);
+  assert.equal(state.history.length, 1);
+
+  const downgrade = {
+    version: "1.0.0",
+    publisherId: "acme",
+    policyRevision: "rev-1",
+    rules: [{ decision: "deny", reason: "downgraded" }],
+  };
+  const downgradeRes = await call(env, "/v1/policy/bundles", {
+    method: "POST",
+    token: ownerKey,
+    body: { bundle: downgrade, signature: signBundle(downgrade) },
+  });
+  assert.equal(downgradeRes.status, 409, await downgradeRes.clone().text());
+  const downgraded = await downgradeRes.json();
+  assert.equal(downgraded.reason, "version-downgrade");
+  assert.equal(downgraded.error, "version-downgrade");
+
+  const after = await (
+    await call(env, "/v1/policy/bundles", { token: ownerKey })
+  ).json();
+  assert.equal(after.active.version, "2.0.0");
+  assert.equal(after.history.length, 1);
+
+  const untrusted = { ...downgrade, version: "3.0.0", publisherId: "unknown" };
+  const untrustedRes = await call(env, "/v1/policy/bundles", {
+    method: "POST",
+    token: ownerKey,
+    body: { bundle: untrusted, signature: signBundle(untrusted) },
+  });
+  assert.equal(untrustedRes.status, 403);
+
+  const tampered = { ...bundle, version: "3.0.0" };
+  const tamperedRes = await call(env, "/v1/policy/bundles", {
+    method: "POST",
+    token: ownerKey,
+    body: { bundle: tampered, signature: signBundle(bundle) },
+  });
+  assert.equal(tamperedRes.status, 403);
+  const finalState = await (
+    await call(env, "/v1/policy/bundles", { token: ownerKey })
+  ).json();
+  assert.equal(finalState.active.version, "2.0.0");
 });

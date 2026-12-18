@@ -61,6 +61,12 @@ pub struct HostSummary {
 pub(crate) enum PairTarget {
     #[default]
     Host,
+    /// Constructed by the web app's device/reviewer pairing flow (and tests);
+    /// native preview builds stay on physical host pairing.
+    #[cfg_attr(
+        not(any(test, all(target_arch = "wasm32", not(site_preview)))),
+        allow(dead_code)
+    )]
     Device { open_machine: bool },
 }
 

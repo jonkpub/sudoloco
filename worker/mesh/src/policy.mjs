@@ -375,13 +375,141 @@ export function validatePsychoScriptPolicy(scriptSource, options = {}) {
         return invalid("forbidden-auto-allow");
     }
     if (PSYCHO_FORBIDDEN_TOKEN.test(code)) return invalid("forbidden-auto-allow");
-    if (/\ballow\b/i.test(code)) return invalid("forbidden-auto-allow");
     if (PSYCHO_FORBIDDEN_GLOBAL.test(code)) return invalid("forbidden-global");
     if (!PSYCHO_HOOK_DEFINITION.test(code)) return invalid("missing-hook");
     return { valid: true, reason: "ok" };
   } catch {
     return invalid("invalid-script");
   }
+}
+
+const PSYCHO_HOOK_RULES = Object.freeze({
+  routeNotification: Object.freeze({
+    ctx: Object.freeze({
+      app: "Mail",
+      summary: "Build",
+      body: "Test",
+      urgency: 1,
+      hour: 14,
+    }),
+    allowed: new Set(["normal", "mute", "muted", "priority"]),
+    forbidden: null,
+  }),
+  evaluateSudo: Object.freeze({
+    ctx: Object.freeze({
+      command: "id",
+      user: "root",
+      ruser: "user",
+      cwd: "/",
+      process_chain: Object.freeze(["sh"]),
+      active_window: null,
+    }),
+    allowed: new Set([
+      "deny",
+      "require_faceid",
+      "faceid",
+      "require_faceid_and_screenshot",
+      "screenshot",
+    ]),
+    forbidden: PSYCHO_FORBIDDEN_OUTCOMES,
+  }),
+});
+
+let psychoScriptModule;
+async function loadPsychoScript() {
+  if (!psychoScriptModule) {
+    psychoScriptModule = (async () => {
+      try {
+        return await import("psychoscript");
+      } catch {
+        return await import(
+          new URL(
+            "../volumes/node_modules/psychoscript/dist/index.js",
+            import.meta.url,
+          ).href
+        );
+      }
+    })().catch((error) => {
+      psychoScriptModule = undefined;
+      throw error;
+    });
+  }
+  return psychoScriptModule;
+}
+
+// Execute one hook in the pinned confined Anomaly PsychoScript runtime using
+// the same synthetic context and wrapper shape as crates/policy. The hook may
+// not have ambient access beyond its ctx argument.
+export async function evaluatePsychoScriptInVm(scriptSource, options = {}) {
+  const failed = (reason) => ({ ok: false, reason });
+  try {
+    if (typeof scriptSource !== "string") return failed("invalid-script");
+    const opts = options === undefined ? {} : options;
+    if (!isPlainObject(opts)) return failed("invalid-options");
+    const hook = opts.hook;
+    const timeoutMs = opts.timeoutMs === undefined ? 150 : opts.timeoutMs;
+    if (typeof hook !== "string" || !/^[A-Za-z_$][\w$]*$/.test(hook))
+      return failed("invalid-hook");
+    if (
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > 1000
+    )
+      return failed("invalid-timeout");
+    const sanitized = sanitizeContext(opts.ctx === undefined ? {} : opts.ctx);
+    if (!sanitized.ok) return failed("invalid-context");
+    let ctxJson;
+    try {
+      ctxJson = JSON.stringify(sanitized.value);
+    } catch {
+      return failed("invalid-context");
+    }
+    if (typeof ctxJson !== "string") return failed("invalid-context");
+    const { Runtime } = await loadPsychoScript();
+    const runtime = Runtime.make({
+      limits: { timeoutMs, maxOutputBytes: 32768 },
+    });
+    const wrapper =
+      `const ctx = ${ctxJson};\n${scriptSource}\n` +
+      `if (typeof ${hook} !== "function") return null;\n` +
+      `return [${hook}(ctx)];`;
+    const result = await runtime.execute(wrapper);
+    if (!result || result.ok !== true) return failed("execution-failed");
+    return { ok: true, value: result.value === undefined ? null : result.value };
+  } catch {
+    return failed("execution-failed");
+  }
+}
+
+// Async parity validation: static checks plus real VM execution of both hooks
+// on synthetic contexts, matching crates/policy::validate_policy.
+export async function validatePsychoScriptPolicyAsync(
+  scriptSource,
+  options = {},
+) {
+  const invalid = (reason) => ({ valid: false, reason });
+  const staticResult = validatePsychoScriptPolicy(scriptSource, options);
+  if (!staticResult.valid) return staticResult;
+  let foundHook = false;
+  for (const [hook, rule] of Object.entries(PSYCHO_HOOK_RULES)) {
+    const outcome = await evaluatePsychoScriptInVm(scriptSource, {
+      hook,
+      ctx: rule.ctx,
+    });
+    if (!outcome.ok) return invalid("invalid-script");
+    if (outcome.value === null) continue;
+    if (!Array.isArray(outcome.value) || outcome.value.length !== 1)
+      return invalid("invalid-script");
+    const answer = outcome.value[0];
+    if (typeof answer !== "string") return invalid("invalid-decision");
+    const decision = answer.trim().toLowerCase();
+    if (rule.forbidden && rule.forbidden.has(decision))
+      return invalid("forbidden-auto-allow");
+    if (!rule.allowed.has(decision)) return invalid("invalid-decision");
+    foundHook = true;
+  }
+  if (!foundHook) return invalid("missing-hook");
+  return { valid: true, reason: "ok" };
 }
 
 // FR-008: evaluate bounded declarative rules against a plain context.
@@ -594,6 +722,7 @@ export async function issueCapability(key, fields) {
       maxDelegationDepth > MAX_DELEGATION_DEPTH
     )
       return null;
+    if (delegationDepth > 0 && parentGrantDigest === null) return null;
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return null;
     const cap = {
       principal,

@@ -13,6 +13,9 @@ const MAX_PERMISSIONS = 64;
 const MAX_ACTION = 512;
 const MAX_BUNDLE_BYTES = 512 * 1024;
 const MAX_HISTORY = 100;
+const MAX_GRANTS = 1024;
+const MAX_AUDIT = 10_000;
+const AUDIT_READ_PERMISSION = "audit.read";
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const HEX_64 = /^[0-9a-f]{64}$/;
 const HEX_128 = /^[0-9a-fA-F]{128}$/;
@@ -51,6 +54,37 @@ function validVersion(value) {
   );
 }
 
+// Compare two validated version/revision values monotonically. Numeric and
+// string values are not mixed, and string versions compare natural numeric
+// and textual chunks (e.g. "1.10.0" > "1.9.0", "rev-2" > "rev-1").
+function compareMonotonic(a, b) {
+  if (typeof a === "number" && typeof b === "number")
+    return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a !== "string" || typeof b !== "string") return null;
+  if (a === b) return 0;
+  const tokenize = (value) => value.match(/\d+|[^\d]+/g) ?? [];
+  const left = tokenize(a);
+  const right = tokenize(b);
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    const x = left[i];
+    const y = right[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNumeric = /^\d+$/.test(x);
+    const yNumeric = /^\d+$/.test(y);
+    if (xNumeric && yNumeric) {
+      const nx = x.replace(/^0+/, "") || "0";
+      const ny = y.replace(/^0+/, "") || "0";
+      if (nx.length !== ny.length) return nx.length < ny.length ? -1 : 1;
+      if (nx !== ny) return nx < ny ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
 function clock(value, field = "at") {
   if (value === undefined) return Date.now();
   check(Number.isSafeInteger(value) && value >= 0, 400, `Invalid ${field}`);
@@ -71,7 +105,9 @@ function validateAcl(acl) {
     isPlainObject(acl) &&
       nonEmptyText(acl.orgId, 128) &&
       Array.isArray(acl.grants) &&
-      Array.isArray(acl.audit),
+      acl.grants.length <= MAX_GRANTS &&
+      Array.isArray(acl.audit) &&
+      acl.audit.length <= MAX_AUDIT,
     400,
     "Invalid organization access control",
   );
@@ -142,7 +178,10 @@ export function grantMemberAccess(acl, grant) {
     (item) => item.memberId === memberId && item.resourceId === resourceId,
   );
   if (index >= 0) acl.grants[index] = record;
-  else acl.grants.push(record);
+  else {
+    check(acl.grants.length < MAX_GRANTS, 409, "Grant limit reached");
+    acl.grants.push(record);
+  }
   return acl;
 }
 
@@ -231,6 +270,7 @@ export function recordScopedAudit(acl, entry) {
     action,
     at: recordedAt,
   };
+  check(acl.audit.length < MAX_AUDIT, 409, "Audit log limit reached");
   acl.audit.push(record);
   return record;
 }
@@ -246,7 +286,9 @@ export function listScopedAudit(acl, request) {
   if (!allowed) {
     if (!nonEmptyText(requesterId, MAX_ID)) return [];
     const state = activeGrantState(acl, requesterId, resourceId, now);
-    allowed = Boolean(state.grant);
+    allowed = Boolean(
+      state.grant && state.grant.permissions.includes(AUDIT_READ_PERMISSION),
+    );
   }
   if (!allowed) return [];
   return acl.audit
@@ -425,6 +467,17 @@ export async function verifyAndLoadBundle(store, request) {
       return fail("version-pinned");
     if (!(await verifyBundleSignature(publicKey, canonical, signature)))
       return fail("invalid-signature");
+    if (store.pinnedVersion === null && store.active) {
+      const versionOrder = compareMonotonic(version, store.active.version);
+      if (versionOrder === null) return fail("version-mismatch");
+      if (versionOrder < 0) return fail("version-downgrade");
+      const revisionOrder = compareMonotonic(
+        policyRevision,
+        store.active.policyRevision,
+      );
+      if (revisionOrder === null) return fail("policy-revision-mismatch");
+      if (revisionOrder < 0) return fail("policy-revision-downgrade");
+    }
     const frozen = deepFreeze(JSON.parse(canonical));
     const bundleDigest = await digest(canonical);
     store.active = frozen;

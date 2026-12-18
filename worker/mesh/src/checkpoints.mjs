@@ -45,6 +45,8 @@ function normalizeRelativePath(path) {
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") return null;
+    if (part === "__proto__" || part === "constructor" || part === "prototype")
+      return null;
     segments.push(part);
   }
   if (!segments.length) return null;
@@ -57,7 +59,14 @@ function isSecretPath(path) {
   const base = segments[segments.length - 1];
   if (base === ".env" || base.startsWith(".env.")) return true;
   if (segments.includes(".ssh")) return true;
-  if (base.startsWith("id_ed25519") || base.startsWith("id_rsa")) return true;
+  if (
+    base.startsWith("id_ed25519") ||
+    base.startsWith("id_rsa") ||
+    base.startsWith("id_ecdsa") ||
+    base.startsWith("id_dsa")
+  )
+    return true;
+  if (base === ".netrc" || base === ".git-credentials") return true;
   if (base.endsWith(".pem") || base.endsWith(".key")) return true;
   if (base.includes("token") || base.includes("secret")) return true;
   for (let i = 0; i < segments.length; i++) {

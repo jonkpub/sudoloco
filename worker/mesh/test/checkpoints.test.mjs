@@ -140,6 +140,51 @@ test("FR-030 accepts direct file maps and rejects unsafe baselines", async () =>
   await assert.rejects(() => forkWorkspace(null, { forkId: "f", ownerTaskId: "t" }));
 });
 
+test("FR-030 rejects prototype-key baseline paths and strips extra credential files", async () => {
+  for (const path of [
+    "__proto__",
+    "constructor",
+    "prototype",
+    "dir/__proto__",
+    "a/constructor",
+    "a/prototype",
+  ]) {
+    await assert.rejects(() =>
+      forkWorkspace({ files: { [path]: "x" } }, { forkId: "f", ownerTaskId: "t" }),
+    );
+    await assert.rejects(() =>
+      forkWorkspace([{ path, content: "x" }], { forkId: "f", ownerTaskId: "t" }),
+    );
+  }
+  const fork = await forkWorkspace(
+    {
+      files: {
+        "keys/id_ecdsa": "ecdsa-private",
+        "keys/id_dsa": "dsa-private",
+        "keys/id_ecdsa.pub": "ssh-ed25519 AAAA",
+        ".netrc": "machine example login u password p",
+        ".git-credentials": "https://user:pass@example.invalid",
+        "nested/.netrc": "machine nested password p",
+        "ok.txt": "keep",
+      },
+    },
+    { forkId: "f", ownerTaskId: "t" },
+  );
+  assert.deepEqual(fork.files, { "ok.txt": "keep" });
+  for (const stripped of [
+    "keys/id_ecdsa",
+    "keys/id_dsa",
+    "keys/id_ecdsa.pub",
+    ".netrc",
+    ".git-credentials",
+    "nested/.netrc",
+  ]) {
+    assert.ok(fork.strippedPaths.includes(stripped), stripped);
+  }
+  assert.equal(JSON.stringify(fork).includes("ecdsa-private"), false);
+  assert.equal(JSON.stringify(fork).includes("password p"), false);
+});
+
 // ---------- FR-035: encrypted VM checkpoints ----------
 
 test("FR-035 seals and opens a checkpoint round-trip", async () => {
