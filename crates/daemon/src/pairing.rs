@@ -45,6 +45,11 @@ pub fn pairing_confirmation(
 /// or on macOS when running as a background LaunchAgent without a TTY, via a
 /// native local confirmation dialog. Fails closed if neither is available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
+        return confirm_pairing_on_macos_dialog(candidate);
+    }
+
     let tty_result = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -100,14 +105,13 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
 #[cfg(target_os = "macos")]
 fn confirm_pairing_on_macos_dialog(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
     let message = format!(
-        "A device is requesting to pair with this Mac.\n\nPeer NodeID: {}…\nKey SHA-256: {}…\nFingerprint: {}\n\nOnly authorize if you just scanned the QR code on your phone.",
-        &candidate.peer_node_id[..candidate.peer_node_id.len().min(16)],
-        &candidate.public_key_sha256[..candidate.public_key_sha256.len().min(16)],
-        candidate.fingerprint,
+        "A device just scanned your SudoLoco QR code and is requesting to pair with this Mac.\n\nDevice ID: {}…\nFingerprint: {}…\n\nApprove only if you just scanned this on your phone.",
+        &candidate.peer_node_id[..candidate.peer_node_id.len().min(12)],
+        &candidate.fingerprint[..candidate.fingerprint.len().min(12)],
     );
     let output = std::process::Command::new("/usr/bin/osascript")
         .arg("-e")
-        .arg("on run argv\nset msg to item 1 of argv\nset res to display dialog msg with title \"SudoLoco Pairing Confirmation\" buttons {\"Reject\", \"Authorize Device\"} default button \"Reject\" cancel button \"Reject\" giving up after 55\nif gave up of res then return \"timeout\"\nreturn button returned of res\nend run")
+        .arg("on run argv\nset msg to item 1 of argv\ntell application \"System Events\" to activate\nset res to display dialog msg with title \"SudoLoco Pairing Confirmation\" buttons {\"Reject\", \"Authorize Device\"} default button \"Authorize Device\" cancel button \"Reject\" giving up after 55\nif gave up of res then return \"timeout\"\nreturn button returned of res\nend run")
         .arg("--")
         .arg(&message)
         .output()

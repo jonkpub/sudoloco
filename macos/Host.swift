@@ -76,6 +76,7 @@ final class HostSession {
       "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
       "HOME": files.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
       "SUDOLOCO_AGENT_UID": String(getuid()),
+      "SUDOLOCO_GUI_CONFIRM": "1",
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
       "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
       "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
