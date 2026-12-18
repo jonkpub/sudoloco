@@ -6,6 +6,6 @@ fn main() -> anyhow::Result<()> {
     io::stdin().lock().read_line(&mut line)?;
     let payload = line.trim_end();
     anyhow::ensure!(!payload.is_empty(), "Expected a pairing URL on stdin");
-    println!("{}", sudo_touchd::pairing::card::terminal(payload)?);
+    println!("{}", sudoloco_daemon::pairing::card::terminal(payload)?);
     Ok(())
 }

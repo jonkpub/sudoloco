@@ -22,7 +22,7 @@ case ${1:-} in
     codesign --verify pam_sudoloco.so
     install -d -m 0711 -o root -g wheel "$base"
     install -d -m 0700 -o root -g wheel "$base/private"
-    install -m 0700 -o root -g wheel "$app/Contents/MacOS/sudo-touchd" "$base/"
+    install -m 0700 -o root -g wheel "$app/Contents/MacOS/loco" "$base/"
     install -m 0755 -o root -g wheel pam_sudoloco.so "$base/"
     printf %s "$uid" >"$base/owner"
     chmod 644 "$base/owner"
@@ -58,7 +58,7 @@ case ${1:-} in
     if [[ $1 == uninstall && -f $job ]]; then
       if [[ -f $pam ]] && grep -Fq pam_sudoloco "$pam"; then echo 'Review customized PAM entry first.'; exit 1; fi
       launchctl bootout system "$job"
-      rm -f "$job" "$helper" "$base/owner" "$base/pam_sudoloco.so" "$base/sudo-touchd"
+      rm -f "$job" "$helper" "$base/owner" "$base/pam_sudoloco.so" "$base/loco"
       echo "Preserved private state under $base."
     fi
     ;;

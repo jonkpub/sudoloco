@@ -7,14 +7,14 @@ base=/private/var/db/sudoloco
 cd "$base"
 uid=$(cat owner)
 [[ $EUID == 0 && $uid =~ ^[0-9]+$ && $uid -ge 501 ]] || exit 1
-export SUDO_TOUCH_DATA_DIR="$base/private" SUDO_TOUCH_SOCKET="$base/pam.sock" SUDO_TOUCH_AGENT_SOCKET="$base/agent.sock"
-export SUDO_TOUCH_RP_ID="$(cat domain)" SUDO_TOUCH_WORKER_URL="$(cat worker)" SUDO_TOUCH_HOSTNAME="$(hostname -s)"
+export SUDOLOCO_DATA_DIR="$base/private" SUDOLOCO_SOCKET="$base/pam.sock" SUDOLOCO_AGENT_SOCKET="$base/agent.sock"
+export SUDOLOCO_RP_ID="$(cat domain)" SUDOLOCO_WORKER_URL="$(cat worker)" SUDOLOCO_HOSTNAME="$(hostname -s)"
 case "$1" in
   serve)
     if [[ ! -f private/state.json ]]; then
-      ./sudo-touchd toggle --armed false --forward false --screenshots off >/dev/null
+      ./loco toggle --armed false --forward false --screenshots off >/dev/null
     fi
-    ./sudo-touchd serve &
+    ./loco serve &
     pid=$!
     trap 'kill "$pid" 2>/dev/null || true; exit' TERM INT EXIT
     while kill -0 "$pid" 2>/dev/null; do
@@ -22,7 +22,7 @@ case "$1" in
         chmod 600 agent.sock
         chown "$uid" agent.sock
       fi
-      if ./sudo-touchd status --json >status.new; then
+      if ./loco status --json >status.new; then
         chmod 400 status.new
         chown "$uid" status.new
         mv -f status.new status
@@ -30,6 +30,6 @@ case "$1" in
       sleep 4
     done
     ;;
-  qr|toggle|status) exec ./sudo-touchd "$@" ;;
+  qr|toggle|status) exec ./loco "$@" ;;
   *) exit 64 ;;
 esac

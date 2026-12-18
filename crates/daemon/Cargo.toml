@@ -1,13 +1,17 @@
 [package]
-name = "sudo-touchd"
+name = "sudoloco-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "loco"
+path = "src/main.rs"
+
 [dependencies]
-sudo-touch-protocol = { workspace = true }
+sudoloco-protocol = { workspace = true }
 # Phase 4: PsychoScript sudo policy evaluation + resumable VM gate programs.
-sudo-touch-policy = { workspace = true }
+sudoloco-policy = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

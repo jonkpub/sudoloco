@@ -105,7 +105,7 @@ export function strictFields<S extends Record<string, FieldType>, O extends Reco
   return { ok: true, value: body as unknown as TypedFieldValues<S> & Partial<TypedFieldValues<O>> };
 }
 
-/** Opaque machine identifiers: safe for R2 key paths, SQL, tags, and logs. */
+/** Opaque machine identifiers: safe for SQL, tags, and logs. */
 export function isOpaqueId(value: string, max = 64): boolean {
   return value.length > 0 && value.length <= max && /^[A-Za-z0-9_-]+$/.test(value);
 }

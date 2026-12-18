@@ -1,9 +1,9 @@
 {
-  "name": "sudo-touch-worker",
+  "name": "sudoloco-worker",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "sudo-touch-v2 control & history plane: Cloudflare Worker + UserHubDO (SQLite) + R2 screenshot store + static PWA assets.",
+  "description": "Sudoloco control & history plane: Cloudflare Worker + UserHubDO (SQLite) + static PWA assets. Screenshots travel strictly over iroh P2P.",
   "scripts": {
     "dev": "cf dev",
     "deploy": "cf deploy",

@@ -211,10 +211,7 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideRight
-            text: {
-              var modeStr = root.host.workerMode !== "" ? root.host.workerMode : root.strings.t("mesh.mode.direct")
-              return root.host.v1Active ? modeStr + " \u00b7 " + root.strings.t("mesh.v1Active") : modeStr
-            }
+            text: root.host.workerMode !== "" ? root.host.workerMode : root.strings.t("mesh.mode.direct")
             color: Commons.Color.popups.text
             font.family: Style.font.family
             font.pixelSize: Style.font.bodySmall

@@ -53,7 +53,7 @@ int main(int argc, char **argv) {
     struct passwd *user = getpwnam(argv[1]);
     if (!user || !user->pw_uid) return 1;
     uid_t uid = user->pw_uid;
-    int lock = open("/run/sudo-touch/fingerprint.lock", O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_RDWR, 0600);
+    int lock = open("/run/sudoloco/fingerprint.lock", O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_RDWR, 0600);
     if (lock < 0 || flock(lock, LOCK_EX|LOCK_NB) || !foreground(pid, uid)) return 1;
     struct stat config;
     if (lstat("/usr/local/libexec/sudoloco/pam.d/sudoloco-fingerprint", &config) ||

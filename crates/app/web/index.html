@@ -96,7 +96,7 @@
 #status .mouth,#status .papi{opacity:1}
 }
 </style>
-<div id="status" role="status" aria-label="Loading sudoLoco">
+<div id="status" role="status" aria-label="Loading SudoLoco">
  <div class="show">
  <div class="art" aria-hidden="true">
  <svg class="papi" viewBox="0 0 192 192" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
@@ -146,15 +146,15 @@
     addEventListener('resize',fitPhone);
     addEventListener('orientationchange',() => requestAnimationFrame(fitPhone));
   }
-  stBridge.startProtected(async () => {
+  locoBridge.startProtected(async () => {
     const splash = document.querySelector('#status');
     splash.classList.add('play');
     try {
       // Expose the wasm exports to the classic-script bridge: bridge.js's voxl
-      // remote-input listeners call `stWasm.stream_input_event(json)` to forward
+      // remote-input listeners call `locoWasm.stream_input_event(json)` to forward
       // touch/key events back into Rust over the iroh stream.
       const {default:init} = await import('./app.js');
-      globalThis.stWasm = await init();
+      globalThis.locoWasm = await init();
       splash.style.opacity = '0';
       setTimeout(() => splash.remove(), 180);
     } catch (error) {

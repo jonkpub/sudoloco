@@ -1,4 +1,4 @@
-//! sudo-touch-app — the phone-side Rune UI for the two-plane zero-trust system.
+//! sudoloco-app — the phone-side Rune UI for the two-plane zero-trust system.
 //!
 //! One crate, two targets:
 //!

@@ -1,9 +1,9 @@
 [package]
-name = "sudo-touch-protocol"
+name = "sudoloco-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared wire protocol, E2EE envelope, and tamper-evident audit chain for sudo-touch"
+description = "Shared wire protocol, E2EE envelope, and tamper-evident audit chain for sudoloco"
 
 [dependencies]
 aes-gcm = { workspace = true }

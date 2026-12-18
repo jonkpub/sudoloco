@@ -2,11 +2,11 @@
 //!
 //! One persisted `iroh::Endpoint` serves three dedicated ALPNs mounted on its
 //! `Router`:
-//! - `/sudo-touch/auth/1`: pairing completion, live `sudo` challenges, Face ID
+//! - `/sudoloco/auth/1`: pairing completion, live `sudo` challenges, Face ID
 //!   WebAuthn assertions, `ContextFetch`, and `PeerTransfer*`.
-//! - `/sudo-touch/stream/1`: `voxl`-style Live Peek frames & opt-in remote input
+//! - `/sudoloco/stream/1`: `voxl`-style Live Peek frames & opt-in remote input
 //!   (requires `can_stream`).
-//! - `/sudo-touch/vault/1`: Deadbolt `VaultRpc`, gated by both `can_vault` AND
+//! - `/sudoloco/vault/1`: Deadbolt `VaultRpc`, gated by both `can_vault` AND
 //!   a short-lived Face ID `VaultUnlock` session (never callable from Auth or
 //!   Stream lanes).
 
@@ -21,7 +21,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use rand::Rng;
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AgentIpcMessage, IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage,
     PeerCapabilities,
 };
@@ -97,7 +97,7 @@ impl VaultSessions {
         Some(entry.challenge)
     }
 
-    /// Record a successful Face ID verification on `/sudo-touch/vault/1`,
+    /// Record a successful Face ID verification on `/sudoloco/vault/1`,
     /// unlocking `VaultRpc` until `now + ttl`.
     pub fn mark_unlocked(&self, peer_hex: &str) -> u64 {
         let mut inner = self.inner.lock().unwrap();
@@ -294,8 +294,8 @@ pub async fn read_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessag
 }
 
 /// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
-/// the router accepting all three isolated ALPN lanes (`/sudo-touch/auth/1`,
-/// `/sudo-touch/stream/1`, `/sudo-touch/vault/1`).
+/// the router accepting all three isolated ALPN lanes (`/sudoloco/auth/1`,
+/// `/sudoloco/stream/1`, `/sudoloco/vault/1`).
 pub async fn start_endpoint(ctx: &std::sync::Arc<Ctx>) -> anyhow::Result<(Endpoint, Router)> {
     let secret_bytes = ctx.state.lock().unwrap().iroh_secret_key()?;
     let secret = SecretKey::from_bytes(&secret_bytes);
@@ -565,7 +565,7 @@ async fn handle_lane_message(
             let host = ctx.clone();
             let node = peer_hex.to_owned();
             // Program evaluation is bounded but CPU-bound. Keep it off the async scheduler.
-            let policy = matches!(change, sudo_touch_protocol::DeliveryChange::Policy { .. });
+            let policy = matches!(change, sudoloco_protocol::DeliveryChange::Policy { .. });
             let result = tokio::task::spawn_blocking(move || host.change_delivery(&node, change))
                 .await?;
             if !can_receive_activity(ctx, peer_hex) { return Ok(()); }
@@ -593,7 +593,7 @@ async fn handle_lane_message(
             if lane != IrohLane::Auth || !can_receive_activity(ctx, peer_hex)
                 || ids.is_empty() || ids.len() > 64 { return Ok(()); }
             let Some(worker) = &ctx.worker else { return Ok(()); };
-            let mut audits = worker.recent::<sudo_touch_protocol::AuditRecord>("audit", &ctx.e2ee_key())
+            let mut audits = worker.recent::<sudoloco_protocol::AuditRecord>("audit", &ctx.e2ee_key())
                 .await.unwrap_or_default();
             let host = ctx.host_id();
             audits.retain(|a| a.request.host_id == host);
@@ -620,8 +620,8 @@ async fn handle_lane_message(
             };
             let key = ctx.e2ee_key();
             let (notifications, audits) = tokio::join!(
-                worker.history_page::<sudo_touch_protocol::DesktopNotification>("notifications", &key, cursors.0),
-                worker.history_page::<sudo_touch_protocol::AuditRecord>("audit", &key, cursors.1)
+                worker.history_page::<sudoloco_protocol::DesktopNotification>("notifications", &key, cursors.0),
+                worker.history_page::<sudoloco_protocol::AuditRecord>("audit", &key, cursors.1)
             );
             let host = ctx.host_id();
             let (mut notifications, id) = notifications?;
@@ -689,7 +689,7 @@ async fn handle_lane_message(
                     .send(&IrohMessage::DecisionResult {
                         request_id,
                         accepted: false,
-                        message: "wrong lane: verdicts require /sudo-touch/auth/1".into(),
+                        message: "wrong lane: verdicts require /sudoloco/auth/1".into(),
                     })
                     .await;
             }
@@ -706,7 +706,7 @@ async fn handle_lane_message(
             })
             .await
         }
-        // ---- Phase 2: Skip-R2 direct context + P2P transfers (Auth lane) ----
+        // ---- Phase 2: direct context + P2P transfers (Auth lane) ----
         IrohMessage::ContextFetch { request_id } => {
             if lane != IrohLane::Auth || !can_receive_activity(ctx, peer_hex) {
                 debug!(?lane, peer = %peer_hex, "context fetch rejected");
@@ -753,9 +753,9 @@ async fn handle_lane_message(
         // ---- Phase 3: voxl Live Peek relay (Stream lane only + can_stream) ----
         IrohMessage::StreamStart { mode, max_fps, max_width } => {
             if lane != IrohLane::Stream || !peer_has_cap(ctx, peer_hex, |c| c.can_stream)
-                || ctx.rules().screenshot_mode == sudo_touch_protocol::ScreenshotMode::Off
+                || ctx.rules().screenshot_mode == sudoloco_protocol::ScreenshotMode::Off
                 || (std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1")
-                    && mode != sudo_touch_protocol::StreamMode::ActiveWindow) {
+                    && mode != sudoloco_protocol::StreamMode::ActiveWindow) {
                 warn!(?lane, peer = %peer_hex, "stream start rejected");
                 return sink.send(&IrohMessage::StreamUnavailable).await;
             }
@@ -894,7 +894,7 @@ async fn handle_lane_message(
                         call_id,
                         ok: false,
                         payload_json: serde_json::json!({
-                            "error": "wrong lane: use /sudo-touch/vault/1"
+                            "error": "wrong lane: use /sudoloco/vault/1"
                         })
                         .to_string(),
                     })
@@ -964,7 +964,7 @@ fn owns_shell_session(ctx: &std::sync::Arc<Ctx>, session_id: &str, peer_hex: &st
 }
 
 /// Forward an agent-emitted `ShellOutput` chunk to its owning paired peer over
-/// `/sudo-touch/stream/1`.
+/// `/sudoloco/stream/1`.
 pub fn forward_shell_output(
     ctx: &std::sync::Arc<Ctx>,
     session_id: String,
@@ -1007,7 +1007,7 @@ fn peer_has_cap(
 }
 
 /// Verify a Face ID WebAuthn assertion against a peer's enrolled passkey and
-/// single-use Vault challenge, unlocking `/sudo-touch/vault/1` for `DEFAULT_VAULT_TTL`.
+/// single-use Vault challenge, unlocking `/sudoloco/vault/1` for `DEFAULT_VAULT_TTL`.
 fn unlock_vault_session(
     ctx: &std::sync::Arc<Ctx>,
     peer_hex: &str,
@@ -1063,7 +1063,7 @@ fn is_paired(ctx: &std::sync::Arc<Ctx>, peer_hex: &str) -> bool {
 
 /// Serve `IrohMessage::ContextFetch`: stream the cached live screenshot for
 /// a sudo request back over this same iroh stream as 64 KiB `ContextBlob`
-/// chunks. Nothing ever touches the Worker/R2 on this path.
+/// chunks. Nothing ever touches the Worker on this path.
 async fn serve_context_fetch(
     ctx: &std::sync::Arc<Ctx>,
     sink: &mut ReplySink<'_>,
@@ -1105,7 +1105,7 @@ pub(crate) fn host_status(ctx: &Ctx) -> IrohMessage {
         view_only: std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1"),
         armed: !ctx.disarmed(),
         rules: Box::new(ctx.rules()),
-        phone_token: ctx.worker.as_ref().and_then(|_| std::env::var("SUDO_TOUCH_PHONE_TOKEN").ok()),
+        phone_token: ctx.worker.as_ref().and_then(|_| std::env::var("SUDOLOCO_PHONE_TOKEN").ok()),
     }
 }
 
@@ -1390,7 +1390,7 @@ mod tests {
     fn pairing_completion_requires_exact_host_confirmed_peer_and_passkey() {
         use crate::state::State;
         use p256::ecdsa::SigningKey;
-        let dir = std::env::temp_dir().join(format!("sudo-touchd-iroh-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("loco-iroh-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state.json");
@@ -1520,7 +1520,7 @@ mod tests {
             |candidate| {
                 assert_eq!(
                     candidate.fingerprint,
-                    sudo_touch_protocol::pairing_fingerprint(
+                    sudoloco_protocol::pairing_fingerprint(
                         &peer_hex,
                         "cred-9",
                         &public_key_xy,
@@ -1568,7 +1568,7 @@ mod tests {
         use sha2::{Digest, Sha256};
 
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-lanes-{}-{}",
+            "loco-lanes-{}-{}",
             std::process::id(),
             line!()
         ));
@@ -1604,20 +1604,20 @@ mod tests {
 
         ctx.persist_state().unwrap();
         let before = ctx.rules();
-        let msg = IrohMessage::ChangeDelivery { change: sudo_touch_protocol::DeliveryChange::App {
-            name: "Mail".into(), rule: sudo_touch_protocol::AppRule::Priority,
+        let msg = IrohMessage::ChangeDelivery { change: sudoloco_protocol::DeliveryChange::App {
+            name: "Mail".into(), rule: sudoloco_protocol::AppRule::Priority,
         }};
         let mut replies = Vec::new();
         handle_lane_message(&ctx, IrohLane::Auth, "unknown", &mut ReplySink::Buffer(&mut replies), msg.clone()).await.unwrap();
         assert_eq!(ctx.rules(), before);
         handle_lane_message(&ctx, IrohLane::Auth, &peer_hex, &mut ReplySink::Buffer(&mut replies), msg).await.unwrap();
         let mut expected = before;
-        expected.app_rules.insert("Mail".into(), sudo_touch_protocol::AppRule::Priority);
+        expected.app_rules.insert("Mail".into(), sudoloco_protocol::AppRule::Priority);
         assert_eq!(crate::state::State::load(&ctx.state_path).unwrap().rules, expected);
         assert!(matches!(replies.first(), Some(IrohMessage::DeliverySaved { .. })));
 
         let update = |expected: Option<String>, script: Option<String>| IrohMessage::ChangeDelivery {
-            change: sudo_touch_protocol::DeliveryChange::Policy { expected, script },
+            change: sudoloco_protocol::DeliveryChange::Policy { expected, script },
         };
         let script = Some("function evaluateSudo(ctx) { return 'deny'; }".to_string());
         let mut ack = Vec::new();
@@ -1696,7 +1696,7 @@ mod tests {
         assert!(matches!(
             &out[0],
             IrohMessage::VaultRpcResult { ok: false, payload_json, .. }
-                if payload_json.contains("/sudo-touch/vault/1")
+                if payload_json.contains("/sudoloco/vault/1")
         ));
 
         // 2. Verdict on the Stream lane is strictly refused.
@@ -1716,7 +1716,7 @@ mod tests {
         assert!(matches!(
             &out[0],
             IrohMessage::DecisionResult { accepted: false, message, .. }
-                if message.contains("/sudo-touch/auth/1")
+                if message.contains("/sudoloco/auth/1")
         ));
 
         // 3. VaultRpc on the Vault lane fails while locked.

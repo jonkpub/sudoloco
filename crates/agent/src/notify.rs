@@ -11,7 +11,7 @@
 //! sandboxed, resource-bounded interpreter to override the static
 //! `app_rules` verdict, always with a safe fallback on any script error.
 
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AppRule, DesktopNotification, NotificationPriority, NotificationRules, QuietHours,
 };
 
@@ -87,7 +87,7 @@ pub enum ForwardVerdict {
 ///
 /// With no `policy_script` configured this is exactly `classify_app`.
 /// When the rules carry a PsychoScript policy, it runs
-/// [`sudo_touch_policy::evaluate_notification_policy`] inside a sandboxed,
+/// [`sudoloco_policy::evaluate_notification_policy`] inside a sandboxed,
 /// CPU/heap/time-bounded interpreter and lets the script dynamically
 /// override the static `app_rules` verdict
 /// (`"priority" | "normal" | "mute"`). Any script failure — syntax error,
@@ -103,7 +103,7 @@ pub fn resolve_effective_rule(
     let Some(script) = rules.policy_script.as_deref() else {
         return static_rule;
     };
-    match sudo_touch_policy::evaluate_notification_policy(script, notif, local_hour) {
+    match sudoloco_policy::evaluate_notification_policy(script, notif, local_hour) {
         Ok(rule) => rule,
         Err(err) => {
             crate::log_warn(&format!(
@@ -205,7 +205,7 @@ pub fn build_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sudo_touch_protocol::AppRule;
+    use sudoloco_protocol::AppRule;
 
     fn rules_with(app_rules: &[(&str, AppRule)]) -> NotificationRules {
         let mut rules = NotificationRules::default();

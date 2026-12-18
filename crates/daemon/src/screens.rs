@@ -1,12 +1,10 @@
-//! Phase 2 (Skip-R2): the in-memory live screenshot cache.
+//! Phase 2: the in-memory live screenshot cache.
 //!
 //! Live `grim` captures stay ON the host, keyed by `screenshot_id`, and are
 //! streamed to paired devices directly over the iroh plane as
-//! `IrohMessage::ContextBlob` chunks. Uploading the encrypted bytes to the
-//! Worker's R2 bucket is a SEPARATE, opt-in archive path gated on
-//! `rules.archive_screenshots_offline`: when that flag is off, R2 never
-//! sees a screenshot at all — devices `ContextFetch` the live capture
-//! instead, and nothing outlives the 5-minute TTL below.
+//! `IrohMessage::ContextBlob` chunks. Nothing is uploaded to cloud storage —
+//! devices `ContextFetch` the live capture instead, and nothing outlives the
+//! 5-minute TTL below.
 //!
 //! Bounds: entries expire after 5 minutes and at most 16 screenshots are
 //! retained (LRU eviction), so a busy desktop cannot grow this unboundedly.

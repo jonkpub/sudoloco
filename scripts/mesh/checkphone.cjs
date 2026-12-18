@@ -16,7 +16,12 @@ const { readFileSync } = require("node:fs");
 const { homedir } = require("node:os");
 const { execFileSync } = require("node:child_process");
 const QRCode = siteRequire("qrcode");
-const origin = "https://sudoloco-mesh-preview.newbpwn.workers.dev";
+const origin = (process.env.SUDOLOCO_MESH_URL || "").replace(/\/+$/, "");
+const volumesOrigin = (process.env.SUDOLOCO_VOLUMES_URL || "").replace(/\/+$/, "");
+if (!origin) {
+  console.error("Set SUDOLOCO_MESH_URL to the preview coordinator origin");
+  process.exit(2);
+}
 const entry = origin + "/app/",
   app = entry + "machine/";
 const auth = origin + "/v1/passkeys/";
@@ -46,7 +51,7 @@ function need(ok, reason = "check failed") {
 function resolveOwner() {
   const raw = execFileSync(
     "/usr/bin/plutil",
-    ["-convert", "json", "-o", "-", homedir() + "/Library/LaunchAgents/co.sudolo.pair-machine.plist"],
+    ["-convert", "json", "-o", "-", homedir() + "/Library/LaunchAgents/dev.sudoloco.pair-machine.plist"],
     { stdio: ["ignore", "pipe", "ignore"] },
   );
   const hosts = JSON.parse(raw).ProgramArguments.filter((s) => /^[A-Za-z0-9.-]+\.ts\.net:8447$/.test(s));
@@ -220,7 +225,7 @@ async function monitor(page, context) {
 
 async function appLoaded(page) {
   await page.waitForFunction(
-    () => !!globalThis.stWasm && !!document.querySelector("canvas[data-rune-canvas]"),
+    () => !!globalThis.locoWasm && !!document.querySelector("canvas[data-rune-canvas]"),
     null,
     { timeout: 60000 },
   );
@@ -228,7 +233,7 @@ async function appLoaded(page) {
   need(
     await page.evaluate(
       () =>
-        typeof globalThis.stBridge?.ownerAvailable === "function" &&
+        typeof globalThis.locoBridge?.ownerAvailable === "function" &&
         window.isSecureContext &&
         !document.querySelector("[data-rune-error],#code"),
     ),
@@ -594,8 +599,9 @@ async function noGrant(name, engine) {
     });
     page.on("pageerror", () => (proof.clientError = true));
     page.setDefaultTimeout(20000);
+    if (mode === "redirect-only" && !volumesOrigin) throw Error("Set SUDOLOCO_VOLUMES_URL to the volumes preview origin");
     await page.goto(
-      mode === "redirect-only" ? "https://sudoloco-mesh-volumes-preview.newbpwn.workers.dev/machine/" : entry,
+      mode === "redirect-only" ? (volumesOrigin || "") + "/machine/" : entry,
       { waitUntil: "commit" },
     );
     await page.waitForURL((u) => u.origin === origin && u.pathname === "/app/", {

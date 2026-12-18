@@ -1,10 +1,13 @@
-# sudo-touch worker — control & history plane
+# Sudoloco worker — control & history plane
 
-Cloudflare Worker + SQLite Durable Object for `sudo-touch-v2`. This is the
+Cloudflare Worker + SQLite Durable Object for Sudoloco. This is the
 **control & history plane** only: it stores and fans out end-to-end encrypted
 envelopes for replay when the host reconnects. See the [account configuration](../README.md#activity-sync-and-multiple-users). All `sudo`
 approvals, Face ID WebAuthn assertions, and Deadbolt vault access transit the
 separate iroh P2P plane between paired NodeIDs — **never** this Worker.
+Screenshots travel strictly over the iroh P2P plane as well: this Worker has
+no `/api/screenshots/*` routes, no screenshot table, no R2 bucket binding, and
+no TTL sweeper.
 
 ## Security invariant
 
@@ -24,8 +27,8 @@ strict field allowlist rejects any byte-bearing field (`data`, `bytes`,
 
 - `src/index.ts` — Worker: static PWA assets + the API router.
 - `src/hub_do.ts` — `UserHubDO`: SQLite tables (`hosts`, `audit_log`,
-  `notifications`, `rules`, `push_subscriptions`, `screenshots_meta`),
-  WebSocket hibernation fanout, R2 screenshot TTL sweeper (`alarm()`).
+  `notifications`, `rules`, `push_subscriptions`) and WebSocket hibernation
+  fanout.
 - `src/webpush.ts` — blind Web Push: pure-WebCrypto VAPID (RFC 8292) +
   `aes128gcm` payload encryption (RFC 8291). Zero Node dependencies.
 - `src/http.ts` — strict JSON body parsing with field allowlists.
@@ -44,18 +47,20 @@ The authenticated account selects its own Durable Object. Requests with a hub qu
 | `POST /api/host/register` | host registration / re-registration (`host_id`, `hostname`, `iroh_node_id`, `pubkey`) |
 | `POST /api/host/heartbeat` | refresh `last_seen_at` |
 | `GET /api/hosts?limit=…` | list registered hosts (`host_id`, `hostname`, `iroh_node_id`, `pubkey`, `last_seen_at`) |
-| `POST /api/transfers/offer` | Brain-coordinated transfer **signaling**: broadcast a strictly validated, metadata-only `transfer_offer` frame to the target host's daemon and its watchers; the file bytes move over the iroh P2P plane — never this Worker, DO, or R2 |
-| `POST /api/host/audit` | append a hash-chained encrypted audit row (+ optional `screenshot_key`, `push`); broadcasts to clients, optional blind push wake |
+| `POST /api/transfers/offer` | Brain-coordinated transfer **signaling**: broadcast a strictly validated, metadata-only `transfer_offer` frame to the target host's daemon and its watchers; the file bytes move over the iroh P2P plane — never this Worker or DO |
+| `POST /api/host/audit` | append a hash-chained encrypted audit row (+ optional `push`); broadcasts to clients, optional blind push wake |
 | `GET /api/audit?hostId=…&limit=…&before_seq=…` | paginated audit rows (also a global feed via `before=`) |
 | `POST /api/host/notifications` | append encrypted notification; broadcast + blind push wake |
 | `GET /api/notifications?limit=…&before_id=…` | paginated notifications |
 | `POST /api/notifications/:id/read` | mark one notification read |
 | `PUT /api/rules` / `GET /api/rules` | store / fetch the opaque E2EE `NotificationRules` blob; `PUT` nudges hosts over WS |
-| `PUT /api/screenshots/:hostId/:id?ttl=…` | store opaque encrypted bytes in R2 (`screenshots/<hostId>/<id>.enc`) |
-| `GET /api/screenshots/:hostId/:id` | fetch screenshot bytes (404 once TTL-expired; `alarm()` purges R2 + SQLite) |
 | `POST /api/push/subscribe` | store a Web Push subscription |
 | `POST /api/push/wake` | fire a blind wake: `{ type: "wake", kind, id }` |
 | `GET /api/push/vapid` | the VAPID public key for `PushManager.subscribe` |
+
+`/api/screenshots/*` is intentionally absent and returns `404`: screenshots
+are captured and delivered strictly over the iroh P2P plane between paired
+NodeIDs and never transit Cloudflare storage.
 
 The DO enforces audit-chain contiguity at rest: appends must continue the
 per-host `seq`/`prev_hash` chain or the append is rejected with `409` and the
@@ -87,10 +92,10 @@ Deploy:
 npm run deploy     # cf deploy (reads cloudflare.config.ts)
 ```
 
-The Worker name is `sudo-touch-hub`; it expects the R2 bucket
-`sudo-touch-screenshots` (create it via `cf r2 bucket create …` or let your
-provisioning tool), and the declared secrets `VAPID_PUBLIC_KEY`,
-`VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`.
+The Worker name is `sudoloco-hub`. It needs no R2 bucket: screenshots travel
+strictly over iroh P2P. Declared secrets are `SUDOLOCO_HOST_TOKEN`,
+`SUDOLOCO_PHONE_TOKEN`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and
+`VAPID_SUBJECT`.
 
 Generate a VAPID keypair:
 

@@ -35,7 +35,6 @@ type AuditDbRow = {
   hash: string;
   decision: string;
   encrypted_blob: string;
-  screenshot_key: string | null;
   created_at: number;
 };
 
@@ -54,9 +53,9 @@ type NotifDbRow = {
  * opaque E2EE `EncryptedEnvelope`s. It has no concept of sudo approval,
  * authentication, WebAuthn, or vault access, and structurally cannot gain
  * one: no such RPC method or route exists, and client-originated WebSocket
- * frames are never relayed to the host. All live approvals travel the iroh
- * P2P plane; this plane only keeps paired devices' history, notifications,
- * rules, and screenshots in sync.
+ * frames are never relayed to the host. All live approvals and screenshots
+ * travel the iroh P2P plane; this plane only keeps paired devices' history,
+ * notifications, and rules in sync.
  */
 export class UserHubDO extends DurableObject<Env> {
   async environmentRequest(body: Record<string, unknown>): Promise<Response> {
@@ -88,7 +87,6 @@ export class UserHubDO extends DurableObject<Env> {
           hash           TEXT NOT NULL,
           decision       TEXT NOT NULL,
           encrypted_blob TEXT NOT NULL,
-          screenshot_key TEXT,
           created_at     INTEGER NOT NULL,
           UNIQUE (host_id, seq)
         )
@@ -126,15 +124,6 @@ export class UserHubDO extends DurableObject<Env> {
           wake_count        INTEGER NOT NULL
         )
       `);
-      sql.exec(`
-        CREATE TABLE IF NOT EXISTS screenshots_meta (
-          object_key TEXT PRIMARY KEY,
-          host_id    TEXT NOT NULL,
-          expires_at INTEGER NOT NULL,
-          created_at INTEGER NOT NULL
-        )
-      `);
-      sql.exec(`CREATE INDEX IF NOT EXISTS idx_screenshots_expiry ON screenshots_meta (expires_at)`);
     });
   }
 
@@ -293,7 +282,7 @@ export class UserHubDO extends DurableObject<Env> {
    * clients watching that host, and `watch:all` observers. Pure signaling —
    * the frame carries only the metadata the two iroh endpoints need to dial
    * each other and verify the file over their own QUIC stream, so no file
-   * bytes ever touch this object, its SQLite, or R2. Delivery is
+   * bytes ever touch this object or its SQLite. Delivery is
    * best-effort: an offline target simply has no sockets to receive.
    */
   async offerTransfer(offer: TransferOffer): Promise<{ offered_at: number }> {
@@ -316,7 +305,6 @@ export class UserHubDO extends DurableObject<Env> {
     hash: string;
     decision: string;
     encrypted_blob: string;
-    screenshot_key?: string | null;
     push?: boolean;
   }): Promise<AuditAppendResult> {
     const sql = this.ctx.storage.sql;
@@ -341,16 +329,15 @@ export class UserHubDO extends DurableObject<Env> {
     const now = Date.now();
     const inserted = sql
       .exec<AuditDbRow>(
-        `INSERT INTO audit_log (seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          RETURNING gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at`,
+        `INSERT INTO audit_log (seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          RETURNING gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at`,
         input.seq,
         input.host_id,
         input.prev_hash,
         input.hash,
         input.decision,
         input.encrypted_blob,
-        input.screenshot_key ?? null,
         now,
       )
       .one();
@@ -373,7 +360,6 @@ export class UserHubDO extends DurableObject<Env> {
       hash: row.hash,
       decision: row.decision,
       encrypted_blob: row.encrypted_blob,
-      screenshot_key: row.screenshot_key ?? null,
       created_at: row.created_at,
     };
   }
@@ -392,7 +378,7 @@ export class UserHubDO extends DurableObject<Env> {
         query.beforeSeq != null
           ? sql
               .exec<AuditDbRow>(
-                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at FROM audit_log WHERE host_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at FROM audit_log WHERE host_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
                 query.hostId,
                 query.beforeSeq,
                 limit + 1,
@@ -400,7 +386,7 @@ export class UserHubDO extends DurableObject<Env> {
               .toArray()
           : sql
               .exec<AuditDbRow>(
-                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at FROM audit_log WHERE host_id = ? ORDER BY seq DESC LIMIT ?",
+                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at FROM audit_log WHERE host_id = ? ORDER BY seq DESC LIMIT ?",
                 query.hostId,
                 limit + 1,
               )
@@ -410,14 +396,14 @@ export class UserHubDO extends DurableObject<Env> {
         query.before != null
           ? sql
               .exec<AuditDbRow>(
-                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at FROM audit_log WHERE gid < ? ORDER BY gid DESC LIMIT ?",
+                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at FROM audit_log WHERE gid < ? ORDER BY gid DESC LIMIT ?",
                 query.before,
                 limit + 1,
               )
               .toArray()
           : sql
               .exec<AuditDbRow>(
-                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, screenshot_key, created_at FROM audit_log ORDER BY gid DESC LIMIT ?",
+                "SELECT gid, seq, host_id, prev_hash, hash, decision, encrypted_blob, created_at FROM audit_log ORDER BY gid DESC LIMIT ?",
                 limit + 1,
               )
               .toArray();
@@ -514,107 +500,6 @@ export class UserHubDO extends DurableObject<Env> {
       )
       .toArray();
     return rows[0] ?? null;
-  }
-
-  // -----------------------------------------------------------------------
-  // Screenshots (opaque encrypted bytes in R2, TTL-tracked in SQLite)
-  // -----------------------------------------------------------------------
-
-  // Keep wire references stable but isolate the bucket paths of different users.
-  private bucketKey(key: string): string {
-    return this.ctx.id.name === "primary" ? key : this.ctx.id.toString() + "/" + key;
-  }
-
-  async putScreenshot(input: {
-    host_id: string;
-    id: string;
-    data: ArrayBuffer;
-    ttl_seconds: number;
-  }): Promise<{ object_key: string; expires_at: number }> {
-    const objectKey = `screenshots/${input.host_id}/${input.id}.enc`;
-    const now = Date.now();
-    const expiresAt = now + input.ttl_seconds * 1000;
-
-    await this.env.SCREENSHOTS_R2.put(this.bucketKey(objectKey), input.data, {
-      httpMetadata: { contentType: "application/octet-stream" },
-    });
-    try {
-      this.ctx.storage.sql.exec(
-        `INSERT INTO screenshots_meta (object_key, host_id, expires_at, created_at)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT (object_key) DO UPDATE SET expires_at = excluded.expires_at`,
-        objectKey,
-        input.host_id,
-        expiresAt,
-        now,
-      );
-    } catch (error) {
-      // Compensating delete so a failed bookkeeping write cannot orphan the blob.
-      await this.env.SCREENSHOTS_R2.delete(this.bucketKey(objectKey)).catch(() => undefined);
-      throw error;
-    }
-
-    const current = await this.ctx.storage.getAlarm();
-    if (current == null || current > expiresAt) {
-      await this.ctx.storage.setAlarm(expiresAt);
-    }
-    return { object_key: objectKey, expires_at: expiresAt };
-  }
-
-  async getScreenshot(hostId: string, id: string): Promise<{ data: ArrayBuffer } | null> {
-    const objectKey = `screenshots/${hostId}/${id}.enc`;
-    const meta = this.ctx.storage.sql
-      .exec<{ object_key: string; expires_at: number }>(
-        "SELECT object_key, expires_at FROM screenshots_meta WHERE object_key = ?",
-        objectKey,
-      )
-      .toArray()[0];
-    if (!meta) return null;
-
-    // Expired but not yet swept: fail the read and purge eagerly.
-    if (meta.expires_at <= Date.now()) {
-      await this.purgeScreenshot(objectKey);
-      return null;
-    }
-
-    const object = await this.env.SCREENSHOTS_R2.get(this.bucketKey(objectKey));
-    if (!object) {
-      this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE object_key = ?", objectKey);
-      return null;
-    }
-    return { data: await object.arrayBuffer() };
-  }
-
-  private async purgeScreenshot(objectKey: string): Promise<void> {
-    await this.env.SCREENSHOTS_R2.delete(this.bucketKey(objectKey)).catch(() => undefined);
-    this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE object_key = ?", objectKey);
-  }
-
-  /**
-   * TTL sweeper: purges expired R2 objects, then reschedules to the
-   * earliest remaining expiry (or clears the alarm when nothing is left).
-   */
-  async alarm(): Promise<void> {
-    const now = Date.now();
-    const expired = this.ctx.storage.sql
-      .exec<{ object_key: string }>(
-        "SELECT object_key FROM screenshots_meta WHERE expires_at <= ? ORDER BY expires_at ASC",
-        now,
-      )
-      .toArray();
-    if (expired.length > 0) {
-      await this.env.SCREENSHOTS_R2.delete(expired.map((row) => this.bucketKey(row.object_key)));
-      this.ctx.storage.sql.exec("DELETE FROM screenshots_meta WHERE expires_at <= ?", now);
-    }
-
-    const next = this.ctx.storage.sql
-      .exec<{ next_expiry: number | null }>("SELECT MIN(expires_at) AS next_expiry FROM screenshots_meta")
-      .one();
-    if (next.next_expiry != null) {
-      await this.ctx.storage.setAlarm(Math.max(next.next_expiry, now + 1));
-    } else {
-      await this.ctx.storage.deleteAlarm();
-    }
   }
 
   // -----------------------------------------------------------------------

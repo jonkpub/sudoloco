@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import '../crates/app/web/bridge.js';
 
-const bridge = globalThis.stBridge;
+const bridge = globalThis.locoBridge;
 const data = new Map();
 globalThis.localStorage = {
   getItem: k => data.get(k),

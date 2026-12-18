@@ -53,7 +53,7 @@ test("registration failure and pending readiness are bounded, explicit retry suc
       throw Error("failed");
     },
   };
-  const { stBridge: b } = app({
+  const { locoBridge: b } = app({
     navigator: { serviceWorker },
     setTimeout: (fn) => setTimeout(fn, 5),
     fetch: async () => Response.json({ public_key: "AQ==" }),
@@ -84,7 +84,7 @@ test("push status restores for an opted-in host, resets on revocation and does n
       return Response.json({ public_key: "AQ==" });
     },
   });
-  const b = ctx.stBridge;
+  const b = ctx.locoBridge;
   await b.rememberHost("one", "one", "synthetic", "test", "example.test");
   b.setPhoneToken("one");
   await b.pushSubscribe();
@@ -115,8 +115,8 @@ test("successful push subscription shows welcome and next-steps onboarding notif
     navigator: { serviceWorker: { ready: Promise.resolve(registration) } },
     fetch: async () => Response.json({ public_key: "AQ==" }),
   });
-  ctx.stBridge.setPhoneToken("private-phone-token");
-  assert.equal(await ctx.stBridge.pushSubscribe(), "endpoint push.example");
+  ctx.locoBridge.setPhoneToken("private-phone-token");
+  assert.equal(await ctx.locoBridge.pushSubscribe(), "endpoint push.example");
   assert.equal(shown.length, 2);
   assert.match(shown[0].title, /Welcome to SudoLoco — alerts are live!/);
   assert.match(
@@ -142,8 +142,8 @@ test("onboarding notification errors do not break subscribe and failures stay si
     navigator: { serviceWorker: { ready: Promise.resolve(registration) } },
     fetch: async () => Response.json({ public_key: "AQ==" }),
   });
-  ctx.stBridge.setPhoneToken("test");
-  assert.equal(await ctx.stBridge.pushSubscribe(), "endpoint push.example");
+  ctx.locoBridge.setPhoneToken("test");
+  assert.equal(await ctx.locoBridge.pushSubscribe(), "endpoint push.example");
   assert.equal(attempted, 2);
 
   let failedShown = 0;
@@ -163,8 +163,8 @@ test("onboarding notification errors do not break subscribe and failures stay si
         ? Response.json({ public_key: "AQ==" })
         : new Response("", { status: 503 }),
   });
-  failed.stBridge.setPhoneToken("test");
-  await assert.rejects(failed.stBridge.pushSubscribe(), /503/);
+  failed.locoBridge.setPhoneToken("test");
+  await assert.rejects(failed.locoBridge.pushSubscribe(), /503/);
   assert.equal(failedShown, 0);
 });
 
@@ -279,10 +279,10 @@ test("a failing native QR detector falls back once and releases the camera", asy
     requestAnimationFrame: queueMicrotask,
     setTimeout: queueMicrotask,
   });
-  assert.equal(await ctx.stBridge.scanQrCode(), "sample");
+  assert.equal(await ctx.locoBridge.scanQrCode(), "sample");
   assert.deepEqual([native, js, stopped], [3, 1, 1]);
   delete ctx.jsQR;
-  await assert.rejects(ctx.stBridge.scanQrCode(), /paste the pairing URL/);
+  await assert.rejects(ctx.locoBridge.scanQrCode(), /paste the pairing URL/);
   assert.equal(stopped, 2);
 });
 
@@ -348,7 +348,7 @@ test("QR scanner dismissal releases tracks then smoothly collapses and fades the
     },
     requestAnimationFrame: queueMicrotask,
   });
-  const pending = ctx.stBridge.scanQrCode();
+  const pending = ctx.locoBridge.scanQrCode();
   for (let i = 0; i < 8; i++) await settle();
   const overlay = created[0];
   assert.equal(stopped, 1);
@@ -424,7 +424,7 @@ test("QR scanner cancel and reduced-motion dismissal release the camera cleanly"
       requestAnimationFrame: queueMicrotask,
       setTimeout: (fn) => setTimeout(fn, 5),
     });
-    const pending = ctx.stBridge.scanQrCode();
+    const pending = ctx.locoBridge.scanQrCode();
     if (cancel) {
       for (let i = 0; i < 5; i++) await settle();
       created[4].onclick(); // Cancel Scan button
@@ -445,18 +445,18 @@ test("QR scanner cancel and reduced-motion dismissal release the camera cleanly"
 test("wake waits for unlock and ignores malformed IDs", async () => {
   let send;
   const seen = [];
-  const { stBridge } = app({
+  const { locoBridge } = app({
     navigator: { serviceWorker: { addEventListener(_, cb) { send = id => cb({data:{type:"review-wake",id}}); } } },
     location: {hash:""},
   });
   send("before");
   send("#malformed");
-  stBridge.watchWake(id => seen.push(id));
+  locoBridge.watchWake(id => seen.push(id));
   await settle();
   send("after");
   assert.deepEqual(seen, ["before","after"]);
   const cold = app({ location: { hash:"#review/cold" } });
-  cold.stBridge.watchWake(id => seen.push(id));
+  cold.locoBridge.watchWake(id => seen.push(id));
   await settle();
   assert.deepEqual(seen, ["before","after","cold"]);
 });
@@ -464,7 +464,7 @@ test("wake waits for unlock and ignores malformed IDs", async () => {
 test("forget checks the active profile, honors cancel and retains the other host", async () => {
   let ok = false, alerts = 0, reloads = 0;
   const drafts = new Map([["sl.policy.one","one"],["sl.policy.two","two"]]);
-  const { stBridge:b, localStorage:db } = app({
+  const { locoBridge:b, localStorage:db } = app({
     document: {documentElement:{classList:{add(){}}}},
     sessionStorage: {removeItem:k => drafts.delete(k)},
     confirm:() => ok, alert:() => alerts++, location:{reload:()=>reloads++},
@@ -509,7 +509,7 @@ test("App Lock keeps other profiles encrypted through forget, reload and final r
     } },
     location: {reload(){}}, confirm: () => true, alert: () => alerts++,
   };
-  const {stBridge:before, localStorage} = app(shared);
+  const {locoBridge:before, localStorage} = app(shared);
   await before.rememberHost("a","First","first-seed","AQ==","example.test");
   await before.rememberHost("b","Second","second-seed","AQ==","example.test");
   before.lockSettings();
@@ -517,7 +517,7 @@ test("App Lock keeps other profiles encrypted through forget, reload and final r
   await element("verify").onclick();
   assert.equal(before.lockEnabled(), true);
   async function reopen(node) {
-    const {stBridge:b} = app({...shared, localStorage});
+    const {locoBridge:b} = app({...shared, localStorage});
     assert.throws(() => b.pairedHosts(), /locked/);
     await b.forgetHost(node);
     assert.throws(() => b.pairedHosts(), /locked/);

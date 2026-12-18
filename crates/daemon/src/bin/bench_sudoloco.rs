@@ -1,7 +1,7 @@
-//! Real-hardware benchmark suite for `sudo-touchd` / `sudoloco`.
+//! Real-hardware benchmark suite for `loco` / `sudoloco`.
 //!
 //! Run in release mode:
-//!   CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p sudo-touchd --bin bench_sudoloco
+//!   CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p loco --bin bench_sudoloco
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -17,16 +17,16 @@ use iroh::{Endpoint, RelayMode};
 use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature as P256Sig, SigningKey as P256SigningKey, VerifyingKey as P256VerifyingKey};
 use sha2::{Digest, Sha256};
-use sudo_touch_policy::{PolicyError, evaluate_notification_policy, evaluate_sudo_policy};
-use sudo_touch_protocol::{
+use sudoloco_policy::{PolicyError, evaluate_notification_policy, evaluate_sudo_policy};
+use sudoloco_protocol::{
     DesktopNotification, GENESIS_HASH, IROH_ALPN_AUTH, IrohMessage, NotificationPriority,
     PamSocketRequest, PeerCapabilities, SudoDecision, SudoRequestPayload, WindowContext,
     open_bytes, seal_bytes, sign_audit_record, verify_chain, DecisionMethod,
 };
-use sudo_touchd::iroh_node::{read_msg, write_msg};
-use sudo_touchd::state::{PairedPeer, State};
-use sudo_touchd::webauthn::{AssertionChecks, verify_assertion};
-use sudo_touchd::{Config, Ctx};
+use sudoloco_daemon::iroh_node::{read_msg, write_msg};
+use sudoloco_daemon::state::{PairedPeer, State};
+use sudoloco_daemon::webauthn::{AssertionChecks, verify_assertion};
+use sudoloco_daemon::{Config, Ctx};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -522,7 +522,7 @@ async fn bench_offline_fail_fast() -> anyhow::Result<()> {
     let mut samples = Vec::with_capacity(100);
     for _ in 0..100 {
         let t0 = Instant::now();
-        let (resp, _rec) = sudo_touchd::decision::decide_sudo(&ctx, &pam).await;
+        let (resp, _rec) = sudoloco_daemon::decision::decide_sudo(&ctx, &pam).await;
         let elapsed = t0.elapsed();
         assert!(!resp.approved);
         assert_eq!(resp.reason, "offline_fail_fast");

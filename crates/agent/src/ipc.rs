@@ -1,8 +1,8 @@
-//! IPC client for `/run/sudo-touch/agent.sock`, which the root daemon owns.
+//! IPC client for `/run/sudoloco/agent.sock`, which the root daemon owns.
 //!
-//! The agent is the *client* here: `sudo-touchd` creates the socket (0660)
+//! The agent is the *client* here: `loco` creates the socket (0660)
 //! and the agent dials it, so nothing privileged has to exist before the user
-//! session starts. `SUDO_TOUCH_AGENT_SOCKET` overrides the path.
+//! session starts. `SUDOLOCO_AGENT_SOCKET` overrides the path.
 //!
 //! **Wire contract:** each frame is a `u32` little-endian length prefix
 //! followed by `serde_json(AgentIpcMessage)` bytes, one message per frame,
@@ -22,7 +22,7 @@ use std::time::Duration;
 use anyhow::{bail, Context as _};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use sudo_touch_protocol::{AgentIpcMessage, ScreenshotMode, WindowContext};
+use sudoloco_protocol::{AgentIpcMessage, ScreenshotMode, WindowContext};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
@@ -33,9 +33,9 @@ use crate::stream::{self, StreamManager};
 use crate::{deadbolt, hyprland, log_info, log_warn, AgentState};
 
 /// Default socket owned by the root daemon.
-pub const DEFAULT_SOCKET_PATH: &str = "/run/sudo-touch/agent.sock";
+pub const DEFAULT_SOCKET_PATH: &str = "/run/sudoloco/agent.sock";
 /// Dedicated point-to-point socket for secret-bearing vault operations.
-pub const DEFAULT_VAULT_SOCKET_PATH: &str = "/run/sudo-touch/vault-agent.sock";
+pub const DEFAULT_VAULT_SOCKET_PATH: &str = "/run/sudoloco/vault-agent.sock";
 /// One ContextResponse with a compressed screenshot fits comfortably;
 /// anything larger is bogus and refused.
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
@@ -50,9 +50,9 @@ pub fn socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH))
 }
 
-/// The daemon-owned socket path (`SUDO_TOUCH_AGENT_SOCKET` overrides).
+/// The daemon-owned socket path (`SUDOLOCO_AGENT_SOCKET` overrides).
 pub fn socket_path() -> PathBuf {
-    socket_path_from_env(std::env::var_os("SUDO_TOUCH_AGENT_SOCKET").as_deref())
+    socket_path_from_env(std::env::var_os("SUDOLOCO_AGENT_SOCKET").as_deref())
 }
 
 /// Dedicated vault socket path resolution, split out for testing.
@@ -63,9 +63,9 @@ pub fn vault_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(DEFAULT_VAULT_SOCKET_PATH))
 }
 
-/// The daemon-owned vault socket (`SUDO_TOUCH_VAULT_AGENT_SOCKET` overrides).
+/// The daemon-owned vault socket (`SUDOLOCO_VAULT_AGENT_SOCKET` overrides).
 pub fn vault_socket_path() -> PathBuf {
-    vault_socket_path_from_env(std::env::var_os("SUDO_TOUCH_VAULT_AGENT_SOCKET").as_deref())
+    vault_socket_path_from_env(std::env::var_os("SUDOLOCO_VAULT_AGENT_SOCKET").as_deref())
 }
 
 /// Encode one `AgentIpcMessage` as a length-prefixed frame.
@@ -129,7 +129,7 @@ pub async fn run_session_loop(
     loop {
         log_info(&format!("connecting to {}", path.display()));
         let stream = connect_until_ready(&path).await;
-        log_info("connected to sudo-touchd over agent.sock");
+        log_info("connected to loco over agent.sock");
         out_rx = run_session(&state, &out_tx, out_rx, stream).await;
         #[cfg(target_os = "macos")]
         { state.rules.write().await.forward_enabled = false; }
@@ -143,7 +143,7 @@ pub async fn run_vault_session_loop() {
     loop {
         log_info(&format!("connecting to vault broker at {}", path.display()));
         let stream = connect_until_ready(&path).await;
-        log_info("connected to sudo-touchd over vault-agent.sock");
+        log_info("connected to loco over vault-agent.sock");
         match run_vault_session(stream).await {
             Ok(()) => log_warn("vault-agent.sock closed by peer"),
             Err(error) => log_warn(&format!("vault-agent.sock session failed: {error}")),
@@ -294,7 +294,7 @@ async fn dispatch(
     // The preview service accepts only alerts and on-demand active-window viewing.
     if std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1")
         && !matches!(&msg, AgentIpcMessage::RulesUpdated(_) | AgentIpcMessage::StreamStop
-            | AgentIpcMessage::StreamStart { mode: sudo_touch_protocol::StreamMode::ActiveWindow, .. })
+            | AgentIpcMessage::StreamStart { mode: sudoloco_protocol::StreamMode::ActiveWindow, .. })
     {
         return Ok(());
     }
@@ -304,7 +304,7 @@ async fn dispatch(
     }
     match msg {
         AgentIpcMessage::RulesUpdated(rules) => {
-            log_info("rules updated by sudo-touchd");
+            log_info("rules updated by loco");
             #[cfg(target_os = "macos")]
             if state.rules().await != rules { stream_manager.stop(); }
             state.set_rules(rules).await;
@@ -335,7 +335,7 @@ async fn dispatch(
             #[cfg(target_os = "macos")]
             if rules.screenshot_mode == ScreenshotMode::Off ||
                 (rules.screenshot_mode == ScreenshotMode::ActiveWindow &&
-                 mode == sudo_touch_protocol::StreamMode::FullDisplay) {
+                 mode == sudoloco_protocol::StreamMode::FullDisplay) {
                 stream_manager.stop();
                 let _ = out_tx.send(stream::blocked_stream_message()).await;
                 return Ok(());
@@ -397,7 +397,7 @@ async fn dispatch(
         | AgentIpcMessage::StreamBlocked { .. }
         | AgentIpcMessage::ShellOutput { .. }
         | AgentIpcMessage::VaultBridgeResponse { .. } => {
-            log_warn("unexpected message from sudo-touchd (the agent sends these, never receives them)");
+            log_warn("unexpected message from loco (the agent sends these, never receives them)");
         }
     }
     Ok(())
@@ -517,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn frame_round_trip_all_message_kinds() {
         let messages = vec![
-            AgentIpcMessage::NotificationEvent(sudo_touch_protocol::DesktopNotification {
+            AgentIpcMessage::NotificationEvent(sudoloco_protocol::DesktopNotification {
                 icon_png: None,
                 id: "n1".into(),
                 host_id: "semac".into(),
@@ -525,7 +525,7 @@ mod tests {
                 summary: "s".into(),
                 body: "b".into(),
                 urgency: 1,
-                priority: sudo_touch_protocol::NotificationPriority::Normal,
+                priority: sudoloco_protocol::NotificationPriority::Normal,
                 timestamp: 42,
                 read: false,
             }),
@@ -540,9 +540,9 @@ mod tests {
                 screenshot_bytes_b64: Some(B64.encode([0xFF, 0xD8, 0x01])),
                 blocked_by_policy: false,
             },
-            AgentIpcMessage::RulesUpdated(sudo_touch_protocol::NotificationRules::default()),
+            AgentIpcMessage::RulesUpdated(sudoloco_protocol::NotificationRules::default()),
             AgentIpcMessage::StreamStart {
-                mode: sudo_touch_protocol::StreamMode::FullDisplay,
+                mode: sudoloco_protocol::StreamMode::FullDisplay,
                 max_fps: 15,
                 max_width: 1280,
                 blocklist: vec!["deadbolt".into()],
@@ -561,7 +561,7 @@ mod tests {
                 reason: "active_window_blocklist".into(),
             },
             AgentIpcMessage::StreamInput {
-                event: sudo_touch_protocol::InputEvent::KeyDown {
+                event: sudoloco_protocol::InputEvent::KeyDown {
                     key: "a".into(),
                 },
             },

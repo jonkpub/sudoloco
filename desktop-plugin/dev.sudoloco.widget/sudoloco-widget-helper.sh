@@ -11,12 +11,12 @@ readonly QR_PNG="$STATE_DIR/pair.png"
 readonly LINK="$STATE_DIR/pair.url"
 
 find_daemon_bin() {
-  if [[ -x /usr/local/bin/sudo-touchd ]]; then
-    printf '%s\n' "/usr/local/bin/sudo-touchd"
+  if [[ -x /usr/local/bin/loco ]]; then
+    printf '%s\n' "/usr/local/bin/loco"
     return 0
   fi
-  if command -v sudo-touchd >/dev/null 2>&1; then
-    command -v sudo-touchd
+  if command -v loco >/dev/null 2>&1; then
+    command -v loco
     return 0
   fi
   return 1
@@ -48,10 +48,9 @@ cmd_status() {
   local extra_note="${1:-}"
 
 
-  local daemon_bin="" daemon_running agent_running v1_active
-  daemon_running="$(svc_active sudo-touchd system)"
-  agent_running="$(svc_active sudo-touch-agent user)"
-  v1_active="$(svc_active sudo-touch system)"
+  local daemon_bin="" daemon_running agent_running
+  daemon_running="$(svc_active sudoloco.service system)"
+  agent_running="$(svc_active sudoloco-agent.service user)"
 
   if daemon_bin="$(find_daemon_bin)"; then
     local live_json
@@ -59,7 +58,6 @@ cmd_status() {
       printf '%s' "$live_json" | jq \
         --argjson daemon_running "$daemon_running" \
         --argjson agent_running "$agent_running" \
-        --argjson v1_active "$v1_active" \
         --arg note "$extra_note" \
         '. + {
           demo_preview: false,
@@ -78,16 +76,15 @@ cmd_status() {
           }],
           daemon_running: $daemon_running,
           agent_running: $agent_running,
-          v1_active: $v1_active,
           permission_note: (if $note != "" then $note else (.permission_note // "") end)
         }'
       return 0
     fi
 
   fi
-  jq -n --argjson v1 "$v1_active" --argjson running "$daemon_running" \
-    '{armed:false,forward_enabled:false,v1_active:$v1,daemon_running:$running,
-      permission_note:"v2 status unavailable. Check the daemon and permissions."}'
+  jq -n --argjson running "$daemon_running" \
+    '{armed:false,forward_enabled:false,daemon_running:$running,
+      permission_note:"Status unavailable. Check the loco daemon and permissions."}'
 }
 
 cmd_qr() {

@@ -4,7 +4,7 @@ import { bindings, defineConfig, exports } from "cf/config";
 // its exported classes, and binding types from src/index.ts.
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-const WORKER_NAME = "sudo-touch-hub";
+const WORKER_NAME = "sudoloco-hub";
 
 export default defineConfig({
   worker: {
@@ -31,17 +31,14 @@ export default defineConfig({
         exportName: "PushRateLimitDO",
       }),
 
-      // Opaque E2EE screenshot blobs: screenshots/<host_id>/<id>.enc
-      SCREENSHOTS_R2: bindings.r2({ name: "sudo-touch-screenshots" }),
-
       // Static PWA assets from ../dist/web (see vite.config.ts publicDir).
       ASSETS: bindings.assets(),
 
       // Web Push VAPID credentials. Synthetic dev values live in .dev.vars;
       // production values are set as secrets (cf deploy --secrets-file or
       // npx wrangler secret put). None of these ever carry sudo commands.
-      SUDO_TOUCH_HOST_TOKEN: bindings.secret(),
-      SUDO_TOUCH_PHONE_TOKEN: bindings.secret(),
+      SUDOLOCO_HOST_TOKEN: bindings.secret(),
+      SUDOLOCO_PHONE_TOKEN: bindings.secret(),
       VAPID_PUBLIC_KEY: bindings.secret(),
       VAPID_PRIVATE_KEY: bindings.secret(),
       VAPID_SUBJECT: bindings.secret(),

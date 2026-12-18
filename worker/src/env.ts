@@ -2,22 +2,21 @@ import type { UserHubDO } from "./hub_do.ts";
 import type { PushRateLimitDO } from "./push_rate_limit_do.ts";
 
 /**
- * Bindings for the sudo-touch control & history plane.
+ * Bindings for the Sudoloco control & history plane.
  *
  * SECURITY INVARIANT: nothing in this plane carries sudo approval commands,
  * WebAuthn assertions, auth tokens, or Deadbolt secrets. All persisted and
  * relayed payloads are opaque AES-256-GCM `EncryptedEnvelope`s produced by
- * the host; the Worker and `UserHubDO` never hold the key.
+ * the host; the Worker and `UserHubDO` never hold the key. Screenshots travel
+ * strictly over the iroh P2P plane and are never stored here.
  */
 export interface Env {
-  SUDO_TOUCH_HOST_TOKEN: string;
-  SUDO_TOUCH_PHONE_TOKEN: string;
+  SUDOLOCO_HOST_TOKEN: string;
+  SUDOLOCO_PHONE_TOKEN: string;
   /** Per-user hub: SQLite audit log, notifications, rules, push subs. */
   USER_HUB: DurableObjectNamespace<UserHubDO>;
   /** One deployment-wide budget that cannot be bypassed with alternate hubs. */
   PUSH_RATE_LIMIT: DurableObjectNamespace<PushRateLimitDO>;
-  /** Opaque encrypted screenshot blobs (`screenshots/<host_id>/<id>.enc`). */
-  SCREENSHOTS_R2: R2Bucket;
   /** Static PWA assets served from ../dist/web. */
   ASSETS: Fetcher;
   /** base64url 65-byte raw EC P-256 public key (also served at /api/push/vapid). */

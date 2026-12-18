@@ -26,7 +26,7 @@ const url = process.env.PWA_URL || 'http://127.0.0.1:18765/';
       page.setDefaultTimeout(60000);
       if (mode === 'reload') await page.reload();
       else await page.goto(url + (offline ? '?offline=1' : ''));
-      await page.waitForFunction(() => window.stWasm && !document.querySelector('#status'));
+      await page.waitForFunction(() => window.locoWasm && !document.querySelector('#status'));
       await page.waitForFunction(() => !!navigator.serviceWorker.controller);
       const names = await page.evaluate(() => caches.keys());
       const cache = names.find(k => /^sudoloco-[a-f0-9]{16}$/.test(k));
@@ -34,7 +34,7 @@ const url = process.env.PWA_URL || 'http://127.0.0.1:18765/';
       if (!offline) build = cache;
       assert.equal(cache, build);
       await page.locator('canvas[data-rune-canvas]').first().waitFor({ state: 'visible' });
-      assert.equal(await page.evaluate(() => window.stBridge.isStandalonePwa()), standalone);
+      assert.equal(await page.evaluate(() => window.locoBridge.isStandalonePwa()), standalone);
       const sizes = standalone ? [[393, 852], [852, 393], [320, 568]] : [[390, 844]];
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });

@@ -38,14 +38,14 @@ await page.evaluate(async()=>{
      return create(opts);
    };
  }
- const r=JSON.parse(await stBridge.enrollPasskey('localhost'));
- await stBridge.rememberHost('fake','machine','seed123',r.credentialId,'localhost','audit');
- stBridge.lockSettings();
+ const r=JSON.parse(await locoBridge.enrollPasskey('localhost'));
+ await locoBridge.rememberHost('fake','machine','seed123',r.credentialId,'localhost','audit');
+ locoBridge.lockSettings();
  document.getElementById('cancel').click();
 });
 await page.waitForTimeout(80);
-assert.equal(await page.evaluate(()=>stBridge.deviceSeed('fake')),'seed123');
-await page.evaluate(()=>stBridge.lockSettings());
+assert.equal(await page.evaluate(()=>locoBridge.deviceSeed('fake')),'seed123');
+await page.evaluate(()=>locoBridge.lockSettings());
 const verify=async()=>{await page.click('#verify');await page.waitForTimeout(350);};
 await verify();
 if (await page.locator('#verify').textContent()==='Create App Lock passkey') {
@@ -54,7 +54,7 @@ if (await page.locator('#verify').textContent()==='Create App Lock passkey') {
 assert.equal(await page.locator('#verify').innerText(),'Confirm with passkey');
 await verify();
 await page.waitForSelector('dialog[open]');
-const sealed=async()=>assert(await page.evaluate(()=>!window.started&&!localStorage.getItem('sudoloco.devices.v1').includes('seed123')&&stBridge.lockEnabled()));
+const sealed=async()=>assert(await page.evaluate(()=>!window.started&&!localStorage.getItem('sudoloco.devices.v1').includes('seed123')&&locoBridge.lockEnabled()));
 await sealed();
 
 await page.keyboard.press('Escape');
@@ -63,12 +63,12 @@ assert(await page.locator('dialog[open]').count());
 await page.evaluate(()=>{const real=navigator.credentials.get.bind(navigator.credentials);navigator.credentials.get=()=>{navigator.credentials.get=real;throw new DOMException('Cancelled','NotAllowedError')}});
 await verify();await sealed();
 await verify();await page.waitForFunction(()=>window.started);
-assert.equal(await page.evaluate(()=>stBridge.deviceSeed('fake')),'seed123');
+assert.equal(await page.evaluate(()=>locoBridge.deviceSeed('fake')),'seed123');
 await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:true});document.dispatchEvent(new Event('visibilitychange'))});
 await page.waitForSelector('dialog[open]');await sealed();
 await verify();await page.waitForFunction(()=>window.started);
-await page.evaluate(()=>stBridge.lockSettings());await verify();
-await page.waitForFunction(()=>window.started&&!stBridge.lockEnabled());
+await page.evaluate(()=>locoBridge.lockSettings());await verify();
+await page.waitForFunction(()=>window.started&&!locoBridge.lockEnabled());
 console.log('PASS');
 }finally{await browser.close()}
 })()

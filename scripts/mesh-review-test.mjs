@@ -260,11 +260,11 @@ export async function phone(wk = false) {
       await p.evaluate(async () => (await navigator.serviceWorker.ready).scope),
       base + "/app/",
     );
-    assert(await p.evaluate(() => window.stBridge.reviewEntry()));
+    assert(await p.evaluate(() => window.locoBridge.reviewEntry()));
     const review = (payload) =>
       p.evaluate(
         async (value) =>
-          JSON.parse(await window.stBridge.reviewTasks(JSON.stringify(value))),
+          JSON.parse(await window.locoBridge.reviewTasks(JSON.stringify(value))),
         payload,
       );
     const connect = async (workflow, mode = "paste") => {
@@ -275,7 +275,7 @@ export async function phone(wk = false) {
       await button(p, /Pair via QR Code/i).waitFor({ state: "visible" });
       await p.waitForTimeout(1200);
       assert.equal(
-        await p.evaluate(() => window.stBridge.ownerAvailable()),
+        await p.evaluate(() => window.locoBridge.ownerAvailable()),
         false,
       );
       assert.equal(await button(p, /Pair on this network/i).count(), 0);
@@ -307,7 +307,7 @@ export async function phone(wk = false) {
       );
       await tap(p, create);
       assert((await first).ok(), "Virtual passkey login rejected");
-      await p.waitForFunction(() => window.stBridge.reviewVisible());
+      await p.waitForFunction(() => window.locoBridge.reviewVisible());
       assert(
         await p.evaluate(() => {
           const { session, credentialId } = JSON.parse(
@@ -338,7 +338,7 @@ export async function phone(wk = false) {
       const logout = p.waitForResponse(
         (r) => r.url() === base + "/v1/passkeys/logout",
       );
-      await p.evaluate(() => window.stBridge.forgetReview());
+      await p.evaluate(() => window.locoBridge.forgetReview());
       assert((await logout).ok());
       assert(
         await p.evaluate(() => !sessionStorage.getItem("sl.device.session.v1")),
@@ -346,7 +346,7 @@ export async function phone(wk = false) {
       assert.equal(
         await p.evaluate(async () => {
           try {
-            await window.stBridge.reviewTasks("{}");
+            await window.locoBridge.reviewTasks("{}");
             return false;
           } catch (e) {
             return e === "auth";

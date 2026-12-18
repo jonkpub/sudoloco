@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use sudo_touch_protocol::{AgentIpcMessage, InputEvent, IrohMessage, StreamMode};
+use sudoloco_protocol::{AgentIpcMessage, InputEvent, IrohMessage, StreamMode};
 use tracing::{debug, info, warn};
 
 use crate::Ctx;
@@ -195,9 +195,9 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    fn test_ctx(tag: &str, rules: sudo_touch_protocol::NotificationRules) -> (Arc<Ctx>, PathBuf) {
+    fn test_ctx(tag: &str, rules: sudoloco_protocol::NotificationRules) -> (Arc<Ctx>, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-stream-{tag}-{}-{}",
+            "loco-stream-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));
@@ -258,7 +258,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_start_relays_blocklist_to_the_agent() {
-        let rules = sudo_touch_protocol::NotificationRules::default();
+        let rules = sudoloco_protocol::NotificationRules::default();
         let blocklist = rules.screenshot_blocklist.clone();
         let (ctx, sock) = test_ctx("start", rules);
         let serve_sock = sock.clone();
@@ -286,7 +286,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_stop_reaches_agent_only_after_last_viewer() {
-        let (ctx, sock) = test_ctx("stop", sudo_touch_protocol::NotificationRules::default());
+        let (ctx, sock) = test_ctx("stop", sudoloco_protocol::NotificationRules::default());
         let serve_sock = sock.clone();
         let server = {
             let ctx = ctx.clone();
@@ -317,7 +317,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_input_dropped_when_remote_input_disabled() {
-        let rules = sudo_touch_protocol::NotificationRules {
+        let rules = sudoloco_protocol::NotificationRules {
             allow_remote_input: false,
             ..Default::default()
         };
@@ -344,7 +344,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_input_forwarded_when_remote_input_enabled() {
-        let rules = sudo_touch_protocol::NotificationRules {
+        let rules = sudoloco_protocol::NotificationRules {
             allow_remote_input: true,
             ..Default::default()
         };
@@ -376,7 +376,7 @@ mod tests {
 
     #[tokio::test]
     async fn frames_without_viewers_are_dropped() {
-        let (ctx, _sock) = test_ctx("noviewer", sudo_touch_protocol::NotificationRules::default());
+        let (ctx, _sock) = test_ctx("noviewer", sudoloco_protocol::NotificationRules::default());
         assert_eq!(
             forward_frame(&ctx, 1, 2, 3, 4, true, "vp8".into(), B64.encode([9u8])),
             0

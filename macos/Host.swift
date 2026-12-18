@@ -76,9 +76,9 @@ final class HostSession {
       "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
       "HOME": files.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
-      "SUDO_TOUCH_DATA_DIR": root, "SUDO_TOUCH_SOCKET": root + "/pam.sock",
-      "SUDO_TOUCH_AGENT_SOCKET": root + "/agent.sock", "SUDO_TOUCH_HOSTNAME": s?.hostname ?? "Mac",
-      "SUDO_TOUCH_RP_ID": s?.domain ?? "", "SUDO_TOUCH_WORKER_URL": s?.worker ?? "",
+      "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
+      "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
+      "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
     p.standardInput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
@@ -95,7 +95,7 @@ final class HostSession {
       data = try Data(contentsOf: url)
     } else {
       guard systemMode || Settings.load() != nil else { throw Failure.invalid }
-      let p = process("sudo-touchd", arguments)
+      let p = process("loco", arguments)
       if systemMode {
         // Only fixed menu verbs and values may reach the privileged helper.
         guard
@@ -135,12 +135,12 @@ final class HostSession {
           "toggle", "--armed", "false", "--forward", "false", "--screenshots", "off",
         ])
       }
-      daemon = process("sudo-touchd", ["serve"])
+      daemon = process("loco", ["serve"])
       try daemon?.run()
     }
     if agent?.isRunning != true {
       let channel = Pipe()
-      let p = process("sudo-touch-agent", [])
+      let p = process("sudoloco-agent", [])
       p.standardInput = channel
       try p.run()
       pipe = channel

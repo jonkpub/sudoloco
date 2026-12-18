@@ -1,4 +1,4 @@
-//! Phase 3: `voxl`-style Live Peek streaming for `sudo-touchd`.
+//! Phase 3: `voxl`-style Live Peek streaming for `loco`.
 //!
 //! Two capture backends, one contract:
 //!
@@ -9,12 +9,12 @@
 //!   downscales to `max_width`. It emits compact JPEG keyframes
 //!   (`codec: "jpeg"`) by default, or raw H.264 Annex-B NAL units
 //!   (`codec: "avc1.42001f"`) when an external encoder command is configured
-//!   in `SUDO_TOUCH_STREAM_ENCODER` (argv only, never a shell).
-//! * **Optional `voxl-server` loopback bridge** — when `SUDO_TOUCH_VOXL_WS`
+//!   in `SUDOLOCO_STREAM_ENCODER` (argv only, never a shell).
+//! * **Optional `voxl-server` loopback bridge** — when `SUDOLOCO_VOXL_WS`
 //!   points at a local `voxl` server (e.g. `ws://127.0.0.1:9000`), the pump
 //!   connects *out* to that loopback WebSocket, receives H.264 chunks, gates
 //!   each one against the privacy blocklist, and relays them over
-//!   `agent.sock` to `sudo-touchd`, which forwards them onward over the
+//!   `agent.sock` to `loco`, which forwards them onward over the
 //!   direct `iroh` QUIC stream. No listening socket is ever opened by this
 //!   agent, the voxl server only ever binds loopback, and remote transport is
 //!   handled entirely by iroh relays — **zero exposed ports**.
@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AgentIpcMessage, InputEvent, NotificationRules, StreamMode, WindowContext,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -85,10 +85,10 @@ pub const MAX_RAW_FRAME_BYTES: usize = 3 * 1024 * 1024;
 pub const MAX_PASTE_BYTES: usize = 64 * 1024;
 /// Single scroll delta cap (scroll events are validated, not amplified).
 pub const MAX_SCROLL_STEP: f32 = 50.0;
-/// `SUDO_TOUCH_VOXL_WS`: loopback voxl-server WebSocket URL.
-pub const ENV_VOXL_WS: &str = "SUDO_TOUCH_VOXL_WS";
-/// `SUDO_TOUCH_STREAM_ENCODER`: external H.264 encoder argv (space-separated).
-pub const ENV_STREAM_ENCODER: &str = "SUDO_TOUCH_STREAM_ENCODER";
+/// `SUDOLOCO_VOXL_WS`: loopback voxl-server WebSocket URL.
+pub const ENV_VOXL_WS: &str = "SUDOLOCO_VOXL_WS";
+/// `SUDOLOCO_STREAM_ENCODER`: external H.264 encoder argv (space-separated).
+pub const ENV_STREAM_ENCODER: &str = "SUDOLOCO_STREAM_ENCODER";
 /// Longest encoder argv the agent will run.
 pub const MAX_ENCODER_ARGS: usize = 48;
 /// Longest single encoder argv token.
@@ -410,7 +410,7 @@ pub fn is_annexb_keyframe(bytes: &[u8]) -> bool {
 // External H.264 encoder (optional)
 // ---------------------------------------------------------------------------
 
-/// Split `SUDO_TOUCH_STREAM_ENCODER` into a bounded, whitespace-separated
+/// Split `SUDOLOCO_STREAM_ENCODER` into a bounded, whitespace-separated
 /// argv. Pure; rejects empty or oversized commands.
 pub fn parse_encoder_argv(raw: &str) -> Option<Vec<String>> {
     let argv: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
@@ -715,7 +715,7 @@ pub struct VoxlTarget {
     pub path: String,
 }
 
-/// Parse and validate a `SUDO_TOUCH_VOXL_WS` URL. Only plaintext loopback
+/// Parse and validate a `SUDOLOCO_VOXL_WS` URL. Only plaintext loopback
 /// `ws://` targets are accepted: `wss://` needs a TLS client this bridge
 /// does not wire up, and any non-loopback host is refused outright so the
 /// bridge can never be pointed at a remote machine.
@@ -1582,7 +1582,7 @@ fn report_tool_spawn_failure(binary: &str, err: &std::io::Error) {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use sudo_touch_protocol::NotificationRules;
+    use sudoloco_protocol::NotificationRules;
 
     use super::*;
 

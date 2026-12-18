@@ -1,4 +1,4 @@
-// sudo-touch service worker: offline app shell, blind push wakes, and app-icon badge numbers.
+// sudoloco service worker: offline app shell, blind push wakes, and app-icon badge numbers.
 //
 // The direct device-auth plane (iroh QUIC) never goes through here — it lives in
 // the page's wasm. Only the static shell is cached; every /api/* request to the
@@ -122,7 +122,7 @@ self.addEventListener('push', (event) => {
       body: wake.kind === 'sudo' ? 'A sudo approval is waiting.' : 'New activity on your host.',
       icon: './icon-192x192.png',
       badge: './icon-192x192.png',
-      tag: `sudo-touch-${wake.kind}`,
+      tag: `sudoloco-${wake.kind}`,
       // Opaque wake IDs select a card only after the app has authenticated.
       data: { kind: wake.kind, id: wake.id },
       silent: false,

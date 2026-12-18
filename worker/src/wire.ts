@@ -19,8 +19,6 @@ export interface AuditRow {
   hash: string;
   decision: DecisionLabel;
   encrypted_blob: string;
-  /** R2 key of the encrypted screenshot, when one was captured. */
-  screenshot_key: string | null;
   created_at: number;
 }
 

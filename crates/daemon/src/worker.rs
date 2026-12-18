@@ -13,16 +13,14 @@
 //!   `{ host_id, hostname, iroh_node_id, pubkey }` (called on startup when a
 //!   worker URL is configured).
 //! - `POST /api/host/audit` body:
-//!   `{ host_id, seq, prev_hash, hash, decision, encrypted_blob,
-//!   screenshot_key, push }` where `encrypted_blob` is the serialized JSON
-//!   *string* of the `EncryptedEnvelope` sealing the `AuditRecord`,
-//!   `decision` is one of the worker's `isDecisionLabel` labels (see
-//!   [`decision_label`]), and `screenshot_key` is the R2 object key
-//!   `screenshots/<host_id>/<id>.enc` (or null).
+//!   `{ host_id, seq, prev_hash, hash, decision, encrypted_blob, push }`
+//!   where `encrypted_blob` is the serialized JSON *string* of the
+//!   `EncryptedEnvelope` sealing the `AuditRecord`, and `decision` is one of
+//!   the worker's `isDecisionLabel` labels (see [`decision_label`]).
 //! - `POST /api/host/notifications` body:
 //!   `{ host_id, encrypted_blob, push }` sealing a `DesktopNotification`.
-//! - `PUT /api/screenshots/{host_id}/{id}?ttl={seconds}` body: the raw JSON
-//!   bytes of an `EncryptedEnvelope`; `ttl` clamped to 1..=3600.
+//! - Screenshots never reach the Worker: live captures flow directly over the
+//!   iroh P2P plane and are never archived in object storage.
 //! - `POST /api/push/wake` body: `{ kind, id }` — NO `host_id`, the worker
 //!   rejects unexpected fields. A blind wake; the device then connects over
 //!   iroh for the real content.
@@ -37,7 +35,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail};
 use ed25519_dalek::VerifyingKey;
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AuditRecord, DecisionMethod, EncryptedEnvelope, NotificationRules, SignedRulesUpdate,
     open_json, verify_rules_update,
 };
@@ -46,7 +44,7 @@ use tracing::{debug, info, warn};
 
 use crate::Ctx;
 
-const USER_AGENT: &str = concat!("sudo-touchd/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("loco/", env!("CARGO_PKG_VERSION"));
 
 /// Best-effort budget for one control-plane call that must not stall a
 /// decision (rules fetch, registration).
@@ -68,22 +66,6 @@ pub fn decision_label(method: DecisionMethod) -> &'static str {
     }
 }
 
-/// R2 object key for a screenshot, matching the worker's `R2_KEY_PATTERN`
-/// (`screenshots/<host>/<id>.enc`).
-pub fn screenshot_key(host_id: &str, screenshot_id: &str) -> String {
-    format!("screenshots/{host_id}/{screenshot_id}.enc")
-}
-
-/// `PUT /api/screenshots` accepts `ttl` seconds in 1..=3600 only.
-pub fn clamp_screenshot_ttl_seconds(ttl_seconds: u64) -> u64 {
-    ttl_seconds.clamp(1, 3600)
-}
-
-/// Convert the rules' TTL (hours) into a worker-legal `ttl` seconds value.
-pub fn ttl_seconds_from_hours(hours: u32) -> u64 {
-    clamp_screenshot_ttl_seconds(u64::from(hours) * 3600)
-}
-
 // ---------------------------------------------------------------------------
 // Wire bodies (pure functions so tests can pin the exact contracts).
 // ---------------------------------------------------------------------------
@@ -103,11 +85,6 @@ fn audit_body(
     encrypted_blob: &str,
     push: bool,
 ) -> serde_json::Value {
-    let screenshot_key = record
-        .request
-        .screenshot_id
-        .as_ref()
-        .map(|id| screenshot_key(host_id, id));
     serde_json::json!({
         "host_id": host_id,
         "seq": record.seq,
@@ -115,7 +92,6 @@ fn audit_body(
         "hash": record.hash,
         "decision": decision_label(record.decision.method),
         "encrypted_blob": encrypted_blob,
-        "screenshot_key": screenshot_key,
         "push": push,
     })
 }
@@ -131,13 +107,6 @@ fn notification_body(host_id: &str, encrypted_blob: &str, push: bool) -> serde_j
 /// `{ kind, id }` ONLY: the worker's `strictFields` rejects a `host_id` key.
 fn wake_body(kind: &str, id: &str) -> serde_json::Value {
     serde_json::json!({ "kind": kind, "id": id })
-}
-
-fn screenshot_upload_url(base: &str, host_id: &str, id: &str, ttl_seconds: u64) -> String {
-    format!(
-        "{base}/api/screenshots/{host_id}/{id}?ttl={}",
-        clamp_screenshot_ttl_seconds(ttl_seconds)
-    )
 }
 
 /// The serialized JSON string of an `EncryptedEnvelope` — the form every
@@ -171,7 +140,7 @@ impl WorkerClient {
         }
         let mut headers = reqwest::header::HeaderMap::new();
         let mut relay_header = None;
-        if let Ok(token) = std::env::var("SUDO_TOUCH_HOST_TOKEN") {
+        if let Ok(token) = std::env::var("SUDOLOCO_HOST_TOKEN") {
             if !base.starts_with("https://") { bail!("relay credentials require HTTPS"); }
             let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))?;
             value.set_sensitive(true);
@@ -300,33 +269,6 @@ impl WorkerClient {
         let status = response.status();
         if !status.is_success() {
             bail!("notification upload returned {status}");
-        }
-        Ok(())
-    }
-
-    /// `PUT /api/screenshots/{host_id}/{id}?ttl=` — archive the encrypted
-    /// screenshot bytes to R2 (only called when
-    /// `rules.archive_screenshots_offline` is on). The body is the raw JSON
-    /// of the `EncryptedEnvelope`; `ttl` is clamped to 1..=3600.
-    pub async fn put_screenshot(
-        &self,
-        id: &str,
-        envelope: &EncryptedEnvelope,
-        ttl_seconds: u64,
-        timeout: Duration,
-    ) -> anyhow::Result<()> {
-        let url = screenshot_upload_url(&self.base, &self.host_id, id, ttl_seconds);
-        let response = self
-            .http
-            .put(url)
-            .timeout(timeout)
-            .json(envelope)
-            .send()
-            .await
-            .map_err(|e| anyhow!("screenshot upload: {e}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            bail!("screenshot upload returned {status}");
         }
         Ok(())
     }
@@ -538,14 +480,14 @@ fn apply_rules_update(ctx: &Arc<Ctx>, update: VerifiedRulesUpdate) -> bool {
 mod tests {
     use super::*;
     use ed25519_dalek::SigningKey;
-    use sudo_touch_protocol::{
+    use sudoloco_protocol::{
         GENESIS_HASH, SudoDecision, SudoRequestPayload, WindowContext, seal_json,
         sign_audit_record, sign_rules_update,
     };
 
     fn test_ctx(tag: &str) -> Arc<Ctx> {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-worker-{tag}-{}-{}",
+            "loco-worker-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));
@@ -612,12 +554,12 @@ mod tests {
 
     #[test]
     fn builds_urls_from_worker_base() {
-        let worker = WorkerClient::new("https://sudo-touch.example.workers.dev/", "abcd1234")
+        let worker = WorkerClient::new("https://sudoloco.example.workers.dev/", "abcd1234")
             .unwrap();
-        assert_eq!(worker.base, "https://sudo-touch.example.workers.dev");
+        assert_eq!(worker.base, "https://sudoloco.example.workers.dev");
         assert_eq!(
             worker.ws_url(),
-            "wss://sudo-touch.example.workers.dev/api/ws?role=host&hostId=abcd1234"
+            "wss://sudoloco.example.workers.dev/api/ws?role=host&hostId=abcd1234"
         );
 
         let dev = WorkerClient::new("http://localhost:8787", "abcd1234").unwrap();
@@ -670,8 +612,8 @@ mod tests {
         let obj = body.as_object().unwrap();
         assert_eq!(
             obj.len(),
-            8,
-            "fields: host_id, seq, prev_hash, hash, decision, encrypted_blob, screenshot_key, push"
+            7,
+            "fields: host_id, seq, prev_hash, hash, decision, encrypted_blob, push"
         );
         assert_eq!(obj["host_id"], ctx.host_id());
         assert_eq!(obj["seq"], 1);
@@ -685,12 +627,7 @@ mod tests {
         let round: EncryptedEnvelope =
             serde_json::from_str(obj["encrypted_blob"].as_str().unwrap()).unwrap();
         assert_eq!(round, envelope);
-        // screenshot_key is the R2 object key, not the bare id.
-        assert_eq!(obj["screenshot_key"], screenshot_key(&ctx.host_id(), "deadbeef"));
-        assert_eq!(
-            obj["screenshot_key"],
-            format!("screenshots/{}/deadbeef.enc", ctx.host_id())
-        );
+        assert!(obj.get("screenshot_key").is_none());
     }
 
     #[test]
@@ -718,10 +655,10 @@ mod tests {
     }
 
     #[test]
-    fn audit_body_without_screenshot_has_a_null_key() {
+    fn audit_body_without_screenshot_has_no_extra_key() {
         let record = sample_record(2, DecisionMethod::OfflineFailFast, None);
         let body = audit_body("h0st", &record, "blob", true);
-        assert_eq!(body["screenshot_key"], serde_json::Value::Null);
+        assert!(body.get("screenshot_key").is_none());
         assert_eq!(body["push"], true);
     }
 
@@ -734,26 +671,6 @@ mod tests {
         assert_eq!(obj["host_id"], "h0st");
         assert_eq!(obj["encrypted_blob"], "{\"version\":1}");
         assert_eq!(obj["push"], true);
-    }
-
-    #[test]
-    fn screenshot_upload_url_clamps_ttl_into_the_query() {
-        assert_eq!(
-            screenshot_upload_url("http://w", "h0st", "ab12", 300),
-            "http://w/api/screenshots/h0st/ab12?ttl=300"
-        );
-        assert!(screenshot_upload_url("http://w", "h0st", "ab12", 0).ends_with("?ttl=1"));
-        assert!(
-            screenshot_upload_url("http://w", "h0st", "ab12", 999_999)
-                .ends_with("?ttl=3600")
-        );
-        assert_eq!(clamp_screenshot_ttl_seconds(0), 1);
-        assert_eq!(clamp_screenshot_ttl_seconds(1), 1);
-        assert_eq!(clamp_screenshot_ttl_seconds(3600), 3600);
-        assert_eq!(clamp_screenshot_ttl_seconds(86400), 3600);
-        // rules express TTL in hours; the worker caps at one hour.
-        assert_eq!(ttl_seconds_from_hours(24), 3600);
-        assert_eq!(ttl_seconds_from_hours(0), 1);
     }
 
     // ---- WS rules_updated flow -----------------------------------------

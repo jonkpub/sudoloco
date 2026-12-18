@@ -1,6 +1,6 @@
 //! The browser-side iroh client — the **direct device-auth plane**.
 //!
-//! Dials the paired host's *pinned* `NodeID` over QUIC (ALPN `/sudo-touch/1`),
+//! Dials the paired host's *pinned* `NodeID` over QUIC (ALPN `/sudoloco/1`),
 //! authenticated by NodeID, through n0 relays with hole punching. Nothing here
 //! touches Cloudflare: every `sudo` challenge, WebAuthn assertion, pairing
 //! handshake, Deadbolt vault RPC, pending-request screenshot fetch (`ContextFetch`),
@@ -23,7 +23,7 @@ use std::cell::{Cell, RefCell};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, InputEvent, IrohMessage, StreamMode,
     pairing_fingerprint,
 };
@@ -70,12 +70,12 @@ thread_local! {
 }
 
 /// Commands the UI posts to the client task.
-pub fn change_delivery(net: &NetHandle, change: sudo_touch_protocol::DeliveryChange) -> bool {
+pub fn change_delivery(net: &NetHandle, change: sudoloco_protocol::DeliveryChange) -> bool {
     net.tx.send(Cmd::Delivery(change)).is_ok()
 }
 
 enum Cmd {
-    Delivery(sudo_touch_protocol::DeliveryChange),
+    Delivery(sudoloco_protocol::DeliveryChange),
     Approve { request_id: String, challenge_b64: String, message: Option<String> },
     Respond(RequestKey, Box<IrohMessage>),
     VaultUnlock,
@@ -83,15 +83,15 @@ enum Cmd {
     Vault { action: String, payload: String },
     /// Phase 2: pull a pending request's screenshot straight over iroh auth lane.
     ContextFetch { request_id: String },
-    /// Phase 3: the voxl Live Peek stream over `/sudo-touch/stream/1`.
+    /// Phase 3: the voxl Live Peek stream over `/sudoloco/stream/1`.
     StreamStart { epoch: u64, mode: StreamMode, max_fps: u8, max_width: u16 },
     StreamStop,
     StreamInput { epoch: u64, event: InputEvent },
-    /// Quick Shell over `/sudo-touch/stream/1`.
+    /// Quick Shell over `/sudoloco/stream/1`.
     ShellOpen { session_id: String, cols: u16, rows: u16, command: Option<String> },
     ShellControl { session_id: String, message: IrohMessage },
     ShellClose { session_id: String },
-    /// Pairing completion over `/sudo-touch/auth/1`.
+    /// Pairing completion over `/sudoloco/auth/1`.
     PairComplete {
         pairing_token: String,
         device_name: String,
@@ -213,7 +213,7 @@ fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
                         if secondary.is_none() && !older {
                             s.accept_audit(record);
                         } else if let Some(key) = secondary.or(s.audit_key)
-                            && sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_ok() {
+                            && sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_ok() {
                             if let Some(rows) = s.other_requests.get_mut(&source) {
                                 rows.retain(|r| r.0 != record.request.id);
                             }
@@ -282,7 +282,7 @@ fn poll_decisions(conn: Connection, app: rune::AppHandle<App>, node: String,
             app.update(move |s, tx| {
                 for record in audits {
                     if let Some(key) = secondary {
-                        if sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
+                        if sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
                         if let Some(rows) = s.other_requests.get_mut(&source) {
                             rows.retain(|r| r.0 != record.request.id);
                         }
@@ -363,7 +363,7 @@ async fn observe(node: &str, app: &rune::AppHandle<App>) -> Result<(), String> {
                 s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
             }
             for record in records {
-                if sudo_touch_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
+                if sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
                 if let Some(rows) = s.other_requests.get_mut(&source) {
                     rows.retain(|r| r.0 != record.request.id);
                 }
@@ -406,7 +406,7 @@ async fn run(
     app.update(move |s, _| s.audit_key = Some(audit_key));
 
     // Handshake: identify ourselves on the auth lane.
-    let hello = IrohMessage::Hello { peer_name: "sudo-touch PWA".into(), protocol_version: 1 };
+    let hello = IrohMessage::Hello { peer_name: "sudoloco PWA".into(), protocol_version: 1 };
     match request(&auth_conn, &hello).await? {
         Some(status @ IrohMessage::HostStatus { .. }) => {
             publish_link(&auth_conn, &app);
@@ -490,7 +490,7 @@ async fn run(
             }
             Cmd::Delivery(change) => {
                 let policy = match &change {
-                    sudo_touch_protocol::DeliveryChange::Policy { script, .. } => Some(script.clone()),
+                    sudoloco_protocol::DeliveryChange::Policy { script, .. } => Some(script.clone()),
                     _ => None,
                 };
                 let query = IrohMessage::ChangeDelivery { change };
@@ -992,7 +992,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     if !p.screenshot_revealed { return; }
                     p.context.ingest(&mime, chunk_idx, total_chunks, &data_b64);
                     if p.context.complete() {
-                        s.show_toast("Screenshot received over direct iroh — R2 skipped");
+                        s.show_toast("Screenshot received over direct iroh");
                     }
                 }
                 tx.instant();
@@ -1098,7 +1098,7 @@ pub fn set_remote_input(enabled: bool) {
 }
 
 /// JS → Rust: one remote-input event captured on the voxl canvas, exported to
-/// `globalThis.stWasm.stream_input_event(json)` by wasm-bindgen and forwarded
+/// `globalThis.locoWasm.stream_input_event(json)` by wasm-bindgen and forwarded
 /// over the direct iroh stream — only while the opt-in is enabled.
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn stream_input_event(json: &str) {
@@ -1155,18 +1155,18 @@ async fn send_response(app: &rune::AppHandle<App>, conn: &Connection, key: Reque
     });
 }
 
-/// Request a Face ID WebAuthn challenge + unlock on `/sudo-touch/vault/1`.
+/// Request a Face ID WebAuthn challenge + unlock on `/sudoloco/vault/1`.
 pub fn vault_unlock(net: NetHandle) {
     let _ = net.tx.send(Cmd::VaultUnlock);
 }
 
-/// Immediately lock the `/sudo-touch/vault/1` session.
+/// Immediately lock the `/sudoloco/vault/1` session.
 pub fn vault_lock(net: NetHandle) {
     bridge::set_vault_open(false);
     let _ = net.tx.send(Cmd::VaultLock);
 }
 
-/// Run a Deadbolt vault RPC strictly over `/sudo-touch/vault/1`.
+/// Run a Deadbolt vault RPC strictly over `/sudoloco/vault/1`.
 pub fn vault_rpc(net: NetHandle, action: &str, payload: &str) {
     let _ = net.tx.send(Cmd::Vault {
         action: action.into(),
@@ -1175,7 +1175,7 @@ pub fn vault_rpc(net: NetHandle, action: &str, payload: &str) {
 }
 
 /// Phase 2: fetch a pending request's screenshot `ContextFetch` → `ContextBlob`
-/// over the direct stream — R2 is never involved.
+/// over the direct stream.
 pub fn context_fetch(net: NetHandle, request_id: String) {
     let _ = net.tx.send(Cmd::ContextFetch { request_id });
 }
@@ -1260,7 +1260,7 @@ fn apply_peek(app: &rune::AppHandle<App>, node: String, epoch: u64, msg: IrohMes
     });
 }
 
-/// Complete QR pairing over `/sudo-touch/auth/1`.
+/// Complete QR pairing over `/sudoloco/auth/1`.
 pub fn pair_complete(
     net: NetHandle,
     pairing_token: String,
@@ -1274,7 +1274,7 @@ pub fn pair_complete(
     });
 }
 
-/// Start a Quick Shell command or session over `/sudo-touch/stream/1`.
+/// Start a Quick Shell command or session over `/sudoloco/stream/1`.
 pub fn shell_open(net: NetHandle, session_id: String, cols: u16, rows: u16, command: Option<String>) -> bool {
     net.tx.send(Cmd::ShellOpen { session_id, cols, rows, command }).is_ok()
 }

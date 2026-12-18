@@ -6134,7 +6134,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "sudo-touch-agent"
+name = "sudoloco-agent"
 version = "0.2.0"
 dependencies = [
  "anyhow",
@@ -6145,14 +6145,14 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "sudo-touch-policy",
- "sudo-touch-protocol",
+ "sudoloco-policy",
+ "sudoloco-protocol",
  "tokio",
  "zbus",
 ]
 
 [[package]]
-name = "sudo-touch-app"
+name = "sudoloco-app"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
@@ -6167,8 +6167,8 @@ dependencies = [
  "rune-theme-opencode",
  "serde",
  "serde_json",
- "sudo-touch-policy",
- "sudo-touch-protocol",
+ "sudoloco-policy",
+ "sudoloco-protocol",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6176,41 +6176,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "sudo-touch-pam"
-version = "0.2.0"
-dependencies = [
- "serde_json",
- "sudo-touch-protocol",
-]
-
-[[package]]
-name = "sudo-touch-policy"
-version = "0.2.0"
-dependencies = [
- "base64 0.22.1",
- "psychoscript",
- "serde",
- "serde_json",
- "sudo-touch-protocol",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sudo-touch-protocol"
-version = "0.2.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
- "getrandom 0.2.17",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sudo-touchd"
+name = "sudoloco-daemon"
 version = "0.2.0"
 dependencies = [
  "anyhow",
@@ -6228,8 +6194,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "sudo-touch-policy",
- "sudo-touch-protocol",
+ "sudoloco-policy",
+ "sudoloco-protocol",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -6241,7 +6207,41 @@ name = "sudoloco-ios-preview"
 version = "0.2.0"
 dependencies = [
  "rune",
- "sudo-touch-app",
+ "sudoloco-app",
+]
+
+[[package]]
+name = "sudoloco-pam"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "sudoloco-protocol",
+]
+
+[[package]]
+name = "sudoloco-policy"
+version = "0.2.0"
+dependencies = [
+ "base64 0.22.1",
+ "psychoscript",
+ "serde",
+ "serde_json",
+ "sudoloco-protocol",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sudoloco-protocol"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "ed25519-dalek 2.2.0",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -20,13 +20,13 @@ Keep pull requests focused, small, and verifiable. Every change must preserve th
 | Path | Package / Role | Description |
 | --- | --- | --- |
 | `crates/` | Rust workspace | Shared Rust crates built through the root workspace and `Cargo.lock`. |
-| `crates/protocol` | `sudo-touch-protocol` | Canonical wire types, 3 `iroh` ALPN constants, `EncryptedEnvelope` (`AES-256-GCM`), and Ed25519 hash-chained `AuditRecord` verification. |
-| `crates/policy` | `sudo-touch-policy` | `#![forbid(unsafe_code)]` PsychoScript (`0.5.1`) sandbox with resource caps, `ForbiddenAutoAllow` enforcement, and `vm-gate` snapshot suspend/resume. |
-| `crates/pam-helper` | `sudo-touch-pam` | Minimal `pam_exec` client reading PAM env + `/proc` ancestor chain and querying `/run/sudo-touch/pam.sock` (`0600`). |
-| `crates/daemon` | `sudo-touchd` | Root authority daemon owning `pam.sock`, `agent.sock`, `/var/lib/sudo-touch/state.json`, WebAuthn verification, and the 3-ALPN `iroh` node. |
-| `crates/agent` | `sudo-touch-agent` | Unprivileged desktop session agent for D-Bus notification monitoring, Hyprland/`grim` context capture, Live Peek streaming, and optional `--features deadbolt-plugin`. |
-| `crates/app` | `sudo-touch-app` | Single-codebase **Rune** UI (`wasm32-unknown-unknown` PWA + native `headless_preview` binary) embedding `iroh` 1.7 WASM (`tls-ring`). |
-| `worker/` | `sudo-touch-hub` Cloudflare Worker | Control & history plane (`UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind VAPID Web Push, R2 TTL purge, `/api/sandbox/check`, environments coordinator; see `worker/README.md` and `worker/ENVIRONMENTS.md`). |
+| `crates/protocol` | `sudoloco-protocol` | Canonical wire types, 3 `iroh` ALPN constants, `EncryptedEnvelope` (`AES-256-GCM`), and Ed25519 hash-chained `AuditRecord` verification. |
+| `crates/policy` | `sudoloco-policy` | `#![forbid(unsafe_code)]` PsychoScript (`0.5.1`) sandbox with resource caps, `ForbiddenAutoAllow` enforcement, and `vm-gate` snapshot suspend/resume. |
+| `crates/pam-helper` | `sudoloco-pam` | Minimal `pam_exec` client reading PAM env + `/proc` ancestor chain and querying `/run/sudoloco/pam.sock` (`0600`). |
+| `crates/daemon` | `sudoloco-daemon` (`loco` bin) | Root authority daemon owning `pam.sock`, `agent.sock`, `/var/lib/sudoloco/state.json`, WebAuthn verification, and the 3-ALPN `iroh` node. |
+| `crates/agent` | `sudoloco-agent` | Unprivileged desktop session agent for D-Bus notification monitoring, Hyprland/`grim` context capture, Live Peek streaming, and optional `--features deadbolt-plugin`. |
+| `crates/app` | `sudoloco-app` | Single-codebase **Rune** UI (`wasm32-unknown-unknown` PWA + native `headless_preview` binary) embedding `iroh` 1.7 WASM (`tls-ring`). |
+| `worker/` | `sudoloco-worker` (`sudoloco-hub`) | Control & history plane (`UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind VAPID Web Push, `/api/sandbox/check`, environments coordinator; see `worker/README.md` and `worker/ENVIRONMENTS.md`). |
 | `worker/mesh/` | `sudoloco-mesh` technical preview | Separate Cloudflare Worker package for workflow orchestration (`CoordinatorDO`, `TaskDO`, `NodeRegistryDO`), digest/transfer test fixtures, passkey-gated agent requests, and optional executor/machine services under `volumes/`; see `worker/mesh/README.md`. |
 | `ios/` | `sudoloco-ios-preview` | Rust workspace member plus Swift/Objective-C preview bridge, XcodeGen `project.yml`, and `build-preview.sh`; sample-data simulator/device preview with no live iroh, vault, push, or passkey integration. |
 | `macos/` | SudoLoco macOS app | Swift menu-bar host (`SudoLoco.app`), packaging via `bundle.sh`, optional root system host (`system-host`, `dev.sudoloco.host.plist`, `install-system.sh`) and `pam_sudoloco.so` module; see `docs/MACOS.md`. |
@@ -45,12 +45,13 @@ CARGO_PROFILE_DEV_DEBUG=0 ./scripts/verify.sh
 `./scripts/verify.sh` exports `CARGO_PROFILE_DEV_DEBUG=0` and validates:
 
 1. `cargo test --workspace`
-2. `cargo test -p sudo-touch-agent --features deadbolt-plugin`
+2. `cargo test -p sudoloco-agent --features deadbolt-plugin`
 3. `cargo clippy --workspace --all-targets -- -D warnings`
 4. `./scripts/build-web.sh` (`dist/web/` WASM + PWA bundle)
-5. `cargo run -p sudo-touch-app --bin headless_preview` (headless PNG renders under `target/preview/`)
-6. `worker/` `npm run typecheck`, `npm test`, and `npx cf build`
-7. Dry-run checks for `setup.sh`, `install.sh`, and `uninstall.sh`
+5. `cargo run -p sudoloco-app --bin headless_preview` (headless PNG renders under `target/preview/`)
+6. Node PWA tests (`node --test scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs`) and mesh Python unittests (`cd scripts/mesh && python3 -m unittest`)
+7. `worker/` `npm run typecheck`, `npm test`, and `npx cf build`
+8. Dry-run checks for `setup.sh`, `install.sh`, and `uninstall.sh`
 
 ## Security Boundaries & Vulnerability Reporting
 

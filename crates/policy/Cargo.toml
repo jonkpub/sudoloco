@@ -1,12 +1,12 @@
 [package]
-name = "sudo-touch-policy"
+name = "sudoloco-policy"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Sandboxed PsychoScript policy engine and suspend/resume gate VM for sudo-touch"
+description = "Sandboxed PsychoScript policy engine and suspend/resume gate VM for sudoloco"
 
 [dependencies]
-sudo-touch-protocol = { workspace = true }
+sudoloco-protocol = { workspace = true }
 psychoscript = { workspace = true }
 base64 = { workspace = true }
 serde = { workspace = true }

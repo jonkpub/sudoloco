@@ -11,7 +11,7 @@ use rune_kit::{
     Sheet, Switch, TextArea, TextInput,
 };
 use rune_theme_opencode::icons as ic;
-use sudo_touch_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
+use sudoloco_protocol::{AppRule, DecisionMethod, ScreenshotMode, StreamMode};
 
 use crate::state::{
     self, App, ContextFetch, FeedFilter, FeedKind, HostKind, Link, PairTarget, PrefsPane, ShellLineKind,
@@ -738,7 +738,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             );
         } else if !mesh || s.toast.is_none() {
             let hint = if mesh { "Use the invitation from your private pairing page." }
-                else { "Run sudoloco qr on your computer.\nFor a system install, use sudo sudoloco qr." };
+                else { "Run loco qr on your computer.\nFor a system install, use sudo loco qr." };
             step = step.child(text(hint).font(k.ty.small).color(k.c.text_muted)
                 .align(rune::Align::Center).wrap());
         }
@@ -1264,7 +1264,7 @@ fn host_section_row(s: &App, host_id: &str, rows: &[&state::FeedRow], expanded: 
 }
 
 /// The pinned pending-`sudo` approval card.
-fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
+fn approval_card(_s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let r = &p.request;
     let frac = 1.0 - (p.seconds_left as f32 / 60.0);
 
@@ -1385,25 +1385,13 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     // direct iroh stream (Phase 2) unless offline archiving is on.
     let id = r.id.clone();
     let screenshot = if p.screenshot_revealed {
-        screenshot_frame(
-            true,
-            &p.context,
-            s.rules.archive_screenshots_offline,
-            s.rules.screenshot_ttl_hours,
-            k,
-        )
+        screenshot_frame(true, &p.context, k)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             s.reveal_screenshot(&id, false);
             tx.instant();
         })
     } else {
-        screenshot_frame(
-            false,
-            &p.context,
-            s.rules.archive_screenshots_offline,
-            s.rules.screenshot_ttl_hours,
-            k,
-        )
+        screenshot_frame(false, &p.context, k)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             s.reveal_screenshot(&id, true);
             tx.instant();
@@ -1432,13 +1420,11 @@ fn approval_card(s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
 /// The tap-to-reveal screenshot thumbnail (blurred placeholder / fake capture).
 ///
 /// Phase 2: a single short caption names the data path — the live capture
-/// rides the direct iroh stream and skips R2 entirely, unless offline
-/// archiving is on. The right-hand status tracks the `ContextBlob` chunks.
+/// rides the direct iroh stream. The right-hand status tracks the
+/// `ContextBlob` chunks.
 fn screenshot_frame(
     revealed: bool,
     context: &ContextFetch,
-    archive: bool,
-    ttl_hours: u32,
     k: &rune_kit::Kit,
 ) -> El {
     let inner = if let (true, Some(image)) = (revealed, context.capture.as_ref()) {
@@ -1476,12 +1462,8 @@ fn screenshot_frame(
     };
 
     // Phase 2: the data path in one short caption. Live fetches ride the
-    // direct iroh stream and never touch R2; only offline archiving uploads blobs.
-    let path = if archive {
-        format!("R2 archive · purged after {ttl_hours}h")
-    } else {
-        "Private preview".to_string()
-    };
+    // direct iroh stream.
+    let path = "Private preview";
     let status = if context.complete() {
         format!(
             "{} · {}",
@@ -1554,7 +1536,7 @@ fn response_controls(key: state::RequestKey, draft: &state::DecisionDraft, k: &r
         .width(None).build(k).w_full().h(44.)
         .key(format!("{prefix}-message"));
     let count = draft.message.text.chars().count();
-    let limit = sudo_touch_protocol::MAX_DENY_REASON_CHARS;
+    let limit = sudoloco_protocol::MAX_DENY_REASON_CHARS;
     let hint = match draft.sending {
         Some(Response::Approve) if matches!(key, RequestKey::Sudo(_)) => "Waiting for passkey…".into(),
         Some(_) => "Waiting for host…".into(),
@@ -1570,7 +1552,7 @@ fn response_controls(key: state::RequestKey, draft: &state::DecisionDraft, k: &r
     ] {
         let target = key.clone();
         let disabled = draft.sending.is_some() || count > limit
-            || (action == Response::Reply && sudo_touch_protocol::sanitize_deny_reason(Some(&draft.message.text)).is_none());
+            || (action == Response::Reply && sudoloco_protocol::sanitize_deny_reason(Some(&draft.message.text)).is_none());
         buttons = buttons.child(Button::new(label).variant(variant)
             .disabled(disabled)
             .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -1696,7 +1678,7 @@ fn peek_sources(s: &App, k: &rune_kit::Kit, [top,right,bottom,left]: [f32;4]) ->
     for (i,h) in s.hosts.iter().enumerate() {
         let current = h.node_id == s.host.node_id;
         let mode = if !current || s.view_only { "Active window · View only" }
-            else if s.rules.screenshot_mode == sudo_touch_protocol::ScreenshotMode::FullDisplay { "Full display" }
+            else if s.rules.screenshot_mode == sudoloco_protocol::ScreenshotMode::FullDisplay { "Full display" }
             else { "Active window" };
         let id: String = h.node_id.chars().take(10).collect();
         let link = if current {s.link} else {h.link};
@@ -2129,7 +2111,7 @@ fn audit_view(s: &App, k: &rune_kit::Kit) -> El {
     scroll_panel(body)
 }
 
-fn audit_row(rec: sudo_touch_protocol::AuditRecord, expanded: bool, k: &rune_kit::Kit) -> El {
+fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::Kit) -> El {
     let (badge, variant) = match rec.decision.method {
         DecisionMethod::LocalFingerprint => ("Approved · Local fingerprint", BadgeVariant::Success),
         DecisionMethod::FaceIdIroh => ("Approved · Phone passkey", BadgeVariant::Success),
@@ -2756,8 +2738,8 @@ fn prefs_hosts(s: &App, k: &rune_kit::Kit) -> El {
                 .on_press(move |_: &mut App, _: &mut Tx| crate::bridge::forget_host(&node))
                 .build(k).h(46.).radius(15.).w_full().key("forget-host"))
             .child(text("To revoke this phone’s direct access, run these on the computer as the daemon owner. Use the phone’s full 64-character ID from the first command.").font(k.ty.small).color(k.c.text_muted).wrap())
-            .child(text("sudo-touchd status").font(k.ty.mono).color(k.c.text_base).wrap())
-            .child(text("sudo-touchd revoke <phone-id>").font(k.ty.mono).color(k.c.text_base).wrap());
+            .child(text("loco status").font(k.ty.mono).color(k.c.text_base).wrap())
+            .child(text("loco revoke <phone-id>").font(k.ty.mono).color(k.c.text_base).wrap());
         body = body.child(card(removal,k));
     }
     scroll_panel(body)
@@ -2768,7 +2750,7 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().w_full().gap(14.0).py(14.0);
 
     // Delivery switches.
-    let quiet = s.rules.quiet_hours.clone().unwrap_or(sudo_touch_protocol::QuietHours {
+    let quiet = s.rules.quiet_hours.clone().unwrap_or(sudoloco_protocol::QuietHours {
         enabled: false,
         start_hour: 23,
         end_hour: 7,
@@ -2779,7 +2761,7 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
         "Forward desktop notifications",
         "Send app alerts from this computer. Approval requests stay on.",
         s.rules.forward_enabled,
-        |s: &mut App, on: bool| s.delivery(sudo_touch_protocol::DeliveryChange::Forward(on)),
+        |s: &mut App, on: bool| s.delivery(sudoloco_protocol::DeliveryChange::Forward(on)),
         k,
     ));
     delivery = delivery.child(switch_row(
@@ -2788,11 +2770,11 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
         "Only Priority apps and sudo approvals break through.",
         quiet.enabled,
         |s: &mut App, on: bool| {
-            let mut q = s.rules.quiet_hours.clone().unwrap_or(sudo_touch_protocol::QuietHours {
+            let mut q = s.rules.quiet_hours.clone().unwrap_or(sudoloco_protocol::QuietHours {
                 enabled: false, start_hour: 23, end_hour: 7,
             });
             q.enabled = on;
-            s.delivery(sudo_touch_protocol::DeliveryChange::Quiet(q));
+            s.delivery(sudoloco_protocol::DeliveryChange::Quiet(q));
         },
         k,
     ));
@@ -2810,7 +2792,7 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
                             let h = if start { &mut q.start_hour } else { &mut q.end_hour };
                             *h = (*h + delta) % 24;
                             if q.start_hour == q.end_hour { s.show_toast("Choose different start and end times"); }
-                            else { s.delivery(sudo_touch_protocol::DeliveryChange::Quiet(q)); }
+                            else { s.delivery(sudoloco_protocol::DeliveryChange::Quiet(q)); }
                             tx.instant();
                         }
                     }));
@@ -3012,15 +2994,8 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
     }
 
     // Phase 2: the data path in one short line. Live captures ride the direct
-    // iroh stream and skip R2; only the offline archive uploads encrypted blobs.
-    let path_line = if s.rules.archive_screenshots_offline {
-        format!(
-            "Archived captures auto-delete after {} h.",
-            s.rules.screenshot_ttl_hours
-        )
-    } else {
-        "Live captures ride the direct iroh stream — R2 is skipped.".to_string()
-    };
+    // iroh stream; nothing is archived in cloud storage.
+    let path_line = "Live captures ride the direct iroh stream.";
 
     let privacy = col()
         .w_full()
@@ -3039,16 +3014,7 @@ fn prefs_privacy(s: &App, k: &rune_kit::Kit) -> El {
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .wrap(),
-        )
-        .child(hairline(theme::c(theme::palette().hairline)))
-        .child(switch_row(
-            "archive-screenshots",
-            "Archive screenshots offline (R2)",
-            "When both peers are unreachable, encrypted captures upload to R2.",
-            s.rules.archive_screenshots_offline,
-            |s: &mut App, on: bool| s.rules.archive_screenshots_offline = on,
-            k,
-        ));
+        );
     body = body.child(card(privacy, k));
 
     // Live Peek remote input (mirrors the sheet's opt-in switch).
@@ -3145,7 +3111,7 @@ fn prefs_about(s: &App, k: &rune_kit::Kit) -> El {
         .w_full()
         .gap(10.0)
         .child(detail_kv("app", "sudoloco — zero-trust remote sudo", k))
-        .child(detail_kv("version", "0.2 (sudo-touch)", k))
+        .child(detail_kv("version", "0.2 (sudoloco)", k))
         .child(detail_kv("plane", "iroh P2P · Cloudflare wakes", k))
         .child(detail_kv("hosts", &format!("{} paired", s.hosts.len()), k))
         .child(detail_kv("face id", face_id, k))
@@ -3273,7 +3239,6 @@ fn checked_of(s: &App, key: &str) -> bool {
         "fail-fast" => s.rules.fail_fast_offline,
         "forward-notifications" => s.rules.forward_enabled,
         "quiet-hours" => s.rules.quiet_hours.as_ref().map(|q| q.enabled).unwrap_or(false),
-        "archive-screenshots" => s.rules.archive_screenshots_offline,
         "allow-remote-input" => s.rules.allow_remote_input,
         _ => false,
     }
@@ -4107,39 +4072,6 @@ mod tests {
             toast.text.contains("sudo: require_faceid_and_screenshot"),
             "sudo path evaluated: {toast:?}"
         );
-    }
-
-    #[test]
-    fn archive_switch_flips_the_rules_blob() {
-        let mut rt = settled(Some("settings"));
-        // Open the Privacy pane from the Preferences list first.
-        let (x, y) = rt.find("prefs-privacy").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..6 {
-            rt.frame(1.0 / 60.0);
-        }
-        assert!(!rt.state.rules.archive_screenshots_offline);
-        let ([_, py, _, ph], _) = rt.presented("tabpanel").unwrap();
-        for _ in 0..10 {
-            if let Some(([_, sy, _, sh], _)) = rt.presented("switch-archive-screenshots")
-                && sy >= py + 8.0
-                && sy + sh <= py + ph - 8.0
-            {
-                break;
-            }
-            rt.wheel(195.0, py + 300.0, -140.0);
-            for _ in 0..10 {
-                rt.frame(1.0 / 60.0);
-            }
-        }
-        let (x, y) = rt.find("switch-archive-screenshots").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        for _ in 0..6 {
-            rt.frame(1.0 / 60.0);
-        }
-        assert!(rt.state.rules.archive_screenshots_offline);
     }
 
     #[test]

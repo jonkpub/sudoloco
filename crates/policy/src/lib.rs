@@ -9,7 +9,7 @@ use base64::Engine;
 use psychoscript::{to_bytes, ProgramOptions};
 use psychoscript::{from_bytes, HostFunction, HostValue, Limits, RunOutcome, Runtime};
 use serde::{Deserialize, Serialize};
-use sudo_touch_protocol::{AppRule, DesktopNotification, SudoRequestPayload};
+use sudoloco_protocol::{AppRule, DesktopNotification, SudoRequestPayload};
 use thiserror::Error;
 
 const DEFAULT_TIMEOUT_MS: u64 = 150;
@@ -320,7 +320,7 @@ pub fn resume_gate_program(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sudo_touch_protocol::{NotificationPriority, WindowContext};
+    use sudoloco_protocol::{NotificationPriority, WindowContext};
 
     fn sample_notif(app: &str, summary: &str) -> DesktopNotification {
         DesktopNotification {

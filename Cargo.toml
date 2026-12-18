@@ -16,8 +16,8 @@ license = "MIT"
 version = "0.2.0"
 
 [workspace.dependencies]
-sudo-touch-protocol = { path = "crates/protocol" }
-sudo-touch-policy = { path = "crates/policy" }
+sudoloco-protocol = { path = "crates/protocol" }
+sudoloco-policy = { path = "crates/policy" }
 psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "7d682a3275adadeb48cf32629fc6f0649ac9a8bc", default-features = false }
 
 # Rune pinned to 27dc9cad7d3b3ec0ea54505e199dad75983a7374

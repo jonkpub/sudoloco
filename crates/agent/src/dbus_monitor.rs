@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use sudo_touch_protocol::AgentIpcMessage;
+use sudoloco_protocol::AgentIpcMessage;
 use tokio::sync::mpsc;
 use zbus::fdo::MonitoringProxy;
 use zbus::message::Type;
@@ -122,7 +122,7 @@ fn notification_icon(icon: &str, app: &str) -> Option<String> {
 
 async fn forward_if_permitted(
     msg: &Message,
-    rules: &sudo_touch_protocol::NotificationRules,
+    rules: &sudoloco_protocol::NotificationRules,
     host_id: &str,
     out_tx: &mpsc::Sender<AgentIpcMessage>,
 ) {

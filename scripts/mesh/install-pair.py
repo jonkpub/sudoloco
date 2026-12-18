@@ -15,5 +15,5 @@ shutil.copyfile(mesh/'submit-agent.mjs',dest.parent/'submit-agent.mjs')
 for module in ('agents','graph','crypto'):
  f='src/'+module+'.mjs'
  shutil.copyfile(mesh/f,dest.parent/f)
-name='co.sudolo.pair-machine'
+name='dev.sudoloco.pair-machine'
 (Path.home()/'Library/LaunchAgents'/(name+'.plist')).write_bytes(plistlib.dumps(dict(Label=name,ProgramArguments=[sys.executable,'-I',str(dest),host,shutil.which('node')],RunAtLoad=True,KeepAlive=True)))

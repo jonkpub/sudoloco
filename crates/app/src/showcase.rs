@@ -149,7 +149,7 @@ pub fn pump(app: &mut App) -> bool {
             let r = &mut pending.request;
             r.id = "guest-setup".into();
             r.hostname = "Unkernel".into();
-            r.command = "sudo-touchd toggle --forward true".into();
+            r.command = "loco toggle --forward true".into();
             r.ruser = "user".into();
             r.cwd = "/home/user".into();
             r.process_chain = vec!["SudoLoco".into(), "sudo".into()];

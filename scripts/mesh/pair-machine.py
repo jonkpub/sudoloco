@@ -1,16 +1,18 @@
 """Loopback only, behind a trusted Tailscale Serve proxy on a single-user host."""
-import json, sys, time, secrets, urllib.request, subprocess
+import json, os, sys, time, secrets, urllib.request, subprocess
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HOST=sys.argv[1]
+URL=os.environ.get('SUDOLOCO_VOLUMES_URL','').rstrip('/')
+PREVIEW=os.environ.get('SUDOLOCO_MESH_URL','').rstrip('/')
+if not URL or not PREVIEW:
+ sys.exit('Set SUDOLOCO_VOLUMES_URL and SUDOLOCO_MESH_URL')
 ROOT=Path.home()/'.config/sudoloco/mesh-preview'
 LOGIN=(ROOT/'owner-login').read_text().strip()
 assert LOGIN and HOST.endswith('.ts.net:8447')
 KEY=next(line.split('=',1)[1].strip().strip('"') for line in (ROOT/'volumes.env').read_text().splitlines() if line.startswith('VOLUME_TEST_KEY='))
 STATE=ROOT/'issued-machine'
-URL='https://sudoloco-mesh-volumes-preview.newbpwn.workers.dev'
-PREVIEW='https://sudoloco-mesh-preview.newbpwn.workers.dev'
 OWNER=next(line.split('=',1)[1].strip().strip('"') for line in (ROOT/'preview.env').read_text().splitlines() if line.startswith('MESH_OWNER='))
 PAGE="""<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>SudoLoco · Pair a machine</title>
 <style>body{background:#111113;color:#faf7f0;font:17px/1.5 system-ui;margin:8vh auto;padding:0 24px;max-width:420px}small,a{color:#f3cb81}h1{font-size:34px;line-height:1.1}p{color:#bebec5}button,a{box-sizing:border-box;display:block;width:100%;text-align:center;padding:14px;font:600 16px system-ui;border-radius:14px;border:1px solid #444;margin:14px 0;text-decoration:none}button{color:#131313;background:#f3cb81}button:disabled{opacity:.5}#end{background:none;color:#ffa89a}input{font-size:16px;width:94%;background:#222;color:white;padding:8px}</style>

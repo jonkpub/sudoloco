@@ -1,23 +1,23 @@
-//! sudo-touchd CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`, `vm-gate`.
+//! loco CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`, `vm-gate`.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
-use sudo_touch_protocol::IROH_ALPN;
+use sudoloco_protocol::IROH_ALPN;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use sudo_touchd::pairing::{self, PairingInfo};
-use sudo_touchd::state::State;
-use sudo_touchd::{Config, Ctx};
+use sudoloco_daemon::pairing::{self, PairingInfo};
+use sudoloco_daemon::state::State;
+use sudoloco_daemon::{Config, Ctx};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "sudo-touchd",
+    name = "loco",
     version,
-    about = "sudo-touch host daemon: two-plane sudo approvals, notifications, audit"
+    about = "sudoloco host daemon: two-plane sudo approvals, notifications, audit"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -100,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
             toggle(&cfg, armed, forward, screenshots.as_deref())
         }
         Command::Revoke { node_id } => {
-            sudo_touchd::admin::request(&cfg, &node_id).await?;
+            sudoloco_daemon::admin::request(&cfg, &node_id).await?;
             println!("Direct pairing revoked. Retire any worker grants and notification subscriptions separately.");
             Ok(())
         }
@@ -113,21 +113,21 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-/// `sudo-touchd vm-gate --script <path> --title <title>`: run the gate
+/// `loco vm-gate --script <path> --title <title>`: run the gate
 /// program, teleport the suspended VM state to a paired device, wait for the
 /// device response, and print its JSON result on stdout.
 async fn vm_gate(cfg: Config, script: PathBuf, title: String, timeout_secs: u64) -> anyhow::Result<()> {
     let hostname = cfg
         .hostname_override
         .clone()
-        .unwrap_or_else(sudo_touchd::system_hostname);
+        .unwrap_or_else(sudoloco_daemon::system_hostname);
     let state = State::load_or_init(&cfg.state_path(), &hostname)
         .with_context(|| format!("loading state at {}", cfg.state_path().display()))?;
     let ctx = Ctx::new(&cfg, state)?;
     let script_text = std::fs::read_to_string(&script)
         .with_context(|| format!("reading gate script {}", script.display()))?;
 
-    let outcome = sudo_touchd::vm_gate::run_vm_gate(
+    let outcome = sudoloco_daemon::vm_gate::run_vm_gate(
         &ctx,
         &script_text,
         &title,
@@ -181,9 +181,9 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     // serving, rotate/print a pairing code for it instead of trying to bind a
     // second daemon. Without a live socket keep the foreground serve behavior.
     if matches!(mode, Mode::Pair) && daemon_already_serving(&cfg).await {
-        let info = sudo_touchd::generate_qr(&cfg, None)?;
+        let info = sudoloco_daemon::generate_qr(&cfg, None)?;
         println!(
-            "sudo-touchd is already serving on {}; minted a fresh pairing code for the running daemon.",
+            "loco is already serving on {}; minted a fresh pairing code for the running daemon.",
             cfg.pam_socket.display()
         );
         println!("{}", pairing::format_pairing_output(&info));
@@ -194,7 +194,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     let hostname = cfg
         .hostname_override
         .clone()
-        .unwrap_or_else(sudo_touchd::system_hostname);
+        .unwrap_or_else(sudoloco_daemon::system_hostname);
     let mut state = State::load_or_init(&cfg.state_path(), &hostname)
         .with_context(|| format!("loading state at {}", cfg.state_path().display()))?;
     if let Some(name) = &cfg.hostname_override
@@ -206,7 +206,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     if cfg.disarmed {
         state.disarmed = true;
         state.save(&cfg.state_path())?;
-        info!("daemon is DISARMED (SUDO_TOUCH_DISARMED=1): all sudo requests fail fast");
+        info!("daemon is DISARMED (SUDOLOCO_DISARMED=1): all sudo requests fail fast");
     }
 
     // ---- pairing (token + banner) ----
@@ -220,7 +220,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     let ctx = Ctx::new(&cfg, state)?;
 
     // ---- iroh direct plane ----
-    let (endpoint, router) = sudo_touchd::iroh_node::start_endpoint(&ctx)
+    let (endpoint, router) = sudoloco_daemon::iroh_node::start_endpoint(&ctx)
         .await
         .context("starting the iroh endpoint")?;
     let node_id = endpoint.id().to_string();
@@ -252,7 +252,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         }
         Mode::Serve => {
             println!(
-                "sudo-touchd serving: host {} on node {node_id} (peers: {})",
+                "loco serving: host {} on node {node_id} (peers: {})",
                 ctx.host_id(),
                 ctx.state.lock().unwrap().paired_peers.len()
             );
@@ -275,7 +275,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     {
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            if let Err(e) = sudo_touchd::admin::serve(ctx).await {
+            if let Err(e) = sudoloco_daemon::admin::serve(ctx).await {
                 tracing::error!("local revocation service unavailable: {e:#}");
             }
         });
@@ -284,18 +284,18 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         let ctx = ctx.clone();
         let path = cfg.agent_socket.clone();
         tokio::spawn(async move {
-            if let Err(e) = sudo_touchd::agent::serve(ctx, &path).await {
+            if let Err(e) = sudoloco_daemon::agent::serve(ctx, &path).await {
                 tracing::error!("agent socket server failed: {e:#}");
             }
         });
     }
-    match sudo_touchd::agent::configured_agent_uid() {
+    match sudoloco_daemon::agent::configured_agent_uid() {
         Ok(expected_uid) => {
             let ctx = ctx.clone();
-            let path = sudo_touchd::agent::vault_socket_path();
+            let path = sudoloco_daemon::agent::vault_socket_path();
             tokio::spawn(async move {
                 if let Err(e) =
-                    sudo_touchd::agent::serve_vault(ctx, &path, expected_uid).await
+                    sudoloco_daemon::agent::serve_vault(ctx, &path, expected_uid).await
                 {
                     tracing::error!("vault-agent socket server failed: {e:#}");
                 }
@@ -309,7 +309,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         let ctx = ctx.clone();
         let path = cfg.pam_socket.clone();
         tokio::spawn(async move {
-            if let Err(e) = sudo_touchd::pam::serve(ctx, &path).await {
+            if let Err(e) = sudoloco_daemon::pam::serve(ctx, &path).await {
                 tracing::error!("pam socket server failed: {e:#}");
             }
         });
@@ -353,7 +353,7 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         });
         info!("worker sync enabled: {ws_url}");
     } else {
-        info!("no SUDO_TOUCH_WORKER_URL set: control-plane sync disabled");
+        info!("no SUDOLOCO_WORKER_URL set: control-plane sync disabled");
     }
 
     // ---- run until signalled ----
@@ -378,14 +378,14 @@ async fn wait_for_shutdown() {
 
 fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     if json {
-        let st = sudo_touchd::build_status(cfg)?;
+        let st = sudoloco_daemon::build_status(cfg)?;
         println!("{}", serde_json::to_string_pretty(&st)?);
         return Ok(());
     }
     let path = cfg.state_path();
     if !path.exists() {
         println!(
-            "sudo-touchd is not initialised yet (no {}); run `sudo-touchd pair`.",
+            "loco is not initialised yet (no {}); run `loco pair`.",
             path.display()
         );
         return Ok(());
@@ -419,7 +419,7 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
 }
 
 fn qr(cfg: &Config, png: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
-    let info = sudo_touchd::generate_qr(cfg, png.as_deref())?;
+    let info = sudoloco_daemon::generate_qr(cfg, png.as_deref())?;
     if json {
         let doc = pairing::qr_output_json(&info, png.as_deref());
         println!("{}", serde_json::to_string_pretty(&doc)?);
@@ -438,7 +438,7 @@ fn toggle(
     forward: Option<bool>,
     screenshots: Option<&str>,
 ) -> anyhow::Result<()> {
-    let st = sudo_touchd::toggle_state(cfg, armed, forward, screenshots)?;
+    let st = sudoloco_daemon::toggle_state(cfg, armed, forward, screenshots)?;
     println!("{}", serde_json::to_string_pretty(&st)?);
     Ok(())
 }
@@ -468,7 +468,7 @@ mod tests {
     #[tokio::test]
     async fn pair_detects_a_live_daemon_socket() {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-pair-live-{}-{}",
+            "loco-pair-live-{}-{}",
             std::process::id(),
             rand::random::<u64>()
         ));
@@ -493,11 +493,11 @@ mod tests {
 
     #[test]
     fn cli_parses_status_qr_and_toggle() {
-        let cli = Cli::try_parse_from(["sudo-touchd", "status", "--json"]).unwrap();
+        let cli = Cli::try_parse_from(["loco", "status", "--json"]).unwrap();
         assert!(matches!(cli.command, Command::Status { json: true }));
 
         let cli = Cli::try_parse_from([
-            "sudo-touchd",
+            "loco",
             "qr",
             "--png",
             "/tmp/qr.png",
@@ -510,7 +510,7 @@ mod tests {
         ));
 
         let cli = Cli::try_parse_from([
-            "sudo-touchd",
+            "loco",
             "toggle",
             "--armed",
             "false",

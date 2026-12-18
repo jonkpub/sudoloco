@@ -14,7 +14,7 @@ pub async fn request(cfg: &Config, node: &str) -> anyhow::Result<()> {
     let id = node.trim().to_ascii_lowercase();
     ensure!(
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-        "supply the full 64-character NodeID from sudo-touchd status"
+        "supply the full 64-character NodeID from loco status"
     );
     let current = State::load(&cfg.state_path())?;
     ensure!(current.find_peer(&id).is_some(), "device not paired");
@@ -22,7 +22,7 @@ pub async fn request(cfg: &Config, node: &str) -> anyhow::Result<()> {
     tokio::time::timeout(TIMEOUT, async {
         let mut socket = UnixStream::connect(cfg.data_dir.join("revoke.sock"))
             .await
-            .context("start sudo-touchd before revoking a pairing")?;
+            .context("start loco before revoking a pairing")?;
         ensure!(
             socket.peer_cred()?.uid() == std::fs::metadata(cfg.state_path())?.uid(),
             "unexpected daemon user"
@@ -185,7 +185,7 @@ mod tests {
             endpoint::{Connection, presets},
             protocol::Router,
         };
-        use sudo_touch_protocol::{IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage};
+        use sudoloco_protocol::{IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage};
 
         async fn endpoint() -> anyhow::Result<Endpoint> {
             Ok(Endpoint::builder(presets::Minimal)

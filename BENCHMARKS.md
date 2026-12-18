@@ -1,9 +1,9 @@
-# sudo-touch-v2 / sudoloco Benchmarks
+# SudoLoco Benchmarks
 
 Measured directly on this host using:
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p sudo-touchd --bin bench_sudoloco
+CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p sudoloco-daemon --bin bench_sudoloco
 ```
 
 ## Test Environment
