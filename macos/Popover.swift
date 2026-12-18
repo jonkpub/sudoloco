@@ -107,13 +107,13 @@ private final class QRBracketFrameView: NSView {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      widthAnchor.constraint(equalToConstant: 244),
-      heightAnchor.constraint(equalToConstant: 244),
+      widthAnchor.constraint(equalToConstant: 272),
+      heightAnchor.constraint(equalToConstant: 272),
     ])
 
     whiteBox.translatesAutoresizingMaskIntoConstraints = false
     whiteBox.wantsLayer = true
-    whiteBox.layer?.backgroundColor = NSColor.white.cgColor
+    whiteBox.layer?.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0).cgColor
     whiteBox.layer?.cornerRadius = 10
     whiteBox.layer?.masksToBounds = true
     addSubview(whiteBox)
@@ -126,12 +126,12 @@ private final class QRBracketFrameView: NSView {
     NSLayoutConstraint.activate([
       whiteBox.centerXAnchor.constraint(equalTo: centerXAnchor),
       whiteBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-      whiteBox.widthAnchor.constraint(equalToConstant: 226),
-      whiteBox.heightAnchor.constraint(equalToConstant: 226),
-      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 4),
-      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -4),
-      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 4),
-      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -4),
+      whiteBox.widthAnchor.constraint(equalToConstant: 258),
+      whiteBox.heightAnchor.constraint(equalToConstant: 258),
+      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 2),
+      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -2),
+      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 2),
+      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -2),
     ])
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -493,16 +493,6 @@ final class PopoverViewController: NSViewController {
   }
 
   private func buildQRCard() {
-    let title = NSTextField(labelWithString: "Scan QR Code")
-    title.font = .systemFont(ofSize: 14, weight: .semibold)
-    title.textColor = .labelColor
-    title.alignment = .center
-
-    let subtitle = NSTextField(labelWithString: "Scan to authenticate or link device")
-    subtitle.font = .systemFont(ofSize: 11.5, weight: .regular)
-    subtitle.textColor = .secondaryLabelColor
-    subtitle.alignment = .center
-
     qrCaption.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
     qrCaption.textColor = .secondaryLabelColor
     qrCaption.alignment = .center
@@ -530,20 +520,18 @@ final class PopoverViewController: NSViewController {
     buttons.orientation = .horizontal
     buttons.spacing = 6
 
-    let stack = NSStackView(views: [title, subtitle, qrFrame, qrCaption, buttons])
+    let stack = NSStackView(views: [qrFrame, qrCaption, buttons])
     stack.orientation = .vertical
     stack.alignment = .centerX
     stack.spacing = 7
-    stack.setCustomSpacing(2, after: title)
-    stack.setCustomSpacing(10, after: subtitle)
     stack.translatesAutoresizingMaskIntoConstraints = false
     qrCard.addSubview(stack)
 
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: qrCard.topAnchor, constant: 12),
+      stack.topAnchor.constraint(equalTo: qrCard.topAnchor, constant: 10),
       stack.bottomAnchor.constraint(equalTo: qrCard.bottomAnchor, constant: -10),
-      stack.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 10),
-      stack.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -10),
+      stack.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 8),
+      stack.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -8),
     ])
 
     rootStack.addArrangedSubview(qrCard)

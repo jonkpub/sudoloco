@@ -184,18 +184,73 @@ enum Icons {
     return image
   }
 
+  private static var qrBadgeIndex = 0
+  private static let qrBadges = ["🌮", "🥃", "🌶️", "PAPI"]
+
   static func qrImage(_ payload: String) -> NSImage? {
     guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
     filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-    filter.setValue("L", forKey: "inputCorrectionLevel")
-    guard let code = filter.outputImage else { return nil }
-    let scale: CGFloat = 10
-    let qr = code.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-    let quiet: CGFloat = 1.5 * scale
-    let canvas = CIImage(color: .white).cropped(to: qr.extent.insetBy(dx: -quiet, dy: -quiet))
-    guard let cg = CIContext().createCGImage(qr.composited(over: canvas), from: canvas.extent)
+    filter.setValue("H", forKey: "inputCorrectionLevel")
+    guard let raw = filter.outputImage else { return nil }
+
+    let outSize: CGFloat = 520
+    let quietModules: CGFloat = 1.25
+    let totalModules = raw.extent.width + quietModules * 2
+    let scale = outSize / totalModules
+    let scaled = raw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+
+    // Recolor QR: deep espresso (#141210) on warm SudoLoco ivory (#FFFBF2)
+    guard let colorFilter = CIFilter(name: "CIFalseColor") else { return nil }
+    colorFilter.setValue(scaled, forKey: kCIInputImageKey)
+    colorFilter.setValue(CIColor(red: 0.08, green: 0.07, blue: 0.06), forKey: "inputColor0")
+    colorFilter.setValue(CIColor(red: 1.0, green: 0.984, blue: 0.949), forKey: "inputColor1")
+    guard let colored = colorFilter.outputImage else { return nil }
+
+    let quietPx = quietModules * scale
+    let bg = CIImage(color: CIColor(red: 1.0, green: 0.984, blue: 0.949))
+      .cropped(to: colored.extent.insetBy(dx: -quietPx, dy: -quietPx))
+    guard let cgQR = CIContext().createCGImage(colored.composited(over: bg), from: bg.extent)
     else { return nil }
-    return NSImage(cgImage: cg, size: NSSize(width: 240, height: 240))
+
+    let badge = qrBadges[qrBadgeIndex % qrBadges.count]
+    qrBadgeIndex += 1
+
+    let size = NSSize(width: 260, height: 260)
+    let image = NSImage(size: size, flipped: false) { rect in
+      guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+      ctx.interpolationQuality = .none
+      ctx.draw(cgQR, in: rect)
+
+      // Centered SudoLoco medallion (~21% width = ~4.4% area, well within 30% H error correction)
+      let side = rect.width * 0.22
+      let badgeRect = NSRect(
+        x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side)
+      let pill = NSBezierPath(roundedRect: badgeRect, xRadius: side * 0.28, yRadius: side * 0.28)
+      NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0).setFill()
+      pill.fill()
+      NSColor(calibratedRed: 0.89, green: 0.66, blue: 0.23, alpha: 1.0).setStroke()
+      pill.lineWidth = 2.2
+      pill.stroke()
+
+      if badge == "PAPI" {
+        let icon = sombrero(armed: true)
+        icon.isTemplate = false
+        let inset = side * 0.16
+        icon.draw(in: badgeRect.insetBy(dx: inset, dy: inset))
+      } else {
+        let attrs: [NSAttributedString.Key: Any] = [
+          .font: NSFont.systemFont(ofSize: side * 0.62)
+        ]
+        let str = NSAttributedString(string: badge, attributes: attrs)
+        let strSize = str.size()
+        str.draw(
+          at: NSPoint(
+            x: badgeRect.midX - strSize.width / 2,
+            y: badgeRect.midY - strSize.height / 2 - 1))
+      }
+      return true
+    }
+    return image
   }
 }
 

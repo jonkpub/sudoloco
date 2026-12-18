@@ -1,6 +1,6 @@
 //! Only the fixed, bundled ornament is parsed as SVG. Payloads stay in the QR encoder.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use qrcode::{Color::Dark, QrCode};
+use qrcode::{Color::Dark, EcLevel, QrCode};
 use resvg::{tiny_skia, usvg};
 
 pub fn png(payload: &str) -> anyhow::Result<Vec<u8>> {
@@ -8,7 +8,7 @@ pub fn png(payload: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 fn render(payload: &str, ticket: bool) -> anyhow::Result<Vec<u8>> {
-    let code = QrCode::new(payload.as_bytes())?;
+    let code = QrCode::with_error_correction_level(payload.as_bytes(), EcLevel::H)?;
     let n = code.width();
     // Four modules of quiet space, inside a separate decorative rail.
     let unit = 8;

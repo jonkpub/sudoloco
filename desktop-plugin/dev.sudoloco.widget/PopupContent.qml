@@ -277,12 +277,12 @@ Column {
     }
   }
 
-  // ---- 3A. Scan QR Code Card (4 rounded corner scanner brackets) ----
+  // ---- 3A. Scan QR Code Card (full-width + 4 corner brackets + rotating SudoLoco emblem) ----
   BorderSurface {
     id: qrCard
     visible: root.showQRNow
     width: parent.width
-    implicitHeight: qrCol.implicitHeight + Style.space(26)
+    implicitHeight: qrCol.implicitHeight + Style.space(20)
     color: Style.normalFillFor(Commons.Color.popups.text, Commons.Color.accent)
     borderSpec: Border.controlSpec("normal", Commons.Color.popups.border, Commons.Color.accent)
     radius: Style.space(12)
@@ -292,34 +292,13 @@ Column {
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.top: parent.top
-      anchors.margins: Style.space(13)
-      spacing: Style.space(8)
+      anchors.margins: Style.space(10)
+      spacing: Style.space(7)
 
-      Text {
-        textFormat: Text.PlainText
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        text: root.strings.t("section.pairing")
-        color: Commons.Color.popups.text
-        font.family: Style.font.family
-        font.pixelSize: Style.font.body
-        font.bold: true
-      }
-
-      Text {
-        textFormat: Text.PlainText
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        text: root.strings.t("qr.subtitle")
-        color: Qt.darker(Commons.Color.popups.text, 1.45)
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-      }
-
-      // 4-corner scanner bracket frame + rounded white QR container
+      // Full-width 4-corner scanner bracket frame + rounded ivory QR container
       Item {
-        width: Style.space(244)
-        height: Style.space(244)
+        width: parent.width
+        height: width
         anchors.horizontalCenter: parent.horizontalCenter
 
         Canvas {
@@ -327,9 +306,9 @@ Column {
           onPaint: {
             var ctx = getContext("2d")
             ctx.reset()
-            var inset = 3
+            var inset = 2.5
             var r = 14
-            var arm = 20
+            var arm = 22
             var w = width
             var h = height
             ctx.strokeStyle = Qt.rgba(0.65, 0.68, 0.74, 0.65)
@@ -372,17 +351,17 @@ Column {
         }
 
         Rectangle {
-          width: Style.space(226)
-          height: Style.space(226)
+          width: parent.width - Style.space(14)
+          height: width
           anchors.centerIn: parent
           radius: Style.space(10)
-          color: "#ffffff"
+          color: "#fffbf2"
           clip: true
 
           Image {
             id: qrImage
             anchors.fill: parent
-            anchors.margins: Style.space(3)
+            anchors.margins: Style.space(2)
             fillMode: Image.PreserveAspectFit
             cache: false
             asynchronous: false
@@ -390,6 +369,37 @@ Column {
             source: root.host.isValidQrPath(root.host.qrImagePath)
               ? ("file://" + root.host.qrImagePath)
               : ""
+          }
+
+          // Centered rotating SudoLoco medallion (taco, tequila, chili, Papi sombrero)
+          Rectangle {
+            visible: qrImage.status === Image.Ready
+            width: Math.round(parent.width * 0.22)
+            height: width
+            radius: Math.round(width * 0.28)
+            anchors.centerIn: parent
+            color: "#fffbf2"
+            border.width: 2
+            border.color: "#e3a83b"
+
+            readonly property var badges: ["\u{1F32E}", "\u{1F943}", "\u{1F336}", "PAPI"]
+            readonly property string currentBadge: badges[root.host.qrRevision % badges.length]
+
+            PapiMark {
+              visible: parent.currentBadge === "PAPI"
+              anchors.centerIn: parent
+              width: Math.round(parent.width * 0.68)
+              height: width
+              strokeColor: "#141210"
+              armed: true
+            }
+
+            Text {
+              visible: parent.currentBadge !== "PAPI"
+              anchors.centerIn: parent
+              text: parent.currentBadge
+              font.pixelSize: Math.round(parent.width * 0.6)
+            }
           }
 
           Text {
