@@ -19,6 +19,9 @@ Tracked follow-up items captured during physical device testing and launch prep.
 - [ ] **Re-evaluate `SCREENSHOTS_R2` (iroh-only screenshots option)**:
   Since live context screenshots already travel directly over the E2EE iroh P2P lane (`ContextFetch`/`ContextBlob`), decide whether to drop the optional R2 bucket (`SCREENSHOTS_R2`) used only for offline audit-history screenshots to simplify Worker bindings.
 
+- [ ] **`loco` CLI alias (`sudo loco pair` / `loco pair`)**:
+  Install a `loco` CLI symlink alongside `sudoloco` (no internal daemon rename churn) and make `loco pair` automatically detect whether the daemon is already running so users only need one memorable command (`loco pair` for user installs, `sudo loco pair` for system PAM installs).
+
 - [ ] **Terminal + GUI top-bar QR pairing flow**:
   Support generating pairing QR codes from both the terminal (`sudoloco qr`) and a desktop GUI:
   - Show the SudoLoco icon in the macOS/Linux top menu bar / system tray.
