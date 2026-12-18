@@ -185,61 +185,204 @@ enum Icons {
   }
 
   private static var qrBadgeIndex = 0
-  private static let qrBadges = ["🌮", "🥃", "🌶️", "PAPI"]
+  private static let qrBadges = ["PAPI", "🌮", "🥃", "🌶️"]
+
+  /// Draws the canonical Papi Sombrero + gold Cuban chain & padlock for the dark QR medallion.
+  private static func drawMedallionPapi(in rect: NSRect, ctx: CGContext) {
+    ctx.saveGState()
+    let scale = min(rect.width, rect.height) / 24.0
+    ctx.translateBy(
+      x: rect.minX + (rect.width - 24 * scale) / 2,
+      y: rect.minY + (rect.height - 24 * scale) / 2)
+    ctx.scaleBy(x: scale, y: scale)
+    // Flip Y so SVG coordinates (top-down) map cleanly into AppKit flipped=false context
+    ctx.translateBy(x: 0, y: 24)
+    ctx.scaleBy(x: 1, y: -1)
+
+    let ivory = NSColor(calibratedRed: 0.96, green: 0.933, blue: 0.847, alpha: 1.0).cgColor
+    let gold = NSColor(calibratedRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0).cgColor
+    ctx.setLineCap(.round)
+    ctx.setLineJoin(.round)
+
+    // Sombrero crown + upturned brim (ivory)
+    ctx.setStrokeColor(ivory)
+    ctx.setFillColor(ivory)
+    ctx.setLineWidth(1.55)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 7.4, y: 8.9))
+    ctx.addCurve(
+      to: CGPoint(x: 12.0, y: 4.1),
+      control1: CGPoint(x: 7.9, y: 5.2), control2: CGPoint(x: 10.2, y: 4.1))
+    ctx.addCurve(
+      to: CGPoint(x: 16.6, y: 8.9),
+      control1: CGPoint(x: 13.8, y: 4.1), control2: CGPoint(x: 16.1, y: 5.2))
+    ctx.strokePath()
+
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 3.4, y: 9.0))
+    ctx.addCurve(
+      to: CGPoint(x: 12.0, y: 11.6),
+      control1: CGPoint(x: 3.2, y: 10.9), control2: CGPoint(x: 7.4, y: 11.6))
+    ctx.addCurve(
+      to: CGPoint(x: 20.6, y: 9.0),
+      control1: CGPoint(x: 16.6, y: 11.6), control2: CGPoint(x: 20.8, y: 10.9))
+    ctx.addCurve(
+      to: CGPoint(x: 12.0, y: 9.9),
+      control1: CGPoint(x: 18.4, y: 9.7), control2: CGPoint(x: 15.4, y: 9.9))
+    ctx.addCurve(
+      to: CGPoint(x: 3.4, y: 9.0),
+      control1: CGPoint(x: 8.6, y: 9.9), control2: CGPoint(x: 5.6, y: 9.7))
+    ctx.closePath()
+    ctx.strokePath()
+
+    // Head outline (ivory)
+    ctx.setLineWidth(1.45)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 7.9, y: 11.6))
+    ctx.addLine(to: CGPoint(x: 7.9, y: 15.2))
+    ctx.addCurve(
+      to: CGPoint(x: 12.0, y: 19.0),
+      control1: CGPoint(x: 7.9, y: 17.5), control2: CGPoint(x: 9.7, y: 19.0))
+    ctx.addCurve(
+      to: CGPoint(x: 16.1, y: 15.2),
+      control1: CGPoint(x: 14.3, y: 19.0), control2: CGPoint(x: 16.1, y: 17.5))
+    ctx.addLine(to: CGPoint(x: 16.1, y: 11.6))
+    ctx.strokePath()
+
+    // Eyes + mouth (ivory)
+    ctx.fillEllipse(in: CGRect(x: 9.25, y: 13.15, width: 1.7, height: 1.7))
+    ctx.fillEllipse(in: CGRect(x: 13.05, y: 13.15, width: 1.7, height: 1.7))
+    ctx.setLineWidth(1.3)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 10.6, y: 16.7))
+    ctx.addLine(to: CGPoint(x: 13.4, y: 16.7))
+    ctx.strokePath()
+
+    // Gold Cuban-link chain + padlock pendant
+    ctx.setStrokeColor(gold)
+    ctx.setFillColor(gold)
+    ctx.setLineWidth(1.35)
+    ctx.beginPath()
+    ctx.move(to: CGPoint(x: 7.8, y: 18.1))
+    ctx.addQuadCurve(to: CGPoint(x: 16.2, y: 18.1), control: CGPoint(x: 12.0, y: 21.8))
+    ctx.strokePath()
+    let lock = CGPath(
+      roundedRect: CGRect(x: 10.6, y: 19.9, width: 2.8, height: 2.8),
+      cornerWidth: 0.7, cornerHeight: 0.7, transform: nil)
+    ctx.addPath(lock)
+    ctx.fillPath()
+    ctx.restoreGState()
+  }
 
   static func qrImage(_ payload: String) -> NSImage? {
     guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
     filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-    filter.setValue("H", forKey: "inputCorrectionLevel")
+    // "Q" (25% recovery) keeps modules noticeably larger & easier to scan while
+    // easily recovering the ~3.5% circular center medallion.
+    filter.setValue("Q", forKey: "inputCorrectionLevel")
     guard let raw = filter.outputImage else { return nil }
 
-    let outSize: CGFloat = 520
-    let quietModules: CGFloat = 1.25
-    let totalModules = raw.extent.width + quietModules * 2
-    let scale = outSize / totalModules
-    let scaled = raw.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let n = Int(raw.extent.width)
+    guard n > 14 else { return nil }
+    guard let cgRaw = CIContext().createCGImage(raw, from: raw.extent) else { return nil }
 
-    // Recolor QR: deep espresso (#141210) on warm SudoLoco ivory (#FFFBF2)
-    guard let colorFilter = CIFilter(name: "CIFalseColor") else { return nil }
-    colorFilter.setValue(scaled, forKey: kCIInputImageKey)
-    colorFilter.setValue(CIColor(red: 0.08, green: 0.07, blue: 0.06), forKey: "inputColor0")
-    colorFilter.setValue(CIColor(red: 1.0, green: 0.984, blue: 0.949), forKey: "inputColor1")
-    guard let colored = colorFilter.outputImage else { return nil }
-
-    let quietPx = quietModules * scale
-    let bg = CIImage(color: CIColor(red: 1.0, green: 0.984, blue: 0.949))
-      .cropped(to: colored.extent.insetBy(dx: -quietPx, dy: -quietPx))
-    guard let cgQR = CIContext().createCGImage(colored.composited(over: bg), from: bg.extent)
+    // Extract 1-bit module grid (row 0 = top)
+    var bitmap = [UInt8](repeating: 255, count: n * n)
+    guard let grayCtx = CGContext(
+      data: &bitmap, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
     else { return nil }
+    grayCtx.draw(cgRaw, in: CGRect(x: 0, y: 0, width: n, height: n))
+
+    func isDark(_ col: Int, _ row: Int) -> Bool {
+      guard col >= 0, col < n, row >= 0, row < n else { return false }
+      return bitmap[row * n + col] < 128
+    }
+    func inFinder(_ col: Int, _ row: Int) -> Bool {
+      (col < 7 && row < 7) || (col >= n - 7 && row < 7) || (col < 7 && row >= n - 7)
+    }
 
     let badge = qrBadges[qrBadgeIndex % qrBadges.count]
     qrBadgeIndex += 1
 
-    let size = NSSize(width: 260, height: 260)
+    let size = NSSize(width: 262, height: 262)
     let image = NSImage(size: size, flipped: false) { rect in
       guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-      ctx.interpolationQuality = .none
-      ctx.draw(cgQR, in: rect)
 
-      // Centered SudoLoco medallion (~21% width = ~4.4% area, well within 30% H error correction)
-      let side = rect.width * 0.22
+      let obsidian = NSColor(calibratedRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0)
+      let ivory = NSColor(calibratedRed: 0.961, green: 0.933, blue: 0.847, alpha: 1.0)
+      let gold = NSColor(calibratedRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0)
+
+      // Obsidian background
+      obsidian.setFill()
+      NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+
+      let quiet: CGFloat = 1.4
+      let cell = rect.width / (CGFloat(n) + quiet * 2)
+      let origin = quiet * cell
+
+      // Center medallion exclusion radius (in module coordinates)
+      let center = CGFloat(n) / 2.0
+      let clearRadius = CGFloat(n) * 0.115
+
+      // Draw rounded ivory data modules (slight oversize merges adjacent blocks cleanly)
+      ivory.setFill()
+      let pad = cell * 0.04
+      let rad = cell * 0.32
+      for row in 0..<n {
+        for col in 0..<n {
+          if inFinder(col, row) || !isDark(col, row) { continue }
+          let dx = (CGFloat(col) + 0.5) - center
+          let dy = (CGFloat(row) + 0.5) - center
+          if hypot(dx, dy) < clearRadius { continue }
+          let x = origin + CGFloat(col) * cell
+          let y = rect.height - origin - CGFloat(row + 1) * cell
+          let mRect = CGRect(x: x + pad, y: y + pad, width: cell - pad * 2, height: cell - pad * 2)
+          let path = CGPath(roundedRect: mRect, cornerWidth: rad, cornerHeight: rad, transform: nil)
+          ctx.addPath(path)
+          ctx.fillPath()
+        }
+      }
+
+      // Draw 3 chunky SudoLoco rounded finder eyes (ivory outer ring + gold inner square)
+      let finders = [(0, 0), (n - 7, 0), (0, n - 7)]
+      for (fc, fr) in finders {
+        let fx = origin + CGFloat(fc) * cell
+        let fy = rect.height - origin - CGFloat(fr + 7) * cell
+        let outerRect = CGRect(x: fx, y: fy, width: 7 * cell, height: 7 * cell)
+        let ringRect = outerRect.insetBy(dx: cell * 0.5, dy: cell * 0.5)
+        let ringPath = CGPath(
+          roundedRect: ringRect, cornerWidth: cell * 1.45, cornerHeight: cell * 1.45, transform: nil)
+        ctx.setStrokeColor(ivory.cgColor)
+        ctx.setLineWidth(cell * 1.05)
+        ctx.addPath(ringPath)
+        ctx.strokePath()
+
+        let innerRect = CGRect(x: fx + 2 * cell, y: fy + 2 * cell, width: 3 * cell, height: 3 * cell)
+        let innerPath = CGPath(
+          roundedRect: innerRect, cornerWidth: cell * 0.72, cornerHeight: cell * 0.72, transform: nil)
+        ctx.setFillColor(gold.cgColor)
+        ctx.addPath(innerPath)
+        ctx.fillPath()
+      }
+
+      // Centered dark circular medallion with crisp ivory border
+      let diameter = rect.width * 0.225
       let badgeRect = NSRect(
-        x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side)
-      let pill = NSBezierPath(roundedRect: badgeRect, xRadius: side * 0.28, yRadius: side * 0.28)
-      NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0).setFill()
-      pill.fill()
-      NSColor(calibratedRed: 0.89, green: 0.66, blue: 0.23, alpha: 1.0).setStroke()
-      pill.lineWidth = 2.2
-      pill.stroke()
+        x: (rect.width - diameter) / 2, y: (rect.height - diameter) / 2,
+        width: diameter, height: diameter)
+      let circle = NSBezierPath(ovalIn: badgeRect)
+      obsidian.setFill()
+      circle.fill()
+      ivory.setStroke()
+      circle.lineWidth = 2.0
+      circle.stroke()
 
       if badge == "PAPI" {
-        let icon = sombrero(armed: true)
-        icon.isTemplate = false
-        let inset = side * 0.16
-        icon.draw(in: badgeRect.insetBy(dx: inset, dy: inset))
+        drawMedallionPapi(in: badgeRect.insetBy(dx: diameter * 0.14, dy: diameter * 0.14), ctx: ctx)
       } else {
         let attrs: [NSAttributedString.Key: Any] = [
-          .font: NSFont.systemFont(ofSize: side * 0.62)
+          .font: NSFont.systemFont(ofSize: diameter * 0.56)
         ]
         let str = NSAttributedString(string: badge, attributes: attrs)
         let strSize = str.size()
@@ -352,6 +495,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var popoverCopiedFlash = false
   var popoverBiometricStatus = ""
   var handoffActivity: NSUserActivity?
+  var outsideClickMonitor: Any?
+  var localKeyMonitor: Any?
 
   static func detectBiometrics() -> (available: Bool, label: String) {
     let ctx = LAContext()
@@ -614,9 +759,37 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       startHandoffForPWA()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
       NSApp.activate(ignoringOtherApps: true)
+      installDismissMonitors()
+    }
+  }
+  private func installDismissMonitors() {
+    removeDismissMonitors()
+    outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown]
+    ) { [weak self] _ in
+      guard let self, self.popover.isShown else { return }
+      self.popover.performClose(nil)
+    }
+    localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      if event.keyCode == 53, let self, self.popover.isShown {
+        self.popover.performClose(nil)
+        return nil
+      }
+      return event
+    }
+  }
+  private func removeDismissMonitors() {
+    if let m = outsideClickMonitor {
+      NSEvent.removeMonitor(m)
+      outsideClickMonitor = nil
+    }
+    if let m = localKeyMonitor {
+      NSEvent.removeMonitor(m)
+      localKeyMonitor = nil
     }
   }
   func popoverDidClose(_ notification: Notification) {
+    removeDismissMonitors()
     handoffActivity?.invalidate()
     handoffActivity = nil
   }

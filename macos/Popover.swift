@@ -113,8 +113,8 @@ private final class QRBracketFrameView: NSView {
 
     whiteBox.translatesAutoresizingMaskIntoConstraints = false
     whiteBox.wantsLayer = true
-    whiteBox.layer?.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0).cgColor
-    whiteBox.layer?.cornerRadius = 10
+    whiteBox.layer?.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0).cgColor
+    whiteBox.layer?.cornerRadius = 11
     whiteBox.layer?.masksToBounds = true
     addSubview(whiteBox)
 
@@ -126,12 +126,12 @@ private final class QRBracketFrameView: NSView {
     NSLayoutConstraint.activate([
       whiteBox.centerXAnchor.constraint(equalTo: centerXAnchor),
       whiteBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-      whiteBox.widthAnchor.constraint(equalToConstant: 258),
-      whiteBox.heightAnchor.constraint(equalToConstant: 258),
-      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 2),
-      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -2),
-      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 2),
-      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -2),
+      whiteBox.widthAnchor.constraint(equalToConstant: 262),
+      whiteBox.heightAnchor.constraint(equalToConstant: 262),
+      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor),
+      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor),
+      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor),
+      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor),
     ])
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -184,7 +184,7 @@ private final class QRBracketFrameView: NSView {
       radius: r, startAngle: -90, endAngle: -180, clockwise: true)
     path.line(to: NSPoint(x: b.minX, y: b.minY + r + arm))
 
-    NSColor.secondaryLabelColor.withAlphaComponent(0.65).setStroke()
+    NSColor(calibratedRed: 0.74, green: 0.64, blue: 0.44, alpha: 0.78).setStroke()
     path.stroke()
   }
 }
