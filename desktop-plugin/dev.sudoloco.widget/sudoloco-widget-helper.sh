@@ -44,13 +44,54 @@ svc_active() {
   fi
 }
 
+# Detect local Linux fingerprint reader availability and enrollment via fprintd / D-Bus.
+# Prints two space-separated booleans: "<available> <enrolled>"
+detect_fingerprint() {
+  local user_name="${USER:-$(id -un)}"
+  local fp_out=""
+  if command -v fprintd-list >/dev/null 2>&1; then
+    if fp_out="$(fprintd-list "$user_name" 2>/dev/null)"; then
+      if [[ -n "$fp_out" ]] && ! grep -qiE 'no devices available|list_devices failed' <<<"$fp_out"; then
+        if grep -qE '^[[:space:]]+-[[:space:]]+' <<<"$fp_out"; then
+          printf 'true true\n'
+          return 0
+        fi
+        printf 'true false\n'
+        return 0
+      fi
+    fi
+  elif command -v busctl >/dev/null 2>&1; then
+    if busctl --system call net.reactivated.Fprint /net/reactivated/Fprint/Manager \
+      net.reactivated.Fprint.Manager GetDefaultDevice >/dev/null 2>&1; then
+      printf 'true false\n'
+      return 0
+    fi
+  fi
+  printf 'false false\n'
+}
+
+cmd_verify_fp() {
+  if ! command -v fprintd-verify >/dev/null 2>&1; then
+    jq -n '{verified: false, error: "fprintd-verify not installed"}'
+    return 1
+  fi
+  local out=""
+  if out="$(timeout 15 fprintd-verify 2>&1)" && grep -qi 'verify-match' <<<"$out"; then
+    jq -n '{verified: true}'
+    return 0
+  fi
+  jq -n '{verified: false, error: "Fingerprint verification did not match"}'
+  return 1
+}
+
 cmd_status() {
   local extra_note="${1:-}"
 
 
-  local daemon_bin="" daemon_running agent_running
+  local daemon_bin="" daemon_running agent_running fp_avail fp_enrolled
   daemon_running="$(svc_active sudoloco.service system)"
   agent_running="$(svc_active sudoloco-agent.service user)"
+  read -r fp_avail fp_enrolled <<<"$(detect_fingerprint)"
 
   if daemon_bin="$(find_daemon_bin)"; then
     local live_json
@@ -58,6 +99,8 @@ cmd_status() {
       printf '%s' "$live_json" | jq \
         --argjson daemon_running "$daemon_running" \
         --argjson agent_running "$agent_running" \
+        --argjson fp_avail "$fp_avail" \
+        --argjson fp_enrolled "$fp_enrolled" \
         --arg note "$extra_note" \
         '. + {
           demo_preview: false,
@@ -65,9 +108,9 @@ cmd_status() {
           forward_enabled: (.forward_enabled // .rules.forward_enabled // false),
           screenshot_mode: (
             if (.screenshot_mode // "") != "" then .screenshot_mode
-            elif (.rules.screenshot_mode // "") == "ActiveWindow" then "window"
-            elif (.rules.screenshot_mode // "") == "FullDisplay" then "display"
-            elif (.rules.screenshot_mode // "") == "Off" then "off"
+            elif (.rules.screenshot_mode // "") == "ActiveWindow" or (.rules.screenshot_mode // "") == "active_window" then "window"
+            elif (.rules.screenshot_mode // "") == "FullDisplay" or (.rules.screenshot_mode // "") == "full_display" then "display"
+            elif (.rules.screenshot_mode // "") == "Off" or (.rules.screenshot_mode // "") == "off" then "off"
             else "window" end
           ),
           worker_mode: (if (.worker_url // "") != "" then "Worker URL" else "Direct P2P" end),
@@ -76,6 +119,8 @@ cmd_status() {
           }],
           daemon_running: $daemon_running,
           agent_running: $agent_running,
+          fingerprint_available: $fp_avail,
+          fingerprint_enrolled: $fp_enrolled,
           permission_note: (if $note != "" then $note else (.permission_note // "") end)
         }'
       return 0
@@ -83,7 +128,10 @@ cmd_status() {
 
   fi
   jq -n --argjson running "$daemon_running" \
+    --argjson fp_avail "$fp_avail" \
+    --argjson fp_enrolled "$fp_enrolled" \
     '{armed:false,forward_enabled:false,daemon_running:$running,
+      fingerprint_available:$fp_avail,fingerprint_enrolled:$fp_enrolled,
       permission_note:"Status unavailable. Check the loco daemon and permissions."}'
 }
 
@@ -170,6 +218,9 @@ main() {
       ;;
     copy-url)
       cmd_copy_url
+      ;;
+    verify-fp)
+      cmd_verify_fp
       ;;
     *)
       jq -n '{error: "Unknown action"}'

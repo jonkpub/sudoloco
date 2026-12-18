@@ -18,6 +18,9 @@ struct PopoverState {
   var qrNodePrefix = ""
   var qrError = ""
   var copiedFlash = false
+  var biometricAvailable = false
+  var biometricLabel = "Touch ID"
+  var biometricStatus = ""
 }
 
 struct PopoverCallbacks {
@@ -32,6 +35,7 @@ struct PopoverCallbacks {
   var onRequestAccess: (() -> Void)?
   var onRequestScreen: (() -> Void)?
   var onConfigure: (() -> Void)?
+  var onAuthenticateBiometric: (() -> Void)?
   var onRefresh: (() -> Void)?
   var onQuit: (() -> Void)?
 }
@@ -322,6 +326,13 @@ final class PopoverViewController: NSViewController {
   private let accessButton = NSButton(title: "Allow Accessibility…", target: nil, action: nil)
   private let screenButton = NSButton(title: "Allow Screen Recording…", target: nil, action: nil)
 
+  // Biometrics card (shown only on hardware with Touch ID / biometrics)
+  private let biometricCard = CardView()
+  private let biometricTitle = NSTextField(labelWithString: "Touch ID Authentication")
+  private let biometricSubtitle = NSTextField(
+    labelWithString: "Touch ID to authenticate node changes or approve access")
+  private let biometricButton = NSButton(title: "Verify with Touch ID…", target: nil, action: nil)
+
   // Offline card
   private let offlineCard = CardView()
   private let setupButton = NSButton(title: "Set Up PWA…", target: nil, action: nil)
@@ -358,6 +369,7 @@ final class PopoverViewController: NSViewController {
     buildDevicesCard()
     buildQRCard()
     buildControlsCard()
+    buildBiometricCard()
     buildOfflineCard()
     rootStack.addArrangedSubview(HairlineView())
     buildFooter()
@@ -595,6 +607,63 @@ final class PopoverViewController: NSViewController {
     rootStack.addArrangedSubview(controlsCard)
   }
 
+  private func buildBiometricCard() {
+    let badge = NSView()
+    badge.translatesAutoresizingMaskIntoConstraints = false
+    badge.wantsLayer = true
+    badge.layer?.backgroundColor = NSColor.white.cgColor
+    badge.layer?.cornerRadius = 18
+    NSLayoutConstraint.activate([
+      badge.widthAnchor.constraint(equalToConstant: 36),
+      badge.heightAnchor.constraint(equalToConstant: 36),
+    ])
+
+    let fpIcon = NSImageView()
+    fpIcon.translatesAutoresizingMaskIntoConstraints = false
+    let cfg = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium)
+    fpIcon.image = NSImage(systemSymbolName: "touchid", accessibilityDescription: "Touch ID")?
+      .withSymbolConfiguration(cfg)
+    fpIcon.contentTintColor = .systemPink
+    badge.addSubview(fpIcon)
+    NSLayoutConstraint.activate([
+      fpIcon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
+      fpIcon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+    ])
+
+    biometricTitle.font = .systemFont(ofSize: 13.5, weight: .semibold)
+    biometricTitle.textColor = .labelColor
+    biometricTitle.alignment = .center
+
+    biometricSubtitle.font = .systemFont(ofSize: 11, weight: .regular)
+    biometricSubtitle.textColor = .secondaryLabelColor
+    biometricSubtitle.alignment = .center
+    biometricSubtitle.maximumNumberOfLines = 2
+    biometricSubtitle.lineBreakMode = .byWordWrapping
+
+    biometricButton.bezelStyle = .rounded
+    biometricButton.controlSize = .small
+    biometricButton.target = self
+    biometricButton.action = #selector(biometricClicked)
+
+    let stack = NSStackView(views: [badge, biometricTitle, biometricSubtitle, biometricButton])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 6
+    stack.setCustomSpacing(8, after: badge)
+    stack.setCustomSpacing(10, after: biometricSubtitle)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    biometricCard.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: biometricCard.topAnchor, constant: 12),
+      stack.bottomAnchor.constraint(equalTo: biometricCard.bottomAnchor, constant: -12),
+      stack.leadingAnchor.constraint(equalTo: biometricCard.leadingAnchor, constant: 14),
+      stack.trailingAnchor.constraint(equalTo: biometricCard.trailingAnchor, constant: -14),
+    ])
+
+    rootStack.addArrangedSubview(biometricCard)
+  }
+
   private func buildOfflineCard() {
     let title = NSTextField(labelWithString: "Host Unavailable")
     title.font = .systemFont(ofSize: 13.5, weight: .semibold)
@@ -738,8 +807,20 @@ final class PopoverViewController: NSViewController {
     let showQRNow = state.running && (showingQR || state.peers.isEmpty)
     qrCard.isHidden = !showQRNow
     controlsCard.isHidden = !(state.running && !showQRNow)
+    biometricCard.isHidden = !(state.running && !showQRNow && state.biometricAvailable)
     offlineCard.isHidden = state.running
     setupButton.isHidden = !state.needsSetup
+
+    if !biometricCard.isHidden {
+      biometricTitle.stringValue = "\(state.biometricLabel) Authentication"
+      if !state.biometricStatus.isEmpty {
+        biometricSubtitle.stringValue = state.biometricStatus
+      } else {
+        biometricSubtitle.stringValue =
+          "\(state.biometricLabel) to authenticate node changes or approve access"
+      }
+      biometricButton.title = "Verify with \(state.biometricLabel)…"
+    }
 
     if showQRNow {
       qrFrame.setQRImage(state.qrImage)
@@ -811,4 +892,5 @@ final class PopoverViewController: NSViewController {
   @objc private func accessClicked() { callbacks.onRequestAccess?() }
   @objc private func screenClicked() { callbacks.onRequestScreen?() }
   @objc private func configureClicked() { callbacks.onConfigure?() }
+  @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
 }

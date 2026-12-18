@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import LocalAuthentication
 import ServiceManagement
 
 let host = HostSession()
@@ -294,6 +295,21 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   let popoverVC = PopoverViewController()
   var popoverQRError = ""
   var popoverCopiedFlash = false
+  var popoverBiometricStatus = ""
+
+  static func detectBiometrics() -> (available: Bool, label: String) {
+    let ctx = LAContext()
+    var err: NSError?
+    guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) else {
+      return (false, "")
+    }
+    switch ctx.biometryType {
+    case .touchID: return (true, "Touch ID")
+    case .faceID: return (true, "Face ID")
+    case .opticID: return (true, "Optic ID")
+    default: return (true, "Biometrics")
+    }
+  }
   func applicationDidFinishLaunching(_ note: Notification) {
     for sig in [SIGINT, SIGTERM] {
       signal(sig, SIG_IGN)
@@ -463,6 +479,24 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
         self?.configure()
         self?.syncPopoverModel()
       },
+      onAuthenticateBiometric: { [weak self] in
+        guard let self else { return }
+        let ctx = LAContext()
+        ctx.evaluatePolicy(
+          .deviceOwnerAuthentication,
+          localizedReason: "Authenticate SudoLoco host changes"
+        ) { success, _ in
+          DispatchQueue.main.async {
+            self.popoverBiometricStatus =
+              success ? "Verified locally just now." : "Authentication canceled."
+            self.syncPopoverModel()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+              self?.popoverBiometricStatus = ""
+              self?.syncPopoverModel()
+            }
+          }
+        }
+      },
       onRefresh: { [weak self] in self?.refresh() },
       onQuit: { NSApp.terminate(nil) }
     )
@@ -475,6 +509,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
         passkey: peer["webauthn_enrolled"] as? Bool == true
       )
     }
+    let bio = Self.detectBiometrics()
     let state = PopoverState(
       running: host.running,
       armed: host.running && s["disarmed"] as? Bool == false,
@@ -492,7 +527,10 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       qrImage: pendingPairing?.image,
       qrNodePrefix: pendingPairing.map { String($0.node.prefix(12)) } ?? "",
       qrError: popoverQRError,
-      copiedFlash: popoverCopiedFlash
+      copiedFlash: popoverCopiedFlash,
+      biometricAvailable: bio.available,
+      biometricLabel: bio.available ? bio.label : "Touch ID",
+      biometricStatus: popoverBiometricStatus
     )
     popoverVC.update(state, autoShowQR: autoShowQR)
   }

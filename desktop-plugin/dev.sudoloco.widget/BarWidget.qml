@@ -16,6 +16,11 @@ BarWidget {
   property bool popupOpen: false
   property bool meshArmed: false
   property bool forwardEnabled: false
+  property string screenshotMode: "off"
+  property bool fingerprintAvailable: false
+  property bool fingerprintEnrolled: false
+  property string biometricStatus: ""
+  property bool busyVerify: false
   property string hostName: ""
   property string irohNodeId: ""
   property string workerMode: "Direct P2P"
@@ -112,6 +117,9 @@ BarWidget {
     root.statusError = ""
     root.meshArmed = data.armed !== false
     root.forwardEnabled = data.forward_enabled !== false
+    root.screenshotMode = sanitizePlainText(data.screenshot_mode || "off", 24)
+    root.fingerprintAvailable = data.fingerprint_available === true
+    root.fingerprintEnrolled = data.fingerprint_enrolled === true
     root.hostName = sanitizePlainText(data.hostname || "", 48)
     root.irohNodeId = sanitizePlainText(data.iroh_node_id || "", 96).replace(/[^a-zA-Z0-9_-]/g, "")
     root.workerUrl = isValidPairingUrl(data.worker_url) ? String(data.worker_url) : ""
@@ -180,9 +188,18 @@ BarWidget {
     root.busyAction = true
     if (key === "armed") root.meshArmed = (value === "true")
     else if (key === "forward") root.forwardEnabled = (value === "true")
+    else if (key === "screenshots") root.screenshotMode = value
 
     actionProc.command = [root.helperPath, "toggle", key, value]
     actionProc.running = true
+  }
+
+  function verifyFingerprint() {
+    if (!root.fingerprintAvailable || verifyProc.running) return
+    root.busyVerify = true
+    root.biometricStatus = strings.t("bio.touch")
+    verifyProc.command = [root.helperPath, "verify-fp"]
+    verifyProc.running = true
   }
 
   function regenerateQr() {
@@ -213,6 +230,14 @@ BarWidget {
     repeat: false
     running: false
     onTriggered: root.copiedRecently = false
+  }
+
+  Timer {
+    id: bioResetTimer
+    interval: 3000
+    repeat: false
+    running: false
+    onTriggered: root.biometricStatus = ""
   }
 
   Process {
@@ -269,11 +294,21 @@ BarWidget {
     }
   }
 
+  Process {
+    id: verifyProc
+    stdout: StdioCollector { id: verifyOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.busyVerify = false
+      root.biometricStatus = exitCode === 0 ? strings.t("bio.verified") : strings.t("bio.failed")
+      bioResetTimer.restart()
+    }
+  }
+
   BarIconButton {
     id: barButton
     anchors.fill: parent
     bar: root.bar
-    text: root.meshArmed ? "\u{F0237}" : "\u{F099E}"
+    text: "  "
     active: root.popupOpen || !root.meshArmed
     activeColor: !root.meshArmed ? Commons.Color.urgent : Commons.Color.accent
     tooltipText: {
@@ -288,6 +323,14 @@ BarWidget {
       } else {
         root.popupOpen = !root.popupOpen
       }
+    }
+
+    PapiMark {
+      anchors.centerIn: parent
+      width: Style.space(18)
+      height: Style.space(18)
+      strokeColor: !root.meshArmed ? Commons.Color.urgent : Commons.Color.bar.text
+      armed: root.meshArmed
     }
 
     // Subtle status dot in the corner of the bar slot
