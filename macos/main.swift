@@ -276,7 +276,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     if !headless && !isTestMenu {
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
         guard let self else { return }
-        if !self.host.running { self.host.refresh() }
+        if !host.running { host.refresh() }
         self.maybeShowOnboarding()
       }
     }

@@ -41,7 +41,7 @@ Canonical inventory of every custom SVG, mascot animation, `rune_theme_opencode`
 ## 4. Platform & Daemon Assets
 
 - **Master Icon Pack (`assets/icons/`)**: `master/sudoloco-icon-1024x1024.png`, `desktop/macos-icon-*.png`, `desktop/windows-app.ico`, `android/` (iOS icons moved to `ios/Preview/Assets.xcassets/AppIcon.appiconset/`; drifted `web_pwa/` removed).
-- **macOS Host (`macos/main.swift`)**: Apple SF Symbols (`exclamationmark.shield`, `checkmark.shield.fill`, `shield`) + runtime `CIQRCodeGenerator` QR; `App.icns` generated at packaging time by `scripts/package-mac.sh`.
+- **macOS Host (`macos/main.swift`)**: Custom monochrome template `NSImage` SudoLoco sombrero mark (armed filled + cutout check, disarmed outline, SF Symbol `exclamationmark.shield` when unavailable) + custom two-playing-cards Pair icon + inline `CIQRCodeGenerator` QR; `App.icns` generated at packaging time by `scripts/package-mac.sh`.
 - **iOS Preview (`ios/`)**: Shares Rust Rune UI icons; native `AppIcon` wired via `ios/Preview/Assets.xcassets/AppIcon.appiconset/` in `ios/project.yml`.
 - **Linux Bar Widget (`desktop-plugin/dev.sudoloco.widget/`)**: Nerd Font / Material Design glyphs (`\u{F0237}` fingerprint, `\u{F099E}` shield-off, `\u{F0450}` refresh, `\u{F0432}` QR, `\u{F012C}` check, `\u{F018F}` copy).
 - **Daemon Pairing Cards (`crates/daemon/src/pairing/`)**: `card.svg` (800×800 felt-green QR frame) and `ticket.svg` (800×190 winking Papi header).
