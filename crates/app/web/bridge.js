@@ -1090,6 +1090,37 @@
       throw error;
     }
   }
+  const reviewSegment = value => {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw 'invalid';
+    return value;
+  };
+  async function reviewRequest(path, payload, epoch = reviewGeneration) {
+    if (!reviewToken || !window.isSecureContext || window !== window.top) throw 'auth';
+    if (epoch !== reviewGeneration) throw 'auth';
+    if (payload) {
+      const credentialId = localStorage.getItem(credentialSlot);
+      const {challengeB64} = await reviewerAPI('challenge', {credentialId,path:'/v1/'+path,body:payload}, reviewToken);
+      const assertion = await signReview(challengeB64,credentialId);
+      if (epoch !== reviewGeneration || !reviewToken) throw 'auth';
+      payload = {challengeB64,assertion,body:payload};
+    }
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 8000);
+    try {
+      const response = await fetch('/v1/' + path, {
+        method:payload ? 'POST' : 'GET',
+        mode:'same-origin', credentials:'omit', redirect:'error',
+        cache:'no-store', referrerPolicy:'same-origin', signal:abort.signal,
+        headers:{Authorization:'Passkey ' + reviewToken, ...(payload ? {'Content-Type':'application/json'} : {})},
+        body:payload ? JSON.stringify(payload) : undefined,
+      });
+      if (epoch !== reviewGeneration) throw 'auth';
+      if ([401,403].includes(response.status)) {forgetReview(); throw 'auth';}
+      if (response.status === 409) throw 'conflict';
+      if (!response.ok) throw 'unavailable';
+      return await response.json();
+    } finally {clearTimeout(timeout);}
+  }
   async function reviewTasks(serialized) {
     const {workflow,action,task,revision,comment,transfer,code} = JSON.parse(serialized);
     const epoch = reviewGeneration;
@@ -1101,44 +1132,15 @@
       noteReviewActivity();
     }
     if (!reviewToken || !window.isSecureContext || window !== window.top) throw 'auth';
-    const segment = value => {
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(value)) throw 'invalid';
-      return value;
-    };
-    const request = async (path, payload) => {
-      if (epoch !== reviewGeneration || !reviewToken) throw 'auth';
-      if (payload) {
-        const credentialId = localStorage.getItem(credentialSlot);
-        const {challengeB64} = await reviewerAPI('challenge', {credentialId,path:'/v1/'+path,body:payload}, reviewToken);
-        const assertion = await signReview(challengeB64,credentialId);
-        if (epoch !== reviewGeneration || !reviewToken) throw 'auth';
-        payload = {challengeB64,assertion,body:payload};
-      }
-      const abort = new AbortController();
-      const timeout = setTimeout(() => abort.abort(), 8000);
-      try {
-        const response = await fetch('/v1/' + path, {
-          method:payload ? 'POST' : 'GET',
-          mode:'same-origin', credentials:'omit', redirect:'error',
-          cache:'no-store', referrerPolicy:'same-origin', signal:abort.signal,
-          headers:{Authorization:'Passkey ' + reviewToken, ...(payload ? {'Content-Type':'application/json'} : {})},
-          body:payload ? JSON.stringify(payload) : undefined,
-        });
-        if (epoch !== reviewGeneration) throw 'auth';
-        if ([401,403].includes(response.status)) {forgetReview(); throw 'auth';}
-        if (response.status === 409) throw 'conflict';
-        if (!response.ok) throw 'unavailable';
-        return await response.json();
-      } finally {clearTimeout(timeout);}
-    };
+    const request = (path, payload) => reviewRequest(path, payload, epoch);
     if (['transfer-approve','transfer-deny','transfer-revoke'].includes(action)) {
       const decision = action.slice('transfer-'.length);
-      const result = await request('workflows/' + segment(workflow) + '/transfers/' + segment(transfer) + '/' + decision, {revision});
+      const result = await request('workflows/' + reviewSegment(workflow) + '/transfers/' + reviewSegment(transfer) + '/' + decision, {revision});
       if (result.workflow?.id !== workflow) throw 'invalid';
       return JSON.stringify({workflow:result.workflow});
     }
     if (['approve','deny','comment','cancel'].includes(action)) {
-      const result = await request('workflows/' + segment(workflow) + '/tasks/' + segment(task) + '/' + action,
+      const result = await request('workflows/' + reviewSegment(workflow) + '/tasks/' + reviewSegment(task) + '/' + action,
         {revision,...(action === 'comment' ? {comment} : {})});
       return JSON.stringify({workflow:result});
     }
@@ -1147,12 +1149,52 @@
       workflows.find(w => w.pendingTransfers > 0) ??
       workflows.find(w => w.status === 'approval') ??
       workflows[0];
-    const detail = current ? await request('workflows/' + segment(current.id)) : null;
+    const detail = current ? await request('workflows/' + reviewSegment(current.id)) : null;
     return JSON.stringify({workflows,nodes,workflow:detail});
+  }
+  async function reviewWorkflowHistory(id) {
+    const result = await reviewRequest('workflows/' + reviewSegment(id) + '/history');
+    return JSON.stringify(result);
+  }
+  async function reviewWorkflowProgress(id, options, limit) {
+    let query = options;
+    if (typeof query === 'number') {
+      query = {cursor: query, ...(limit === undefined ? {} : {limit})};
+    } else if (!query || typeof query !== 'object' || Array.isArray(query)) {
+      query = {};
+    }
+    const params = new URLSearchParams();
+    for (const key of ['cursor', 'limit', 'staleAfterMs']) {
+      if (query[key] === undefined || query[key] === null) continue;
+      const value = Number(query[key]);
+      if (!Number.isFinite(value)) throw 'invalid';
+      params.set(key, String(value));
+    }
+    const suffix = params.toString();
+    const result = await reviewRequest(
+      'workflows/' + reviewSegment(id) + '/progress' + (suffix ? '?' + suffix : ''),
+    );
+    return JSON.stringify(result);
+  }
+  async function reviewWorkflowBudget(id) {
+    const result = await reviewRequest('workflows/' + reviewSegment(id) + '/budget');
+    return JSON.stringify(result);
+  }
+  async function reviewMeshTopology() {
+    const result = await reviewRequest('mesh/topology');
+    return JSON.stringify(result);
   }
 
   globalThis.stBridge = {
     reviewTasks, forgetReview,
+    reviewHistory: reviewWorkflowHistory,
+    reviewProgress: reviewWorkflowProgress,
+    reviewBudget: reviewWorkflowBudget,
+    reviewTopology: reviewMeshTopology,
+    workflowHistory: reviewWorkflowHistory,
+    workflowProgress: reviewWorkflowProgress,
+    workflowBudget: reviewWorkflowBudget,
+    meshTopology: reviewMeshTopology,
     reviewVisible: () => !document.hidden && Date.now() - reviewActivity < 120000,
     reviewEntry: meshEntry,
     ownerAvailable: () => !!ownerHost(),

@@ -1,8 +1,232 @@
 //! Agent activity shares the phone feed, while reviewer authorization stays in
 //! the bridge. No machine pairing material, passkeys or grants enter this state.
 use crate::state::App;
-use rune::TextEdit;
+use rune::{El, TextEdit, col, row, text};
 use serde::Deserialize;
+
+const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LabelWire {
+    Text(String),
+    Number(f64),
+}
+
+impl LabelWire {
+    fn into_string(self) -> String {
+        match self {
+            Self::Text(value) => value,
+            Self::Number(value) => {
+                if value.fract() == 0.0 {
+                    format!("{value:.0}")
+                } else {
+                    value.to_string()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct BudgetWire {
+    #[serde(default)]
+    spent: f64,
+    #[serde(rename = "maxSpend", default)]
+    max_spend: f64,
+    #[serde(default)]
+    currency: Option<LabelWire>,
+    #[serde(default)]
+    tier: Option<LabelWire>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(from = "BudgetWire")]
+pub(crate) struct BudgetSummary {
+    pub spent: f64,
+    pub max_spend: f64,
+    pub currency: Option<String>,
+    pub tier: Option<String>,
+}
+
+impl From<BudgetWire> for BudgetSummary {
+    fn from(wire: BudgetWire) -> Self {
+        let label = |value: Option<LabelWire>| {
+            value
+                .map(LabelWire::into_string)
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        Self {
+            spent: wire.spent,
+            max_spend: wire.max_spend,
+            currency: label(wire.currency),
+            tier: label(wire.tier),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ChainEventWire {
+    #[serde(rename = "prevHash", default)]
+    prev_hash: Option<String>,
+    #[serde(rename = "eventHash", default)]
+    event_hash: Option<String>,
+    #[serde(default)]
+    redacted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CountOrFlag {
+    Count(u64),
+    Flag(bool),
+}
+
+#[derive(Deserialize)]
+struct HistoryWire {
+    #[serde(rename = "headHash", default)]
+    head_hash: Option<String>,
+    #[serde(rename = "verifiedCount", default, alias = "count")]
+    verified_count: Option<u64>,
+    #[serde(default)]
+    verified: Option<CountOrFlag>,
+    #[serde(default)]
+    redacted: bool,
+    #[serde(default)]
+    events: Vec<ChainEventWire>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(from = "HistoryWire")]
+pub(crate) struct HistorySummary {
+    pub head_hash: Option<String>,
+    pub verified_count: usize,
+    pub redacted: bool,
+}
+
+impl From<HistoryWire> for HistorySummary {
+    fn from(wire: HistoryWire) -> Self {
+        let mut previous = GENESIS_HASH.to_owned();
+        let mut linked = 0usize;
+        let mut redacted = wire.redacted;
+        for event in &wire.events {
+            redacted |= event.redacted;
+            let Some(hash) = event.event_hash.as_deref().filter(|value| valid_digest(value)) else {
+                break;
+            };
+            let Some(prev) = event.prev_hash.as_deref().filter(|value| valid_digest(value)) else {
+                break;
+            };
+            if !prev.eq_ignore_ascii_case(&previous) {
+                break;
+            }
+            linked += 1;
+            previous = hash.to_owned();
+        }
+        let explicit = wire.verified_count.map(|count| count as usize).or_else(|| {
+            wire.verified.map(|verified| match verified {
+                CountOrFlag::Count(count) => count as usize,
+                CountOrFlag::Flag(true) => linked,
+                CountOrFlag::Flag(false) => 0,
+            })
+        });
+        let head_hash = wire
+            .head_hash
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                wire.events
+                    .last()
+                    .and_then(|event| event.event_hash.clone())
+            })
+            .or_else(|| {
+                (explicit.is_some() || redacted || wire.events.is_empty())
+                    .then(|| GENESIS_HASH.to_owned())
+            });
+        Self {
+            head_hash,
+            verified_count: explicit.unwrap_or(linked),
+            redacted,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkWire {
+    #[serde(default)]
+    status: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LinkCollection {
+    List(Vec<LinkWire>),
+    Count(u64),
+}
+
+impl LinkCollection {
+    fn count(&self) -> usize {
+        match self {
+            Self::List(links) => links.len(),
+            Self::Count(count) => *count as usize,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TopologyWire {
+    #[serde(rename = "activeLinks", default)]
+    active_links: Option<LinkCollection>,
+    #[serde(rename = "revokedLinks", default)]
+    revoked_links: Option<LinkCollection>,
+    #[serde(default)]
+    links: Option<Vec<LinkWire>>,
+    #[serde(default)]
+    active: Option<u64>,
+    #[serde(default)]
+    revoked: Option<u64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(from = "TopologyWire")]
+pub(crate) struct TopologySummary {
+    pub active_links: usize,
+    pub revoked_links: usize,
+}
+
+impl From<TopologyWire> for TopologySummary {
+    fn from(wire: TopologyWire) -> Self {
+        let status_count = |status: &str| {
+            wire.links
+                .as_ref()
+                .map(|links| {
+                    links
+                        .iter()
+                        .filter(|link| link.status.as_deref() == Some(status))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let active_links = wire
+            .active
+            .map(|count| count as usize)
+            .or_else(|| wire.active_links.as_ref().map(LinkCollection::count))
+            .unwrap_or_else(|| status_count("active"));
+        let revoked_links = wire
+            .revoked
+            .map(|count| count as usize)
+            .or_else(|| wire.revoked_links.as_ref().map(LinkCollection::count))
+            .unwrap_or_else(|| status_count("revoked"));
+        Self {
+            active_links,
+            revoked_links,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 pub(crate) struct Node {
@@ -41,6 +265,18 @@ pub(crate) struct Workflow {
     pub events: Vec<Event>,
     #[serde(default)]
     pub transfers: Vec<Transfer>,
+    #[cfg_attr(
+        not(any(test, all(target_arch = "wasm32", not(site_preview)))),
+        allow(dead_code)
+    )]
+    #[serde(default)]
+    pub budget: Option<BudgetSummary>,
+    #[cfg_attr(
+        not(any(test, all(target_arch = "wasm32", not(site_preview)))),
+        allow(dead_code)
+    )]
+    #[serde(default)]
+    pub history: Option<HistorySummary>,
 }
 impl Workflow {
     /// The coordinator authenticates submitted plans. A display label alone
@@ -135,6 +371,12 @@ struct Snapshot {
     workflow: Option<Workflow>,
     workflows: Option<Vec<Summary>>,
     nodes: Option<Vec<Node>>,
+    #[serde(default)]
+    budget: Option<BudgetSummary>,
+    #[serde(default)]
+    history: Option<HistorySummary>,
+    #[serde(default)]
+    topology: Option<TopologySummary>,
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -157,6 +399,9 @@ pub(crate) struct Dashboard {
     pub workflow: Option<Workflow>,
     pub workflows: Vec<Summary>,
     pub nodes: Vec<Node>,
+    pub budget: Option<BudgetSummary>,
+    pub history: Option<HistorySummary>,
+    pub topology: Option<TopologySummary>,
     pub inspected: Option<String>,
     pub transfer: Option<String>,
     pub paused: bool,
@@ -219,8 +464,29 @@ impl Dashboard {
         if let Some(workflows) = data.workflows {
             self.workflows = workflows;
         }
-        if self.workflow.as_ref().map(|w| &w.id) != data.workflow.as_ref().map(|w| &w.id) {
+        let changed_workflow =
+            self.workflow.as_ref().map(|w| &w.id) != data.workflow.as_ref().map(|w| &w.id);
+        if changed_workflow {
             self.inspect(None);
+            self.budget = None;
+            self.history = None;
+        }
+        if let Some(workflow) = &data.workflow {
+            if let Some(budget) = &workflow.budget {
+                self.budget = Some(budget.clone());
+            }
+            if let Some(history) = &workflow.history {
+                self.history = Some(history.clone());
+            }
+        }
+        if let Some(budget) = data.budget {
+            self.budget = Some(budget);
+        }
+        if let Some(history) = data.history {
+            self.history = Some(history);
+        }
+        if let Some(topology) = data.topology {
+            self.topology = Some(topology);
         }
         self.available = true;
         self.enrolled = true;
@@ -318,6 +584,105 @@ impl Dashboard {
         Some(cmd)
     }
 }
+fn format_amount(value: f64) -> String {
+    if !value.is_finite() {
+        return "0".to_owned();
+    }
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
+fn summary_cell(k: &rune_kit::Kit, key: &str, label: &str, value: String) -> El {
+    col()
+        .key(key)
+        .grow(1.)
+        .shrink()
+        .gap(2.)
+        .child(
+            text(label.to_ascii_uppercase())
+                .font(k.ty.small_medium)
+                .color(k.c.text_faint),
+        )
+        .child(
+            text(value)
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        )
+}
+
+/// Compact, keyed status row for optional workflow budget, redacted history
+/// chain, and mesh topology metadata. Returns `None` when no metadata is loaded.
+#[allow(dead_code)]
+pub(crate) fn summary_row(s: &App, k: &rune_kit::Kit) -> Option<El> {
+    let d = &s.tasks;
+    let budget = d
+        .budget
+        .as_ref()
+        .or_else(|| d.workflow.as_ref().and_then(|workflow| workflow.budget.as_ref()));
+    let history = d
+        .history
+        .as_ref()
+        .or_else(|| d.workflow.as_ref().and_then(|workflow| workflow.history.as_ref()));
+    let topology = d.topology.as_ref();
+    if budget.is_none() && history.is_none() && topology.is_none() {
+        return None;
+    }
+    let mut items = row().key("tasks-summary-row").w_full().gap(10.).center_y();
+    if let Some(budget) = budget {
+        let mut value = format!(
+            "{} / {}",
+            format_amount(budget.spent),
+            format_amount(budget.max_spend)
+        );
+        if let Some(currency) = &budget.currency {
+            value.push(' ');
+            value.push_str(currency);
+        } else if let Some(tier) = &budget.tier {
+            value.push_str(" · tier ");
+            value.push_str(tier);
+        }
+        items = items.child(summary_cell(k, "tasks-summary-budget", "Budget", value));
+    }
+    if let Some(history) = history {
+        let mut value = format!("{} verified", history.verified_count);
+        if let Some(head) = &history.head_hash {
+            let short: String = head.chars().take(12).collect();
+            value.push_str(" · ");
+            value.push_str(&short);
+            if head.chars().count() > 12 {
+                value.push('…');
+            }
+        }
+        if history.redacted {
+            value.push_str(" · redacted");
+        }
+        items = items.child(summary_cell(k, "tasks-summary-history", "History", value));
+    }
+    if let Some(topology) = topology {
+        items = items.child(summary_cell(
+            k,
+            "tasks-summary-topology",
+            "Mesh",
+            format!(
+                "{} active · {} revoked",
+                topology.active_links, topology.revoked_links
+            ),
+        ));
+    }
+    Some(
+        crate::theme::group(col().w_full().px(14.).py(10.).child(items))
+            .key("tasks-summary"),
+    )
+}
+
 impl Task {
     pub fn active(&self) -> bool {
         matches!(
@@ -638,5 +1003,145 @@ mod tests {
         assert_eq!(d.interval(), 30.);
         assert!(d.command("gift", 7, "transfer-approve").is_none());
         assert!(d.command("gift", 7, "transfer-revoke").is_none());
+    }
+    #[test]
+    fn parses_optional_budget_history_and_topology_metadata() {
+        let hash_one = "ab".repeat(32);
+        let hash_two = "cd".repeat(32);
+        let mut data = sample("summary", 3);
+        data.budget = Some(
+            serde_json::from_value(serde_json::json!({
+                "spent": 2.5,
+                "maxSpend": 10,
+                "currency": "USD"
+            }))
+            .unwrap(),
+        );
+        data.history = Some(
+            serde_json::from_value(serde_json::json!({
+                "redacted": true,
+                "events": [
+                    {"prevHash": GENESIS_HASH, "eventHash": hash_one, "redacted": true},
+                    {"prevHash": hash_one, "eventHash": hash_two, "redacted": true}
+                ]
+            }))
+            .unwrap(),
+        );
+        data.topology = Some(
+            serde_json::from_value(serde_json::json!({
+                "nodes": [{"id": "edge", "status": "active"}],
+                "links": [
+                    {"linkId": "one", "status": "active"},
+                    {"linkId": "two", "status": "active"},
+                    {"linkId": "three", "status": "revoked"}
+                ],
+                "activeLinks": [{"linkId": "one"}, {"linkId": "two"}],
+                "revokedLinks": [{"linkId": "three"}]
+            }))
+            .unwrap(),
+        );
+        let mut d = Dashboard::default();
+        d.apply(data, "connect");
+        let budget = d.budget.as_ref().unwrap();
+        assert_eq!(budget.spent, 2.5);
+        assert_eq!(budget.max_spend, 10.0);
+        assert_eq!(budget.currency.as_deref(), Some("USD"));
+        let history = d.history.as_ref().unwrap();
+        assert_eq!(history.verified_count, 2);
+        assert_eq!(history.head_hash.as_deref(), Some(hash_two.as_str()));
+        assert!(history.redacted);
+        let topology = d.topology.as_ref().unwrap();
+        assert_eq!(topology.active_links, 2);
+        assert_eq!(topology.revoked_links, 1);
+
+        let tampered: HistorySummary = serde_json::from_value(serde_json::json!({
+            "events": [
+                {"prevHash": GENESIS_HASH, "eventHash": hash_one},
+                {"prevHash": "ff".repeat(32), "eventHash": hash_two}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(tampered.verified_count, 1);
+
+        let tiered: BudgetSummary =
+            serde_json::from_value(serde_json::json!({"spent": 0, "maxSpend": 5, "tier": 2}))
+                .unwrap();
+        assert_eq!(tiered.tier.as_deref(), Some("2"));
+        let counts: TopologySummary =
+            serde_json::from_value(serde_json::json!({"active": 3, "revoked": 4})).unwrap();
+        assert_eq!(counts.active_links, 3);
+        assert_eq!(counts.revoked_links, 4);
+    }
+    fn summary_view(s: &App, _: &mut rune::Cx<App>) -> El {
+        let k = crate::theme::kit();
+        let body = summary_row(s, k).unwrap_or_else(|| text("No summary"));
+        rune_kit::root(col().w_full().h_full().child(body), vec![])
+    }
+    #[test]
+    fn summary_row_renders_keyed_metadata_and_hides_when_absent() {
+        let mut plain = App::unpaired();
+        plain.tasks.apply(sample("plain", 1), "connect");
+        let mut rt =
+            rune::Runtime::new(plain, summary_view, (320., 690.), rune::Env::new(true, 2.));
+        rt.frame(0.);
+        assert!(rt.find("tasks-summary").is_none());
+
+        let mut app = App::unpaired();
+        let mut data = sample("summary", 1);
+        data.budget = Some(
+            serde_json::from_value(serde_json::json!({
+                "spent": 2.5,
+                "maxSpend": 10,
+                "currency": "USD"
+            }))
+            .unwrap(),
+        );
+        data.history = Some(
+            serde_json::from_value(serde_json::json!({
+                "redacted": true,
+                "headHash": "ab".repeat(32),
+                "verifiedCount": 2
+            }))
+            .unwrap(),
+        );
+        data.topology = Some(
+            serde_json::from_value(serde_json::json!({
+                "activeLinks": [{"linkId": "one"}, {"linkId": "two"}],
+                "revokedLinks": [{"linkId": "three"}]
+            }))
+            .unwrap(),
+        );
+        app.tasks.apply(data, "connect");
+        let mut rt =
+            rune::Runtime::new(app, summary_view, (320., 690.), rune::Env::new(true, 2.));
+        rt.frame(0.);
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.find("tasks-summary").is_some());
+        assert!(rt.find("tasks-summary-budget").is_some());
+        assert!(rt.find("tasks-summary-history").is_some());
+        assert!(rt.find("tasks-summary-topology").is_some());
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+        assert!(
+            texts.iter().any(|value| value.contains("2.5 / 10 USD")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|value| value.contains("2 verified") && value.contains("abababababab")),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|value| value.contains("2 active") && value.contains("1 revoked")),
+            "{texts:?}"
+        );
     }
 }

@@ -229,12 +229,15 @@ test("FR-033 fails closed on corrupt manifests and missing blobs", async () => {
   await store.writeFile("ws-1", "a.txt", "hello");
 
   // Tamper with a blob so indexed size no longer matches content.
-  await storage.set("sudoloco-guest:blob:ws-1:a.txt", "changed");
+  const blobKeys = await storage.list("sudoloco-guest:blob:ws-1:");
+  assert.equal(blobKeys.length, 1);
+  const [blobKey] = blobKeys;
+  await storage.set(blobKey, "changed");
   await assert.rejects(() => store.readFile("ws-1", "a.txt"), /Corrupt workspace file/);
   await assert.rejects(() => store.restoreWorkspace("ws-1"), /Corrupt workspace file/);
 
   // Delete a blob behind the manifest's back.
-  await storage.delete("sudoloco-guest:blob:ws-1:a.txt");
+  await storage.delete(blobKey);
   await assert.rejects(
     () => store.readFile("ws-1", "a.txt"),
     /content missing/,
@@ -247,4 +250,101 @@ test("FR-033 fails closed on corrupt manifests and missing blobs", async () => {
   // Corrupt manifest JSON fails closed.
   await storage.set("sudoloco-guest:manifest", "{not json");
   await assert.rejects(() => store.listFiles("ws-1"), /Corrupt workspace manifest/);
+});
+
+test("FR-033 concurrent writes are serialized within quota without lost updates", async () => {
+  const storage = createMemoryStorage();
+  const store = createBrowserWorkspaceStore({ storage, quotaBytes: 30 });
+
+  const results = await Promise.allSettled([
+    store.writeFile("ws-1", "a.txt", "1234567890"),
+    store.writeFile("ws-1", "b.txt", "1234567890"),
+    store.writeFile("ws-1", "c.txt", "1234567890"),
+    store.writeFile("ws-1", "d.txt", "1234567890"),
+  ]);
+  const fulfilled = results.filter((result) => result.status === "fulfilled");
+  const rejected = results.filter((result) => result.status === "rejected");
+  assert.equal(fulfilled.length, 3);
+  assert.equal(rejected.length, 1);
+  assert.match(rejected[0].reason.message, /quota/i);
+
+  const listed = await store.listFiles("ws-1");
+  assert.equal(listed.length, 3);
+  assert.equal(await store.getUsage("ws-1"), 30);
+  assert.equal(await store.getTotalUsage(), 30);
+  for (const entry of listed)
+    assert.equal(await store.readFile("ws-1", entry.path), "1234567890");
+});
+
+test("FR-033 overwrite leaves previous content intact when manifest save fails", async () => {
+  const base = createMemoryStorage();
+  let failManifest = false;
+  const storage = {
+    ...base,
+    async set(key, value) {
+      if (failManifest && key === "sudoloco-guest:manifest")
+        throw new Error("injected manifest save failure");
+      return base.set(key, value);
+    },
+  };
+  const store = createBrowserWorkspaceStore({ storage });
+  await store.writeFile("ws-1", "a.txt", "old content");
+  const keysBefore = await storage.list("sudoloco-guest:blob:ws-1:");
+
+  failManifest = true;
+  await assert.rejects(
+    () => store.writeFile("ws-1", "a.txt", "new content"),
+    /Workspace write failed/,
+  );
+  failManifest = false;
+
+  assert.equal(await store.readFile("ws-1", "a.txt"), "old content");
+  assert.equal(await store.getUsage("ws-1"), 11);
+  assert.equal(await store.getTotalUsage(), 11);
+  assert.deepEqual(
+    await storage.list("sudoloco-guest:blob:ws-1:"),
+    keysBefore,
+  );
+});
+
+test("FR-033 purge leaves workspace intact when manifest save fails", async () => {
+  const base = createMemoryStorage();
+  let failManifest = false;
+  const storage = {
+    ...base,
+    async set(key, value) {
+      if (failManifest && key === "sudoloco-guest:manifest")
+        throw new Error("injected manifest save failure");
+      return base.set(key, value);
+    },
+  };
+  const store = createBrowserWorkspaceStore({ storage });
+  await store.writeFile("ws-1", "a.txt", "keep me");
+
+  failManifest = true;
+  await assert.rejects(() => store.purgeWorkspace("ws-1"), /manifest save failure/);
+  failManifest = false;
+
+  assert.equal(await store.readFile("ws-1", "a.txt"), "keep me");
+  assert.equal(await store.getUsage("ws-1"), 7);
+  assert.equal((await storage.list("sudoloco-guest:blob:ws-1:")).length, 1);
+});
+
+test("FR-033 deleteFile reports usage of remaining files", async () => {
+  const storage = createMemoryStorage();
+  const store = createBrowserWorkspaceStore({ storage });
+  await store.writeFile("ws-1", "a.txt", "a");
+  await store.writeFile("ws-1", "b.txt", "bbb");
+
+  const deleted = await store.deleteFile("ws-1", "a.txt");
+  assert.equal(deleted.deleted, true);
+  assert.equal(deleted.reclaimedBytes, 1);
+  assert.equal(deleted.usage, 3);
+  assert.equal(deleted.totalUsage, 3);
+  assert.equal(await store.getUsage("ws-1"), 3);
+  assert.equal(await store.readFile("ws-1", "b.txt"), "bbb");
+  assert.deepEqual(
+    (await store.listFiles("ws-1")).map((entry) => entry.path),
+    ["b.txt"],
+  );
 });

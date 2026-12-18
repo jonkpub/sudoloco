@@ -185,6 +185,32 @@ test("FR-030 rejects prototype-key baseline paths and strips extra credential fi
   assert.equal(JSON.stringify(fork).includes("password p"), false);
 });
 
+test("FR-030 caps baseline file count", async () => {
+  const makeFiles = (count) => {
+    const files = {};
+    for (let i = 0; i < count; i++) files[`file-${i}.txt`] = "x";
+    return files;
+  };
+  const fork = await forkWorkspace(
+    { files: makeFiles(1_000) },
+    { forkId: "f", ownerTaskId: "t" },
+  );
+  assert.equal(Object.keys(fork.files).length, 1_000);
+  await assert.rejects(() =>
+    forkWorkspace(
+      { files: makeFiles(1_001) },
+      { forkId: "f", ownerTaskId: "t" },
+    ),
+  );
+  const arrayBaseline = Array.from({ length: 1_001 }, (_, i) => ({
+    path: `file-${i}.txt`,
+    content: "x",
+  }));
+  await assert.rejects(() =>
+    forkWorkspace(arrayBaseline, { forkId: "f", ownerTaskId: "t" }),
+  );
+});
+
 // ---------- FR-035: encrypted VM checkpoints ----------
 
 test("FR-035 seals and opens a checkpoint round-trip", async () => {
@@ -415,5 +441,17 @@ test("FR-035 validates checkpoint inputs and supports numeric revisions", async 
   );
   await assert.rejects(() =>
     sealCheckpoint(new Uint8Array(16), options()),
+  );
+});
+
+test("FR-035 caps serialized checkpoint state size before encryption", async () => {
+  await assert.rejects(() =>
+    sealCheckpoint(
+      KEY,
+      options({
+        state: { files: { "big.txt": "x".repeat(1024 * 1024) } },
+      }),
+    ),
+    /size|large|exceed/i,
   );
 });

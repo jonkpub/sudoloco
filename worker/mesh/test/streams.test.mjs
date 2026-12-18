@@ -234,6 +234,43 @@ test("FR-031 validates grant parameters", () => {
   assert.throws(() => transfer({ expiresAt: -1 }));
 });
 
+test("FR-031 caps transfer totalBytes, chunkSize and stream maxBuffer", () => {
+  const maxTotal = 64 * 1024 * 1024;
+  const maxChunk = 4 * 1024 * 1024;
+  assert.doesNotThrow(() =>
+    transfer({ totalBytes: maxTotal, chunkSize: maxChunk }),
+  );
+  assert.throws(
+    () => transfer({ totalBytes: maxTotal + 1 }),
+    (err) => err.status === 400,
+  );
+  assert.throws(
+    () => transfer({ chunkSize: maxChunk + 1 }),
+    (err) => err.status === 400,
+  );
+  // Existing transfer state is re-validated and fails closed too.
+  const tampered = transfer();
+  tampered.totalBytes = maxTotal + 1;
+  assert.throws(
+    () => computeMissingRanges(tampered, NOW),
+    (err) => err.status === 400,
+  );
+  const tamperedChunk = transfer();
+  tamperedChunk.chunkSize = maxChunk + 1;
+  assert.throws(
+    () => computeMissingRanges(tamperedChunk, NOW),
+    (err) => err.status === 400,
+  );
+
+  assert.doesNotThrow(() =>
+    createMachineEventStream({ machineId: "m", maxBuffer: 10_000 }),
+  );
+  assert.throws(
+    () => createMachineEventStream({ machineId: "m", maxBuffer: 10_001 }),
+    (err) => err.status === 400,
+  );
+});
+
 // ---------- FR-034: structured machine event streams ----------
 
 const reader = (extra = {}) => ({

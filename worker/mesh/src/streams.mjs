@@ -7,6 +7,9 @@ import { hex } from "./crypto.mjs";
 
 const SHA256 = /^[0-9a-f]{64}$/i;
 const encoder = new TextEncoder();
+export const MAX_EVENT_BUFFER = 10_000;
+export const MAX_TRANSFER_BYTES = 64 * 1024 * 1024;
+export const MAX_CHUNK_BYTES = 4 * 1024 * 1024;
 
 // Local constant-time comparison: Node's WebCrypto does not expose
 // timingSafeEqual, while workerd does. Avoid importing crypto.mjs's `same`.
@@ -53,12 +56,16 @@ function validateTransferState(state) {
   check(isPlainObject(state), 400, "Invalid transfer state");
   check(nonEmptyText(state.transferId, 128), 400, "Invalid transfer ID");
   check(
-    Number.isSafeInteger(state.totalBytes) && state.totalBytes > 0,
+    Number.isSafeInteger(state.totalBytes) &&
+      state.totalBytes > 0 &&
+      state.totalBytes <= MAX_TRANSFER_BYTES,
     400,
     "Invalid totalBytes",
   );
   check(
-    Number.isSafeInteger(state.chunkSize) && state.chunkSize > 0,
+    Number.isSafeInteger(state.chunkSize) &&
+      state.chunkSize > 0 &&
+      state.chunkSize <= MAX_CHUNK_BYTES,
     400,
     "Invalid chunkSize",
   );
@@ -128,12 +135,16 @@ export function createResumableTransfer(options) {
     options;
   check(nonEmptyText(transferId, 128), 400, "Invalid transfer ID");
   check(
-    Number.isSafeInteger(totalBytes) && totalBytes > 0,
+    Number.isSafeInteger(totalBytes) &&
+      totalBytes > 0 &&
+      totalBytes <= MAX_TRANSFER_BYTES,
     400,
     "Invalid totalBytes",
   );
   check(
-    Number.isSafeInteger(chunkSize) && chunkSize > 0,
+    Number.isSafeInteger(chunkSize) &&
+      chunkSize > 0 &&
+      chunkSize <= MAX_CHUNK_BYTES,
     400,
     "Invalid chunkSize",
   );
@@ -368,7 +379,9 @@ export function createMachineEventStream(options) {
   const { machineId, maxBuffer = 200 } = options;
   check(nonEmptyText(machineId, 128), 400, "Invalid machineId");
   check(
-    Number.isSafeInteger(maxBuffer) && maxBuffer >= 1,
+    Number.isSafeInteger(maxBuffer) &&
+      maxBuffer >= 1 &&
+      maxBuffer <= MAX_EVENT_BUFFER,
     400,
     "Invalid maxBuffer",
   );

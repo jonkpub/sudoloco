@@ -103,7 +103,11 @@ function base64ToBytes(value) {
 }
 
 function emptyManifest() {
-  return { version: MANIFEST_VERSION, workspaces: Object.create(null) };
+  return {
+    version: MANIFEST_VERSION,
+    revision: 0,
+    workspaces: Object.create(null),
+  };
 }
 
 function parseManifest(raw) {
@@ -119,12 +123,15 @@ function parseManifest(raw) {
     typeof parsed !== "object" ||
     Array.isArray(parsed) ||
     parsed.version !== MANIFEST_VERSION ||
+    !Number.isSafeInteger(parsed.revision) ||
+    parsed.revision < 0 ||
     !parsed.workspaces ||
     typeof parsed.workspaces !== "object" ||
     Array.isArray(parsed.workspaces)
   )
     throw new Error("Corrupt workspace manifest");
   const manifest = emptyManifest();
+  manifest.revision = parsed.revision;
   for (const workspaceId of Object.keys(parsed.workspaces)) {
     validateWorkspaceId(workspaceId);
     const workspace = parsed.workspaces[workspaceId];
@@ -148,10 +155,16 @@ function parseManifest(raw) {
         Array.isArray(entry) ||
         !Number.isSafeInteger(entry.bytes) ||
         entry.bytes < 0 ||
+        !Number.isSafeInteger(entry.blobRev) ||
+        entry.blobRev < 0 ||
         (entry.kind !== "text" && entry.kind !== "binary")
       )
         throw new Error("Corrupt workspace manifest");
-      files[path] = { bytes: entry.bytes, kind: entry.kind };
+      files[path] = {
+        bytes: entry.bytes,
+        kind: entry.kind,
+        blobRev: entry.blobRev,
+      };
     }
     manifest.workspaces[workspaceId] = { files };
   }
@@ -364,8 +377,17 @@ export function createBrowserWorkspaceStore({
 
   const manifestKey = `${namespace}:manifest`;
   const keyPrefix = `${namespace}:blob:`;
-  const blobKey = (workspaceId, path) =>
-    `${keyPrefix}${workspaceId}:${encodeURIComponent(path)}`;
+  const blobKey = (workspaceId, path, blobRev) =>
+    `${keyPrefix}${workspaceId}:${blobRev}:${encodeURIComponent(path)}`;
+  let mutationQueue = Promise.resolve();
+  const withLock = (task) => {
+    const run = mutationQueue.then(task);
+    mutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
 
   async function loadManifest() {
     return parseManifest(await storage.get(manifestKey));
@@ -387,48 +409,68 @@ export function createBrowserWorkspaceStore({
   }
 
   async function writeFile(workspaceId, path, content) {
-    validateWorkspaceId(workspaceId);
-    const normalized = normalizePath(path);
-    const { kind, stored, bytes } = normalizeContent(content);
-    const manifest = await loadManifest();
-    const workspace =
-      manifest.workspaces[workspaceId] ?? { files: Object.create(null) };
-    const previous = workspace.files[normalized];
-    const previousBytes = previous ? previous.bytes : 0;
-    const total = totalUsage(manifest);
-    const nextTotal = total - previousBytes + bytes;
-    if (bytes > quotaBytes || nextTotal > quotaBytes)
-      throw new Error("Workspace quota exceeded");
-    const key = blobKey(workspaceId, normalized);
-    // Quota was checked before touching storage, so a rejected write never
-    // damages existing files. The blob is written first so the manifest never
-    // points at missing content.
-    try {
-      await storage.set(key, stored);
-    } catch (error) {
-      throw new Error("Workspace write failed", { cause: error });
-    }
-    workspace.files[normalized] = { bytes, kind };
-    manifest.workspaces[workspaceId] = workspace;
-    try {
-      await saveManifest(manifest);
-    } catch (error) {
-      if (!previous) {
+    return withLock(async () => {
+      validateWorkspaceId(workspaceId);
+      const normalized = normalizePath(path);
+      const { kind, stored, bytes } = normalizeContent(content);
+      const manifest = await loadManifest();
+      const workspace =
+        manifest.workspaces[workspaceId] ?? { files: Object.create(null) };
+      const previous = workspace.files[normalized];
+      const previousBytes = previous ? previous.bytes : 0;
+      const total = totalUsage(manifest);
+      const nextTotal = total - previousBytes + bytes;
+      if (bytes > quotaBytes || nextTotal > quotaBytes)
+        throw new Error("Workspace quota exceeded");
+      const blobRev = manifest.revision + 1;
+      if (!Number.isSafeInteger(blobRev))
+        throw new Error("Corrupt workspace manifest");
+      const key = blobKey(workspaceId, normalized, blobRev);
+      // Quota was checked before touching storage, so a rejected write never
+      // damages existing files. The new blob is written under a fresh revision
+      // key before the manifest commit; the previous blob is only removed after
+      // the manifest save succeeds.
+      try {
+        await storage.set(key, stored);
+      } catch (error) {
+        throw new Error("Workspace write failed", { cause: error });
+      }
+      workspace.files[normalized] = { bytes, kind, blobRev };
+      manifest.workspaces[workspaceId] = workspace;
+      manifest.revision = blobRev;
+      try {
+        await saveManifest(manifest);
+      } catch (error) {
         try {
           await storage.delete(key);
         } catch {
-          // Best effort cleanup; quota accounting is manifest-driven.
+          // Best effort cleanup; the previous manifest and blob remain intact.
+        }
+        throw new Error("Workspace write failed", { cause: error });
+      }
+      if (previous) {
+        const previousKey = blobKey(
+          workspaceId,
+          normalized,
+          previous.blobRev,
+        );
+        if (previousKey !== key) {
+          try {
+            await storage.delete(previousKey);
+          } catch {
+            // The manifest already points at the new blob; a leftover old
+            // blob is only an orphan that purge will sweep.
+          }
         }
       }
-      throw new Error("Workspace write failed", { cause: error });
-    }
-    return {
-      workspaceId,
-      path: normalized,
-      bytes,
-      usage: workspaceUsage(workspace),
-      totalUsage: nextTotal,
-    };
+      return {
+        workspaceId,
+        path: normalized,
+        bytes,
+        usage: workspaceUsage(workspace),
+        totalUsage: nextTotal,
+      };
+    });
   }
 
   async function readFile(workspaceId, path) {
@@ -438,7 +480,9 @@ export function createBrowserWorkspaceStore({
     const workspace = manifest.workspaces[workspaceId];
     const entry = workspace?.files[normalized];
     if (!entry) throw new Error("Workspace file not found");
-    const stored = await storage.get(blobKey(workspaceId, normalized));
+    const stored = await storage.get(
+      blobKey(workspaceId, normalized, entry.blobRev),
+    );
     if (stored === null || stored === undefined)
       throw new Error("Workspace file content missing");
     const content = decodeContent(entry.kind, stored);
@@ -466,33 +510,45 @@ export function createBrowserWorkspaceStore({
   }
 
   async function deleteFile(workspaceId, path) {
-    validateWorkspaceId(workspaceId);
-    const normalized = normalizePath(path);
-    const manifest = await loadManifest();
-    const workspace = manifest.workspaces[workspaceId];
-    if (!workspace || !own(workspace.files, normalized)) {
+    return withLock(async () => {
+      validateWorkspaceId(workspaceId);
+      const normalized = normalizePath(path);
+      const manifest = await loadManifest();
+      const workspace = manifest.workspaces[workspaceId];
+      if (!workspace || !own(workspace.files, normalized)) {
+        return {
+          workspaceId,
+          path: normalized,
+          deleted: false,
+          usage: workspaceUsage(manifest.workspaces[workspaceId]),
+          totalUsage: totalUsage(manifest),
+        };
+      }
+      const previous = workspace.files[normalized];
+      const { bytes } = previous;
+      delete workspace.files[normalized];
+      if (!Object.keys(workspace.files).length)
+        delete manifest.workspaces[workspaceId];
+      manifest.revision += 1;
+      if (!Number.isSafeInteger(manifest.revision))
+        throw new Error("Corrupt workspace manifest");
+      await saveManifest(manifest);
+      try {
+        await storage.delete(
+          blobKey(workspaceId, normalized, previous.blobRev),
+        );
+      } catch {
+        // The manifest no longer references this blob; purge can sweep it.
+      }
       return {
         workspaceId,
         path: normalized,
-        deleted: false,
-        usage: workspaceUsage(workspace),
+        deleted: true,
+        reclaimedBytes: bytes,
+        usage: workspaceUsage(manifest.workspaces[workspaceId]),
         totalUsage: totalUsage(manifest),
       };
-    }
-    const { bytes } = workspace.files[normalized];
-    delete workspace.files[normalized];
-    if (!Object.keys(workspace.files).length)
-      delete manifest.workspaces[workspaceId];
-    await saveManifest(manifest);
-    await storage.delete(blobKey(workspaceId, normalized));
-    return {
-      workspaceId,
-      path: normalized,
-      deleted: true,
-      reclaimedBytes: bytes,
-      usage: workspaceUsage(manifest.workspaces[workspaceId]),
-      totalUsage: totalUsage(manifest),
-    };
+    });
   }
 
   async function restoreWorkspace(workspaceId) {
@@ -503,7 +559,9 @@ export function createBrowserWorkspaceStore({
     const files = [];
     for (const path of Object.keys(workspace.files).sort()) {
       const entry = workspace.files[path];
-      const stored = await storage.get(blobKey(workspaceId, path));
+      const stored = await storage.get(
+        blobKey(workspaceId, path, entry.blobRev),
+      );
       if (stored === null || stored === undefined)
         throw new Error("Workspace file content missing");
       const content = decodeContent(entry.kind, stored);
@@ -519,28 +577,32 @@ export function createBrowserWorkspaceStore({
   }
 
   async function purgeWorkspace(workspaceId) {
-    validateWorkspaceId(workspaceId);
-    const manifest = await loadManifest();
-    const workspace = manifest.workspaces[workspaceId];
-    const reclaimedBytes = workspaceUsage(workspace);
-    if (workspace) {
-      const keys = new Set();
-      for (const path of Object.keys(workspace.files))
-        keys.add(blobKey(workspaceId, path));
-      for (const key of keys) await storage.delete(key);
-      delete manifest.workspaces[workspaceId];
-      await saveManifest(manifest);
-    }
-    // Sweep any stray or orphaned blobs even if the manifest entry was absent.
-    const swept = await removeOrphanBlobs(workspaceId);
-    return {
-      workspaceId,
-      removedFiles: workspace ? Object.keys(workspace.files).length : 0,
-      sweptBlobs: swept,
-      reclaimedBytes,
-      usage: 0,
-      totalUsage: totalUsage(manifest),
-    };
+    return withLock(async () => {
+      validateWorkspaceId(workspaceId);
+      const manifest = await loadManifest();
+      const workspace = manifest.workspaces[workspaceId];
+      const reclaimedBytes = workspaceUsage(workspace);
+      const removedFiles = workspace ? Object.keys(workspace.files).length : 0;
+      if (workspace) {
+        delete manifest.workspaces[workspaceId];
+        manifest.revision += 1;
+        if (!Number.isSafeInteger(manifest.revision))
+          throw new Error("Corrupt workspace manifest");
+        // Commit manifest removal before deleting any blob so a failed save
+        // never leaves the manifest pointing at missing content.
+        await saveManifest(manifest);
+      }
+      // Sweep every blob for this workspace, including unreferenced revisions.
+      const swept = await removeOrphanBlobs(workspaceId);
+      return {
+        workspaceId,
+        removedFiles,
+        sweptBlobs: swept,
+        reclaimedBytes,
+        usage: 0,
+        totalUsage: totalUsage(manifest),
+      };
+    });
   }
 
   async function getUsage(workspaceId) {

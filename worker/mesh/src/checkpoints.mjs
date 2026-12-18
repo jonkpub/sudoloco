@@ -8,6 +8,8 @@ const utf8Decoder = new TextDecoder();
 const CHECKPOINT_VERSION = "sudoloco-checkpoint-v1";
 const CHECKPOINT_DOMAIN = "sudoloco-checkpoint-v1";
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+export const MAX_BASELINE_FILES = 1_000;
+export const MAX_CHECKPOINT_STATE_BYTES = 1 * 1024 * 1024;
 
 const utf8 = (value) => utf8Encoder.encode(value);
 
@@ -136,6 +138,8 @@ export async function forkWorkspace(baseline, options) {
     throw new Error("Invalid fork options");
   const entries = baselineFiles(baseline);
   if (!entries) throw new Error("Invalid baseline");
+  if (entries.length > MAX_BASELINE_FILES)
+    throw new Error("Baseline exceeds maximum file count");
   const files = {};
   const strippedPaths = [];
   for (const [rawPath, rawContent] of entries) {
@@ -284,6 +288,9 @@ export async function sealCheckpoint(keyBytes, options) {
     state: sanitized,
   });
   const aad = checkpointAad(checkpointId, machineId, policyRevision);
+  const plaintext = utf8(JSON.stringify(payload));
+  if (plaintext.byteLength > MAX_CHECKPOINT_STATE_BYTES)
+    throw new Error("Checkpoint state exceeds maximum serialized size");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cryptoKey = await crypto.subtle.importKey(
     "raw",
@@ -295,7 +302,7 @@ export async function sealCheckpoint(keyBytes, options) {
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: aad, tagLength: 128 },
     cryptoKey,
-    utf8(JSON.stringify(payload)),
+    plaintext,
   );
   return {
     version: CHECKPOINT_VERSION,

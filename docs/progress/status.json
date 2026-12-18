@@ -266,6 +266,14 @@
       "scope": "Linux (fin) · Rust 346/346 (0 warnings) · Hub 74/74 · Mesh+workerd 157/157",
       "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers guided by anomaly-stack and rune-blood-web skills implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation in worker/mesh/src/policy.mjs with worker/mesh/volumes/package-lock.json (policy.test.mjs 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no in crates/app/web/index.html, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit-permission/prototype-key hardening (worker/mesh 157/157 including workerd); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build.",
       "accept": "Push wip/local-snapshot PR, deploy updated Hub and Mesh Workers on Cloudflare and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "wave7-final",
+      "title": "Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit",
+      "state": "verified",
+      "scope": "Linux (fin) · Rust 348/348 (0 warnings) · Hub 74/74 · Mesh+workerd 166/166",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology link summaries into crates/app/src/tasks.rs (keyed Rune UI + headless tests) and crates/app/web/bridge.js; hardened browser/workspace-store.mjs with promise-queue serialization, revisioned copy-on-write blobs and manifest-first delete/purge (9/9); enforced fail-closed DoS bounds in streams.mjs, history.mjs and checkpoints.mjs (35/35); and completed cargo clippy --workspace --all-targets (0 errors) and full unsafe audit in docs/audit/clippy-audit.md. Final matrix: 588/588 tests passing, 0 warnings, Anomaly pins verified.",
+      "accept": "Push wip/local-snapshot PR, deploy updated Workers to Cloudflare and complete physical iPhone pairing (FR-011)."
     }
   ],
   "requirements": [
@@ -759,6 +767,20 @@
   ],
   "changes": [
     {
+      "id": "20261217-193135",
+      "at": "2026-12-17T19:31:35-05:00",
+      "title": "Wave 7 complete: Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit (588/588 passing)",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology summaries into crates/app/src/tasks.rs and crates/app/web/bridge.js (sudo-touch-app 94/94); made browser/workspace-store.mjs serialized and copy-on-write atomic with failure-injection tests (9/9); added fail-closed DoS bounds across streams, history and checkpoints (35/35); and completed cargo clippy --workspace --all-targets (0 errors) + full unsafe audit in docs/audit/clippy-audit.md. Final verified matrix on Linux (fin): Rust 348/348 (0 warnings), Hub Worker 74/74, Mesh+workerd 166/166 (588/588 total), Anomaly pins valid.",
+      "refs": [
+        "checks/wave7-final",
+        "goals/FR-021",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-033",
+        "goals/FR-035"
+      ]
+    },
+    {
       "id": "20261217-191719",
       "at": "2026-12-17T19:17:19-05:00",
       "title": "Wave 6 complete: Anomaly PsychoScript VM parity, Rune headless tests, mesh routing & CI gate (577/577 passing)",
@@ -960,5 +982,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T19:17:19-05:00"
+  "publishedAt": "2026-12-17T19:31:35-05:00"
 }

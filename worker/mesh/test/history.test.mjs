@@ -210,6 +210,111 @@ test("FR-021: redacted export strips sensitive fields while preserving verificat
   assert.equal(result.index, 1);
 });
 
+test("FR-021: bounds event count and canonical nesting depth", async () => {
+  const event = (extra = {}) => ({
+    id: 1,
+    at: 10,
+    actor: "owner",
+    type: "synthetic",
+    ...extra,
+  });
+  const nested = (depth) => {
+    let value = "leaf";
+    for (let i = 0; i < depth; i++) value = { child: value };
+    return value;
+  };
+  await assert.doesNotReject(() =>
+    chainEvents("wf", [event({ deep: nested(16) })]),
+  );
+  await assert.rejects(
+    () => chainEvents("wf", [event({ deep: nested(17) })]),
+    (err) => err.status === 400,
+  );
+
+  await assert.doesNotReject(() =>
+    chainEvents("wf", Array.from({ length: 10_000 }, () => event())),
+  );
+  await assert.rejects(
+    () =>
+      chainEvents(
+        "wf",
+        Array.from({ length: 10_001 }, () => event()),
+      ),
+    (err) => err.status === 400,
+  );
+});
+
+test("FR-021: redacts expanded sensitive keys and strips prototype keys", async () => {
+  const event = {
+    id: 1,
+    at: 10,
+    actor: "owner",
+    type: "synthetic",
+    password: "pw-secret",
+    passphrase: "pass-secret",
+    credential: "cred-secret",
+    apiKey: "api-secret",
+    authorization: "Bearer auth-secret",
+    cookie: "session=cookie-secret",
+    privateKey: "private-secret",
+    nested: {
+      password: "nested-password",
+      cookie: "nested-cookie",
+      keep: "visible",
+    },
+    prevHash: GENESIS_HASH,
+    detailDigest: "a".repeat(64),
+    eventHash: "b".repeat(64),
+  };
+  const redacted = redactEvent(event);
+  for (const key of [
+    "password",
+    "passphrase",
+    "credential",
+    "apiKey",
+    "authorization",
+    "cookie",
+    "privateKey",
+  ]) {
+    assert.equal(redacted[key], "[redacted]", key);
+  }
+  assert.equal(redacted.nested.password, "[redacted]");
+  assert.equal(redacted.nested.cookie, "[redacted]");
+  assert.equal(redacted.nested.keep, "visible");
+  const serialized = JSON.stringify(redacted);
+  for (const secret of [
+    "pw-secret",
+    "pass-secret",
+    "cred-secret",
+    "api-secret",
+    "auth-secret",
+    "cookie-secret",
+    "private-secret",
+    "nested-password",
+    "nested-cookie",
+  ]) {
+    assert.equal(serialized.includes(secret), false, secret);
+  }
+
+  const polluted = JSON.parse(
+    '{"id":1,"at":10,"actor":"owner","type":"synthetic","__proto__":"proto-leak","nested":{"__proto__":{"polluted":true},"keep":"ok"}}',
+  );
+  const stripped = redactEvent(polluted);
+  assert.equal(Object.hasOwn(stripped, "__proto__"), false);
+  assert.equal(Object.hasOwn(stripped.nested, "__proto__"), false);
+  assert.equal(stripped.nested.keep, "ok");
+  assert.equal(({}).polluted, undefined);
+  assert.equal(JSON.stringify(stripped).includes("proto-leak"), false);
+
+  const chained = await chainEvents("wf", [polluted]);
+  const exported = await exportRedactedHistory({
+    id: "wf",
+    events: [polluted],
+  });
+  assert.equal(JSON.stringify(exported).includes("proto-leak"), false);
+  assert.equal(await verifyHistoryChain("wf", chained).then((r) => r.ok), true);
+});
+
 test("FR-016: cancellation acknowledgments clear unconfirmed execution and report unreachable descendants", () => {
   const workflow = {
     id: "cancel-1",

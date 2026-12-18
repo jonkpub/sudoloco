@@ -6,9 +6,12 @@
 // Sensitive event fields are hashed as part of detailDigest, then redacted for
 // export while the chain hashes remain verifiable.
 import { digest } from "./crypto.mjs";
+import { check } from "./graph.mjs";
 
 export const HISTORY_VERSION = "sudoloco-history-v1";
 export const GENESIS_HASH = "0".repeat(64);
+export const MAX_HISTORY_EVENTS = 10_000;
+export const MAX_CANONICAL_DEPTH = 16;
 
 const sensitiveKeys = new Set([
   "input",
@@ -35,14 +38,19 @@ const chainFields = new Set([
   "redacted",
 ]);
 
-function canonical(value) {
+function canonical(value, depth = 0) {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(canonical);
+  check(
+    depth <= MAX_CANONICAL_DEPTH,
+    400,
+    "History detail exceeds maximum nesting depth",
+  );
+  if (Array.isArray(value)) return value.map((item) => canonical(item, depth + 1));
   const result = Object.create(null);
   for (const key of Object.keys(value).sort()) {
     if (forbiddenKeys.has(key)) continue;
     const item = value[key];
-    if (item !== undefined) result[key] = canonical(item);
+    if (item !== undefined) result[key] = canonical(item, depth + 1);
   }
   return result;
 }
@@ -56,7 +64,8 @@ function detailOf(event) {
       key === "actor" ||
       key === "type" ||
       key === "taskId" ||
-      chainFields.has(key)
+      chainFields.has(key) ||
+      forbiddenKeys.has(key)
     )
       continue;
     if (value !== undefined) detail[key] = value;
@@ -86,6 +95,11 @@ function eventHash(workflowId, prevHash, event, detailDigest) {
 
 export async function chainEvents(workflowId, events) {
   if (!Array.isArray(events)) throw new TypeError("Events must be an array");
+  check(
+    events.length <= MAX_HISTORY_EVENTS,
+    400,
+    "Too many history events",
+  );
   const chained = [];
   let prevHash = GENESIS_HASH;
   for (const source of events) {
@@ -103,13 +117,26 @@ export async function chainEvents(workflowId, events) {
   return chained;
 }
 
-function redactValue(value, key) {
+function redactValue(value, key, depth = 0) {
   if (sensitiveKeys.has(key)) return "[redacted]";
-  if (Array.isArray(value)) return value.map((item) => redactValue(item));
+  if (Array.isArray(value)) {
+    check(
+      depth <= MAX_CANONICAL_DEPTH,
+      400,
+      "History detail exceeds maximum nesting depth",
+    );
+    return value.map((item) => redactValue(item, undefined, depth + 1));
+  }
   if (value && typeof value === "object") {
+    check(
+      depth <= MAX_CANONICAL_DEPTH,
+      400,
+      "History detail exceeds maximum nesting depth",
+    );
     const result = {};
     for (const [name, item] of Object.entries(value)) {
-      result[name] = redactValue(item, name);
+      if (forbiddenKeys.has(name)) continue;
+      result[name] = redactValue(item, name, depth + 1);
     }
     return result;
   }
@@ -119,7 +146,7 @@ function redactValue(value, key) {
 export function redactEvent(event) {
   const result = {};
   for (const [key, value] of Object.entries(event)) {
-    if (chainFields.has(key)) continue;
+    if (chainFields.has(key) || forbiddenKeys.has(key)) continue;
     result[key] = redactValue(value, key);
   }
   // Preserve verifiable chain metadata and mark the event as redacted so the
@@ -147,6 +174,11 @@ export async function exportRedactedHistory(workflow) {
 export async function verifyHistoryChain(workflowId, chainedEvents) {
   if (!Array.isArray(chainedEvents))
     return { ok: false, index: -1, reason: "Events must be an array" };
+  check(
+    chainedEvents.length <= MAX_HISTORY_EVENTS,
+    400,
+    "Too many history events",
+  );
   let prevHash = GENESIS_HASH;
   for (let index = 0; index < chainedEvents.length; index++) {
     const event = chainedEvents[index];
