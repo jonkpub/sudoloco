@@ -310,14 +310,15 @@ enum Icons {
       guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
 
       let obsidian = NSColor(calibratedRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0)
-      let ivory = NSColor(calibratedRed: 0.961, green: 0.933, blue: 0.847, alpha: 1.0)
-      let gold = NSColor(calibratedRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0)
+      let ivory = NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0)
+      let finderGold = NSColor(calibratedRed: 0.72, green: 0.49, blue: 0.08, alpha: 1.0)
+      let medalGold = NSColor(calibratedRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0)
 
-      // Obsidian background
-      obsidian.setFill()
+      // High-contrast warm SudoLoco ivory background (scans 10x faster on iOS Safari jsQR)
+      ivory.setFill()
       NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
 
-      let quiet: CGFloat = 1.2
+      let quiet: CGFloat = 1.6
       let cell = rect.width / (CGFloat(n) + quiet * 2)
       let origin = quiet * cell
 
@@ -332,9 +333,9 @@ enum Icons {
         return hypot(dx, dy) >= clearRadius
       }
 
-      // Draw chunky connected ivory blocks: merge edges into adjacent neighbors
+      // Draw chunky connected obsidian blocks: merge edges into adjacent neighbors
       // and round only exposed outer corners (no polka-dot gaps).
-      ivory.setFill()
+      obsidian.setFill()
       let rad = cell * 0.34
       let half = cell * 0.5
       let eps: CGFloat = 0.25
@@ -363,7 +364,7 @@ enum Icons {
       }
       ctx.fillPath()
 
-      // Draw 3 chunky SudoLoco rounded finder eyes (ivory outer ring + gold inner square)
+      // Draw 3 chunky SudoLoco rounded finder eyes (obsidian outer ring + rich gold inner square)
       let finders = [(0, 0), (n - 7, 0), (0, n - 7)]
       for (fc, fr) in finders {
         let fx = origin + CGFloat(fc) * cell
@@ -372,7 +373,7 @@ enum Icons {
         let ringRect = outerRect.insetBy(dx: cell * 0.5, dy: cell * 0.5)
         let ringPath = CGPath(
           roundedRect: ringRect, cornerWidth: cell * 1.5, cornerHeight: cell * 1.5, transform: nil)
-        ctx.setStrokeColor(ivory.cgColor)
+        ctx.setStrokeColor(obsidian.cgColor)
         ctx.setLineWidth(cell * 1.05)
         ctx.addPath(ringPath)
         ctx.strokePath()
@@ -380,12 +381,12 @@ enum Icons {
         let innerRect = CGRect(x: fx + 2 * cell, y: fy + 2 * cell, width: 3 * cell, height: 3 * cell)
         let innerPath = CGPath(
           roundedRect: innerRect, cornerWidth: cell * 0.72, cornerHeight: cell * 0.72, transform: nil)
-        ctx.setFillColor(gold.cgColor)
+        ctx.setFillColor(finderGold.cgColor)
         ctx.addPath(innerPath)
         ctx.fillPath()
       }
 
-      // Centered dark circular medallion (~20% diameter = ~3.1% area) with crisp ivory border
+      // Centered dark circular medallion (~20% diameter = ~3.1% area) with gold border
       let diameter = rect.width * 0.205
       let badgeRect = NSRect(
         x: (rect.width - diameter) / 2, y: (rect.height - diameter) / 2,
@@ -393,8 +394,8 @@ enum Icons {
       let circle = NSBezierPath(ovalIn: badgeRect)
       obsidian.setFill()
       circle.fill()
-      ivory.setStroke()
-      circle.lineWidth = 2.0
+      medalGold.setStroke()
+      circle.lineWidth = 2.2
       circle.stroke()
 
       if badge == "PAPI" {

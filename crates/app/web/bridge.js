@@ -1024,11 +1024,13 @@
         detect(frame) {
           const size = Math.min(frame.videoWidth, frame.videoHeight);
           if (!size) return [];
-          const side = Math.min(720, size);
+          const side = Math.min(960, size);
           if (canvas.width !== side || canvas.height !== side) canvas.width = canvas.height = side;
           ctx.drawImage(frame, (frame.videoWidth-size)/2, (frame.videoHeight-size)/2,
             size, size, 0, 0, side, side);
-          const code = globalThis.jsQR(ctx.getImageData(0, 0, side, side).data, side, side);
+          const code = globalThis.jsQR(
+            ctx.getImageData(0, 0, side, side).data, side, side,
+            { inversionAttempts: 'attemptBoth' });
           return code ? [{ rawValue: code.data }] : [];
         },
       };
@@ -1036,7 +1038,13 @@
     try {
       detector = new BarcodeDetector({ formats: ['qr_code'] });
     } catch { fallback(); }
-    const camera = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    const camera = navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+      },
+    }).catch(() => navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }));
     const overlay = document.createElement('div');
     Object.assign(overlay.style, {
       position: 'fixed', inset: '0', background: '#0b0c0e', zIndex: '90',
@@ -1126,8 +1134,46 @@
           try { video.srcObject = null; } catch { /* detached */ }
           return;
         }
+        const track = stream.getVideoTracks?.()[0];
+        const applyAutofocus = async (pulse) => {
+          if (!track?.applyConstraints) return;
+          try {
+            const caps = track.getCapabilities?.() || {};
+            const adv = {};
+            if (Array.isArray(caps.focusMode)) {
+              if (pulse && caps.focusMode.includes('single-shot')) {
+                await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' }] }).catch(() => {});
+              }
+              if (caps.focusMode.includes('continuous')) adv.focusMode = 'continuous';
+            }
+            if (!pulse && caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
+              const target = Math.min(Math.max(1.4, caps.zoom.min), caps.zoom.max);
+              if (target > caps.zoom.min) adv.zoom = target;
+            }
+            if (Object.keys(adv).length) await track.applyConstraints({ advanced: [adv] });
+          } catch { /* unsupported camera constraint */ }
+        };
+        frame.onclick = (ev) => {
+          applyAutofocus(true);
+          try {
+            const r = frame.getBoundingClientRect();
+            const ring = document.createElement('div');
+            Object.assign(ring.style, {
+              position: 'absolute', width: '56px', height: '56px', borderRadius: '50%',
+              border: '2px solid #dfb042', pointerEvents: 'none',
+              left: `${ev.clientX - r.left - 28}px`, top: `${ev.clientY - r.top - 28}px`,
+            });
+            frame.appendChild(ring);
+            ring.animate(
+              [{ transform: 'scale(1.25)', opacity: 1 }, { transform: 'scale(0.85)', opacity: 0 }],
+              { duration: 420, easing: 'ease-out' }
+            )?.finished?.then(() => ring.remove(), () => ring.remove());
+            setTimeout(() => ring.remove(), 460);
+          } catch { /* ignore */ }
+        };
         video.srcObject = stream;
         await video.play();
+        await applyAutofocus(false);
         const reveal = video.getAnimations?.() || [];
         if (reveal.length) await Promise.allSettled(reveal.map(a => a.finished));
         if (!done) requestAnimationFrame(tick);

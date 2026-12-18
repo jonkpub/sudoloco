@@ -113,7 +113,7 @@ private final class QRBracketFrameView: NSView {
 
     whiteBox.translatesAutoresizingMaskIntoConstraints = false
     whiteBox.wantsLayer = true
-    whiteBox.layer?.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0).cgColor
+    whiteBox.layer?.backgroundColor = NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0).cgColor
     whiteBox.layer?.cornerRadius = 11
     whiteBox.layer?.masksToBounds = true
     addSubview(whiteBox)
