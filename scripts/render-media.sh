@@ -282,7 +282,7 @@ s3 += f"""
   {feature_card(88, 254, 740, 158, "WebAuthn ES256 Approvals", ["Hardware-bound Face ID passkeys locked inside your", "phone's Secure Enclave sign every /auth/1 decision."], "#22c55e")}
   {feature_card(88, 434, 740, 158, "Optional Deny Note", ["Reject a prompt and send a reason straight back to the", "waiting terminal session over the PAM hook."], "#ef4444")}
   {feature_card(88, 614, 740, 158, "Live Peek Window Stream", ["Watch real-time voxl H.264 active-window frames at 60 fps", "over direct iroh P2P — never routed via Cloudflare."], "#d8b263")}
-  {feature_card(88, 794, 740, 158, "Skip-R2 Direct Captures", ["On-demand window screenshots stream straight from host", "to phone in sub-millisecond P2P transfers."], "#60a5fa")}
+  {feature_card(88, 794, 740, 158, "Direct P2P Captures", ["On-demand window screenshots stream straight from host", "to phone in sub-millisecond P2P transfers."], "#60a5fa")}
 
   {phone_frame("s3Feed", "feed", 912, 244, 342, 740, highlight=True, caption="Sudo Feed & Decision Card")}
   {phone_frame("s3Peek", "live_peek", 1324, 244, 342, 740, highlight=False, caption="Live Peek (voxl over iroh)")}
@@ -415,7 +415,7 @@ s7 += f"""
   <rect x="610" y="798" width="700" height="70" rx="14" fill="#07090d" stroke="#22c55e" stroke-opacity="0.5" stroke-width="1.5"/>
   <text x="960" y="844" text-anchor="middle" font-family="{MONO}" font-size="30" font-weight="700" fill="#4ade80">$ ./scripts/setup.sh</text>
 
-  <text x="960" y="908" text-anchor="middle" font-family="{SANS}" font-size="20" fill="#9ca3af">Installs PAM hook, sudo-touchd daemon, Omarchy top-bar widget &amp; QR pairing</text>
+  <text x="960" y="908" text-anchor="middle" font-family="{SANS}" font-size="20" fill="#9ca3af">Installs PAM hook, loco daemon, Omarchy top-bar widget &amp; QR pairing</text>
 </svg>
 """
 with open(os.path.join(work_dir, "slide_7.svg"), "w") as f:

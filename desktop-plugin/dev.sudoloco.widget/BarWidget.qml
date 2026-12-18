@@ -22,7 +22,6 @@ BarWidget {
   property string workerUrl: ""
   property var pairedPeers: []
   property bool demoPreview: false
-  property bool v1Active: false
   property bool daemonRunning: false
   property bool agentRunning: false
   property string permissionNote: ""
@@ -119,7 +118,6 @@ BarWidget {
     var modeText = sanitizePlainText(data.worker_mode || "", 32)
     root.workerMode = modeText !== "" ? modeText : (root.workerUrl !== "" ? strings.t("mesh.mode.worker") : strings.t("mesh.mode.direct"))
     root.demoPreview = data.demo_preview === true
-    root.v1Active = data.v1_active === true
     root.daemonRunning = data.daemon_running === true
     root.agentRunning = data.agent_running === true
     root.permissionNote = sanitizePlainText(data.permission_note || "", 120)

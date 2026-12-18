@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Guided one-command setup for sudoloco (sudo-touch-v2):
+# Guided one-command setup for SudoLoco:
 #   1. Checks Rust / wasm32 / wasm-bindgen / Node / Cloudflare CLI prerequisites
 #   2. Builds the Rune + iroh WASM PWA and generates P-256 VAPID keys if absent
 #   3. Deploys the Cloudflare Worker + PWA static bundle (unless --skip-deploy)
@@ -21,7 +21,7 @@ Usage: scripts/setup.sh [OPTIONS]
 Options:
   --dry-run         Preview every setup command without modifying the system or deploying
   --skip-deploy     Build PWA and install host services without running `cf deploy`
-  --with-deadbolt   Enable the optional `deadbolt-plugin` cargo feature on sudo-touch-agent
+  --with-deadbolt   Enable the optional `deadbolt-plugin` cargo feature on sudoloco-agent
   -h, --help        Show this help text
 EOF
 }
@@ -44,7 +44,7 @@ run_cmd() {
     fi
 }
 
-echo "==> sudoloco guided setup (dry_run=${dry_run}, skip_deploy=${skip_deploy}, deadbolt=${with_deadbolt})"
+echo "==> SudoLoco guided setup (dry_run=${dry_run}, skip_deploy=${skip_deploy}, deadbolt=${with_deadbolt})"
 
 echo "==> 1/4 Checking toolchain prerequisites"
 for tool in cargo rustup wasm-bindgen node npx; do
@@ -77,7 +77,7 @@ else
 fi
 
 if ! $dry_run && ! $skip_deploy; then
-    for key in SUDO_TOUCH_HOST_TOKEN SUDO_TOUCH_PHONE_TOKEN; do
+    for key in SUDOLOCO_HOST_TOKEN SUDOLOCO_PHONE_TOKEN; do
         if ! grep -q "^$key=" "$vars_file"; then
             printf '%s=%s\n' "$key" "$(node -p 'require("crypto").randomBytes(32).toString("hex")')" >> "$vars_file"
         fi
@@ -103,13 +103,13 @@ if $dry_run; then
     exit 0
 fi
 cat <<'EOF'
-Before pairing, set SUDO_TOUCH_RP_ID to your trusted PWA hostname in /etc/sudo-touch/env.
-If using the Worker, also set SUDO_TOUCH_WORKER_URL and copy the separate
-SUDO_TOUCH_HOST_TOKEN and SUDO_TOUCH_PHONE_TOKEN from worker/.dev.vars.
-Keep the environment file private. Restart the v2 test service after configuration.
+Before pairing, set SUDOLOCO_RP_ID to your trusted PWA hostname in /etc/sudoloco/env.
+If using the Worker, also set SUDOLOCO_WORKER_URL and copy the separate
+SUDOLOCO_HOST_TOKEN and SUDOLOCO_PHONE_TOKEN from worker/.dev.vars.
+Keep the environment file private. Restart sudoloco.service after configuration.
 
 Open the PWA in Safari, add it to the Home Screen and reopen it from there.
-Run sudo sudoloco qr on the test host and scan the code or paste the payload.
+Run sudo loco qr on the test host and scan the code or paste the payload.
 Confirm the passkey prompt. Alerts require the optional Worker.
 Follow docs/DEVICE-CHECK.md before relying on the device.
 EOF

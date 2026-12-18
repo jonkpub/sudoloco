@@ -13,7 +13,7 @@ use std::process::Stdio;
 #[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 
-use sudo_touch_protocol::{NotificationRules, ScreenshotMode, WindowContext};
+use sudoloco_protocol::{NotificationRules, ScreenshotMode, WindowContext};
 
 /// JPEG quality used for grim's native encoder and the `image` fallback.
 pub const JPEG_QUALITY: u8 = 78;

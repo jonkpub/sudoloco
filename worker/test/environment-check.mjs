@@ -152,8 +152,8 @@ test("HTTP owner routing rejects phone tokens, unauthenticated callers and calle
   const host = id(),
     phone = id();
   const env = {
-    SUDO_TOUCH_HOST_TOKEN: JSON.stringify({ synthetic: host }),
-    SUDO_TOUCH_PHONE_TOKEN: JSON.stringify({ synthetic: phone }),
+    SUDOLOCO_HOST_TOKEN: JSON.stringify({ synthetic: host }),
+    SUDOLOCO_PHONE_TOKEN: JSON.stringify({ synthetic: phone }),
     USER_HUB: {
       getByName(name) {
         seen.push(name);

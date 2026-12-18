@@ -1,8 +1,8 @@
 //! Simulator UI only. This preview never reads browser identities or connects to a host.
 #[cfg(any(target_os = "ios", test))]
-fn preview() -> sudo_touch_app::App {
-    let mut model = sudo_touch_app::App::default();
-    let (_, init) = sudo_touch_app::SCENES
+fn preview() -> sudoloco_app::App {
+    let mut model = sudoloco_app::App::default();
+    let (_, init) = sudoloco_app::SCENES
         .iter()
         .find(|(name, _)| *name == "devices")
         .expect("devices scene");
@@ -13,8 +13,8 @@ fn preview() -> sudo_touch_app::App {
 }
 
 #[cfg(any(target_os = "ios", test))]
-fn spec() -> rune::AppSpec<sudo_touch_app::App> {
-    let mut spec = sudo_touch_app::spec();
+fn spec() -> rune::AppSpec<sudoloco_app::App> {
+    let mut spec = sudoloco_app::spec();
     spec.init = preview;
     spec
 }
@@ -38,7 +38,7 @@ fn device_card_toggles_and_tracks_system_appearance() {
     // Follow Rune examples/hello's headless pointer sequence on the sample UI.
     let mut rt = rune::Runtime::new(
         preview(),
-        sudo_touch_app::ui::view,
+        sudoloco_app::ui::view,
         (393., 852.),
         rune::Env::new(false, 2.),
     );
@@ -48,9 +48,9 @@ fn device_card_toggles_and_tracks_system_appearance() {
         for _ in 0..60 {
             rt.frame(1. / 60.);
         }
-        let theme = &sudo_touch_app::theme::appearance();
+        let theme = &sudoloco_app::theme::appearance();
         if theme == "system" {
-            assert_eq!(sudo_touch_app::theme::dark(), dark);
+            assert_eq!(sudoloco_app::theme::dark(), dark);
         }
         let ([x, y, w, h], _) = rt.presented("device-0").unwrap();
         assert!(w >= 44. && h >= 44. && y >= 59. && y + h <= 818.);
@@ -66,7 +66,7 @@ fn device_card_toggles_and_tracks_system_appearance() {
 fn landscape_tabs_clear_both_side_insets() {
     let mut rt = rune::Runtime::new(
         preview(),
-        sudo_touch_app::ui::view,
+        sudoloco_app::ui::view,
         (852., 393.),
         rune::Env::new(true, 2.),
     );

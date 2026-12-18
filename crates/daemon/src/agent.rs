@@ -21,7 +21,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::Timelike;
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AgentIpcMessage, AppRule, DesktopNotification, NotificationPriority, NotificationRules,
     QuietHours, WindowContext, seal_json,
 };
@@ -33,7 +33,7 @@ use tracing::{debug, info, warn};
 
 use crate::Ctx;
 
-/// Hard per-frame ceiling matching `sudo-touch-agent::ipc::MAX_FRAME_BYTES` (8 MiB).
+/// Hard per-frame ceiling matching `sudoloco-agent::ipc::MAX_FRAME_BYTES` (8 MiB).
 /// Aggregate body allocations are separately bounded by the shared semaphore.
 pub const MAX_FRAME_BYTES: u32 = 8 * 1024 * 1024;
 /// Bound accepted clients before spawning connection tasks. The desktop agent
@@ -47,10 +47,10 @@ const FRAME_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const FRAME_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Read bounded bodies in chunks so the body deadline covers incremental I/O.
 const FRAME_READ_CHUNK_BYTES: usize = 64 * 1024;
-const AGENT_UID_ENV: &str = "SUDO_TOUCH_AGENT_UID";
+const AGENT_UID_ENV: &str = "SUDOLOCO_AGENT_UID";
 
 /// Dedicated socket for secret-bearing vault operations.
-pub const DEFAULT_VAULT_AGENT_SOCKET: &str = "/run/sudo-touch/vault-agent.sock";
+pub const DEFAULT_VAULT_AGENT_SOCKET: &str = "/run/sudoloco/vault-agent.sock";
 
 /// Resolve the dedicated vault socket path without coupling it to `Config`.
 pub fn vault_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
@@ -61,7 +61,7 @@ pub fn vault_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
 }
 
 pub fn vault_socket_path() -> PathBuf {
-    vault_socket_path_from_env(std::env::var_os("SUDO_TOUCH_VAULT_AGENT_SOCKET").as_deref())
+    vault_socket_path_from_env(std::env::var_os("SUDOLOCO_VAULT_AGENT_SOCKET").as_deref())
 }
 
 /// The installer pins this to the desktop account running the broker.
@@ -70,14 +70,14 @@ pub fn configured_agent_uid_from_env(env_value: Option<&OsStr>) -> anyhow::Resul
         .and_then(OsStr::to_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("SUDO_TOUCH_AGENT_UID is required for the vault broker"))?;
+        .ok_or_else(|| anyhow::anyhow!("SUDOLOCO_AGENT_UID is required for the vault broker"))?;
     value
         .parse::<u32>()
-        .map_err(|_| anyhow::anyhow!("SUDO_TOUCH_AGENT_UID must be a numeric UID"))
+        .map_err(|_| anyhow::anyhow!("SUDOLOCO_AGENT_UID must be a numeric UID"))
 }
 
 pub fn configured_agent_uid() -> anyhow::Result<u32> {
-    configured_agent_uid_from_env(std::env::var_os("SUDO_TOUCH_AGENT_UID").as_deref())
+    configured_agent_uid_from_env(std::env::var_os("SUDOLOCO_AGENT_UID").as_deref())
 }
 
 /// Encode one `AgentIpcMessage` as a 4-byte little-endian length prefix
@@ -673,7 +673,7 @@ async fn forward_notification(ctx: &std::sync::Arc<Ctx>, mut notification: Deskt
     };
     notification.priority = priority;
     notification.host_id = ctx.host_id();
-    crate::iroh_node::publish_activity(ctx, sudo_touch_protocol::IrohMessage::HostNotification {
+    crate::iroh_node::publish_activity(ctx, sudoloco_protocol::IrohMessage::HostNotification {
         notification: notification.clone(),
     });
 
@@ -767,7 +767,7 @@ mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
-    use sudo_touch_protocol::ScreenshotMode;
+    use sudoloco_protocol::ScreenshotMode;
 
     #[test]
     fn shell_delivery_stays_with_one_desktop() {
@@ -962,7 +962,7 @@ mod tests {
 
     fn test_ctx(tag: &str) -> std::sync::Arc<Ctx> {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-agent-{tag}-{}-{}",
+            "loco-agent-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));

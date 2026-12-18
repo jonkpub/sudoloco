@@ -65,8 +65,8 @@ with tempfile.TemporaryDirectory(dir='/tmp') as directory, socket.socket(socket.
     server.bind(path)
     server.listen()
     server.settimeout(6)
-    p = subprocess.Popen([exe.with_name('sudo-touch-agent')],stdin=subprocess.PIPE,
-                         env=dict(os.environ,SUDO_TOUCH_AGENT_SOCKET=path),stderr=subprocess.DEVNULL)
+    p = subprocess.Popen([exe.with_name('sudoloco-agent')],stdin=subprocess.PIPE,
+                         env=dict(os.environ,SUDOLOCO_AGENT_SOCKET=path),stderr=subprocess.DEVNULL)
     try:
         with server.accept()[0] as client:
             client.settimeout(5)

@@ -9,136 +9,136 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewEntry)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = reviewEntry)]
     pub fn review_entry() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = openMachine)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = openMachine)]
     pub fn open_machine();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = machineEntry)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = machineEntry)]
     pub fn machine_entry() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = ownerAvailable)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = ownerAvailable)]
     pub fn owner_available() -> bool;
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = ownerInvite)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = ownerInvite)]
     pub async fn owner_invite() -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewActive)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = reviewActive)]
     pub fn review_active() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewPaired)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = reviewPaired)]
     pub fn review_paired() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetReview)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = forgetReview)]
     pub fn forget_review();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = reviewVisible)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = reviewVisible)]
     pub fn review_visible() -> bool;
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = reviewTasks)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = reviewTasks)]
     pub async fn review_tasks(request: &str) -> Result<JsValue, JsValue>;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = selectionTick)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = selectionTick)]
     pub fn selection_tick();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = darkMode)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = darkMode)]
     pub fn dark_mode() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge)]
+    #[wasm_bindgen(js_namespace = locoBridge)]
     pub fn appearance() -> String;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = setAppearance)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = setAppearance)]
     pub fn set_appearance(mode: &str);
-    #[wasm_bindgen(js_namespace = stBridge, js_name = lockEnabled)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = lockEnabled)]
     pub fn lock_enabled() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = lockSettings)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = lockSettings)]
     pub fn lock_settings();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = setVaultOpen)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = setVaultOpen)]
     pub fn set_vault_open(open: bool);
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = newId)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = newId)]
     pub fn new_id() -> String;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = finishSetup)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = finishSetup)]
     pub fn finish_setup();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = resumeSetup)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = resumeSetup)]
     pub fn resume_setup() -> bool;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = setPhoneToken)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = setPhoneToken)]
     pub fn set_phone_token(token: &str, node: &str);
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = pairedHosts)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = pairedHosts)]
     pub fn paired_hosts() -> Result<String, JsValue>;
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = activateHost)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = activateHost)]
     pub fn activate_host(node: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(js_namespace = stBridge, js_name = forgetHost)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = forgetHost)]
     pub fn forget_host(node: &str);
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = deviceSeed)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = deviceSeed)]
     pub fn device_seed(node: &str) -> Result<String, JsValue>;
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = rememberHost)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = rememberHost)]
     pub async fn remember_host(node: &str, name: &str, seed: &str, credential: &str, rp: &str, audit: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = auditKey)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = auditKey)]
     pub fn audit_key(node: &str) -> Result<String, JsValue>;
 
-    /// `stBridge.webauthnAssert(challengeB64, rpId) -> Promise<json>`.
+    /// `locoBridge.webauthnAssert(challengeB64, rpId) -> Promise<json>`.
     ///
     /// Produces a platform-authenticator assertion for the paired host's
     /// WebAuthn challenge. Resolves with a JSON object of base64 fields:
     /// `credentialId`, `authenticatorData`, `clientDataJSON`, `signature`.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "webauthnAssert")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "webauthnAssert")]
     fn webauthn_assert_js(challenge_b64: &str, rp_id: &str) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "enrollPasskey")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "enrollPasskey")]
     fn enroll_passkey_js(rp_id: &str) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = watchPush)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = watchPush)]
     pub fn watch_push(callback: &js_sys::Function);
-    #[wasm_bindgen(js_namespace = stBridge, js_name = watchWake)]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = watchWake)]
     pub fn watch_wake(callback: &js_sys::Function);
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "pushSubscribe")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "pushSubscribe")]
     fn push_subscribe_js() -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "pushWake")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "pushWake")]
     fn push_wake_js() -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "notificationStatus")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "notificationStatus")]
     fn notification_status_js() -> String;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "isStandalonePwa")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "isStandalonePwa")]
     fn is_standalone_pwa_js() -> bool;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "setAppBadge")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "setAppBadge")]
     fn set_app_badge_js(count: f64);
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "readPairingHash")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "readPairingHash")]
     fn read_pairing_hash_js() -> String;
 
-    #[wasm_bindgen(catch, js_namespace = stBridge, js_name = readPairClipboard)]
+    #[wasm_bindgen(catch, js_namespace = locoBridge, js_name = readPairClipboard)]
     pub fn read_pair_clipboard() -> Result<js_sys::Promise, JsValue>;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "scanQrCode")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "scanQrCode")]
     fn scan_qr_code_js(x: f32, y: f32) -> js_sys::Promise;
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "sandboxCheck")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "sandboxCheck")]
     fn sandbox_check_js(command: &str, box_id: &str) -> js_sys::Promise;
 
-    /// `stBridge.decryptEnvelope(rawKeyB64, nonceB64, ctB64) -> Promise<plaintext>`:
+    /// `locoBridge.decryptEnvelope(rawKeyB64, nonceB64, ctB64) -> Promise<plaintext>`:
     /// AES-256-GCM decryption of an `EncryptedEnvelope` with the browser's
     /// `crypto.subtle`, for data fanned out through the Cloudflare DO.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "decryptEnvelope")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "decryptEnvelope")]
     fn decrypt_envelope_js(raw_key_b64: &str, nonce_b64: &str, ct_b64: &str) -> js_sys::Promise;
 
-    /// `stBridge.sleep(ms) -> Promise`: a `setTimeout` promise for keepalive loops.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "sleep")]
+    /// `locoBridge.sleep(ms) -> Promise`: a `setTimeout` promise for keepalive loops.
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "sleep")]
     fn sleep_js(ms: f64) -> js_sys::Promise;
 
-    /// `stBridge.nowSecs() -> number`: `Date.now() / 1000`, for expiry math.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "nowSecs")]
+    /// `locoBridge.nowSecs() -> number`: `Date.now() / 1000`, for expiry math.
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "nowSecs")]
     fn now_secs_js() -> f64;
 
     // # voxl Live Peek (Phase 3)
 
-    /// `stBridge.streamLayout(x, y, w, h)`: positions — and shows, on first call —
+    /// `locoBridge.streamLayout(x, y, w, h)`: positions — and shows, on first call —
     /// the overlay `<canvas id="voxl-canvas">` exactly over the Live Peek sheet's
     /// frame area. The rect comes from `El::on_layout_tx` in view points, which on
     /// the web host are CSS pixels, so no further mapping is needed.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamLayout")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "streamLayout")]
     fn stream_layout_js(x: f32, y: f32, w: f32, h: f32);
 
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamViewer")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "streamViewer")]
     pub fn stream_viewer(w: f32, h: f32, handle_y: f32, expanded: bool, upright: bool);
 
-    /// `stBridge.streamFrame(seq, tsUs, width, height, keyframe, codec, dataB64)`:
+    /// `locoBridge.streamFrame(seq, tsUs, width, height, keyframe, codec, dataB64)`:
     /// decodes one `IrohMessage::StreamFrame` onto the overlay canvas — H.264 via a
     /// WebCodecs `VideoDecoder` (`avc1.42001f`), JPEG via `createImageBitmap`.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamFrame")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "streamFrame")]
     fn stream_frame_js(
         seq: f64,
         ts_us: f64,
@@ -149,16 +149,16 @@ extern "C" {
         data_b64: &str,
     );
 
-    /// `stBridge.streamHide()`: hides the overlay canvas and closes the decoder.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamHide")]
+    /// `locoBridge.streamHide()`: hides the overlay canvas and closes the decoder.
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "streamHide")]
     fn stream_hide_js();
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "paintCount")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "paintCount")]
     pub fn paint_count() -> f64;
 
-    /// `stBridge.streamSetInput(enabled)`: gates remote-input capture on the canvas.
+    /// `locoBridge.streamSetInput(enabled)`: gates remote-input capture on the canvas.
     /// Also mirrored into the net task so `StreamInput` commands are dropped there
     /// even if a JS hook ever slips past this gate.
-    #[wasm_bindgen(js_namespace = stBridge, js_name = "streamSetInput")]
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = "streamSetInput")]
     fn stream_set_input_js(enabled: bool);
 }
 

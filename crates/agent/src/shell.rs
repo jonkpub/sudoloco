@@ -2,7 +2,7 @@
 //!
 //! Spawns commands or an interactive shell strictly inside the logged-in user
 //! session (never root) when a peer with `can_terminal` opens a session over
-//! `/sudo-touch/stream/1`. Any `sudo` invoked inside still routes through PAM
+//! `/sudoloco/stream/1`. Any `sudo` invoked inside still routes through PAM
 //! and Face ID normally.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::process::Stdio;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use sudo_touch_protocol::AgentIpcMessage;
+use sudoloco_protocol::AgentIpcMessage;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -69,7 +69,7 @@ impl ShellManager {
         if self.sessions.len() >= MAX_SHELL_SESSIONS {
             let _ = out_tx.try_send(AgentIpcMessage::ShellOutput {
                 session_id,
-                data_b64: B64.encode("sudo-touch-agent: max shell session limit reached\n"),
+                data_b64: B64.encode("sudoloco-agent: max shell session limit reached\n"),
                 exited: Some(126),
             });
             return;
@@ -79,7 +79,7 @@ impl ShellManager {
         {
             let _ = out_tx.try_send(AgentIpcMessage::ShellOutput {
                 session_id,
-                data_b64: B64.encode("sudo-touch-agent: invalid or oversized shell command\n"),
+                data_b64: B64.encode("sudoloco-agent: invalid or oversized shell command\n"),
                 exited: Some(2),
             });
             return;
@@ -124,7 +124,7 @@ impl ShellManager {
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
-                let msg = format!("sudo-touch-agent: failed to spawn shell: {err}\n");
+                let msg = format!("sudoloco-agent: failed to spawn shell: {err}\n");
                 let _ = out_tx.try_send(AgentIpcMessage::ShellOutput {
                     session_id,
                     data_b64: B64.encode(msg.as_bytes()),

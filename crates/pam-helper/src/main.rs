@@ -1,4 +1,4 @@
-//! sudo-touch-pam — PAM `pam_exec` helper for sudo-touch.
+//! sudoloco-pam — PAM `pam_exec` helper for sudoloco.
 //!
 //! A tiny, synchronous, root-safe client:
 //!
@@ -6,13 +6,13 @@
 //! 2. Reads `/proc/<ppid>/cmdline` for the invoking command and walks
 //!    `/proc/<pid>/stat` + `/proc/<pid>/cmdline` up to 5 ancestors to build the
 //!    `process_chain` (e.g. `["antigravity", "bash", "sudo id"]`, root-most first).
-//! 3. Connects to the sudo-touchd Unix socket (fixed
-//!    `/run/sudo-touch/pam.sock`), sends one `PamSocketRequest` JSON line and
+//! 3. Connects to the loco Unix socket (fixed
+//!    `/run/sudoloco/pam.sock`), sends one `PamSocketRequest` JSON line and
 //!    reads one `PamSocketResponse` JSON line with a 65s budget.
 //! 4. Exits `0` ONLY when `approved == true`; every other outcome (missing
 //!    daemon, timeout, malformed reply, denial) exits `1` cleanly.
 //!
-//! This binary never decides anything itself — all policy lives in sudo-touchd.
+//! This binary never decides anything itself — all policy lives in loco.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -20,10 +20,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
-use sudo_touch_protocol::{PamSocketRequest, PamSocketResponse};
+use sudoloco_protocol::{PamSocketRequest, PamSocketResponse};
 
-/// Default advisory socket owned by sudo-touchd.
-const DEFAULT_SOCKET_PATH: &str = "/run/sudo-touch/pam.sock";
+/// Default advisory socket owned by loco.
+const DEFAULT_SOCKET_PATH: &str = "/run/sudoloco/pam.sock";
 /// Maximum number of ancestor entries in `process_chain`.
 pub const MAX_CHAIN_ENTRIES: usize = 5;
 /// Total budget for the daemon round-trip: the daemon waits at most 60s for a
@@ -33,7 +33,7 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(65);
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
 fn feedback_line(response: &PamSocketResponse) -> Option<String> {
-    use sudo_touch_protocol::{AgentFeedback, sanitize_deny_reason};
+    use sudoloco_protocol::{AgentFeedback, sanitize_deny_reason};
     let (label, text) = match response.feedback.as_ref()? {
         AgentFeedback::Approve(text) if response.approved => ("approved", text),
         AgentFeedback::Reply(text) if !response.approved => ("reply (not approved)", text),
@@ -46,7 +46,7 @@ fn feedback_line(response: &PamSocketResponse) -> Option<String> {
 
 #[test]
 fn feedback_cannot_forge_a_second_terminal_line() {
-    use sudo_touch_protocol::AgentFeedback;
+    use sudoloco_protocol::AgentFeedback;
     let mut response = PamSocketResponse {
         approved: false, reason: String::new(),
         feedback: Some(AgentFeedback::Reply("wait\n\x1b[31mplease".into())),
@@ -60,7 +60,7 @@ fn main() {
     std::process::exit(run());
 }
 
-/// Collect environment + /proc context, ask sudo-touchd, and map the outcome to
+/// Collect environment + /proc context, ask loco, and map the outcome to
 /// an exit status. `0` means approved, `1` means "not approved" (PAM then falls
 /// through to the local password/Touch ID path).
 fn run() -> i32 {
@@ -86,13 +86,13 @@ fn run() -> i32 {
                 0
             } else {
                 if response.feedback.is_none() {
-                    eprintln!("sudo-touch: denied: {}", response.reason);
+                    eprintln!("sudoloco: denied: {}", response.reason);
                 }
                 1
             }
         }
         Err(err) => {
-            eprintln!("sudo-touch: {err}");
+            eprintln!("sudoloco: {err}");
             1
         }
     }
@@ -229,13 +229,13 @@ pub fn send_request(
     if read == 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
-            "sudo-touchd closed the socket without a response",
+            "loco closed the socket without a response",
         ));
     }
     if buf.len() > MAX_RESPONSE_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "oversized response from sudo-touchd",
+            "oversized response from loco",
         ));
     }
     let text = String::from_utf8_lossy(&buf[..read]).trim().to_string();
@@ -271,7 +271,7 @@ mod tests {
     impl FakeProc {
         fn new(tag: &str) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "sudo-touch-pam-test-{tag}-{}-{}",
+                "sudoloco-pam-test-{tag}-{}-{}",
                 std::process::id(),
                 line!()
             ));
@@ -363,7 +363,7 @@ mod tests {
         fake.proc(10, "10 (antigravity) S 5 10 10", &["/opt/antigravity/antigravity"]);
         fake.proc(12, "12 (bash) S 10 12 12", &["bash"]);
         fake.proc(15, "15 (sudo) S 12 15 15", &["/usr/bin/sudo", "id"]);
-        fake.self_stat("777 (sudo-touch-pam) R 15 777 777");
+        fake.self_stat("777 (sudoloco-pam) R 15 777 777");
 
         assert_eq!(read_self_ppid(fake.path()), Some(15));
         assert_eq!(read_cmdline(fake.path(), 15), Some("sudo id".to_string()));
@@ -443,7 +443,7 @@ mod tests {
         fake.proc(10, "10 (antigravity) S 5 10 10", &["antigravity"]);
         fake.proc(12, "12 (bash) S 10 12 12", &["bash"]);
         fake.proc(15, "15 (sudo) S 12 15 15", &["/usr/bin/sudo", "id"]);
-        fake.self_stat("777 (sudo-touch-pam) R 15 777 777");
+        fake.self_stat("777 (sudoloco-pam) R 15 777 777");
 
         let req = build_request(fake.path());
         unsafe {
@@ -502,7 +502,7 @@ mod tests {
     fn temp_socket(tag: &str) -> String {
         std::env::temp_dir()
             .join(format!(
-                "sudo-touch-pam-sock-{tag}-{}-{}",
+                "sudoloco-pam-sock-{tag}-{}-{}",
                 std::process::id(),
                 line!()
             ))

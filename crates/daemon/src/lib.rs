@@ -1,9 +1,9 @@
-//! sudo-touchd — the root daemon of sudo-touch-v2.
+//! loco — the root daemon of sudoloco-v2.
 //!
 //! Owns the local Unix sockets (`pam.sock` 0600, advisory `agent.sock` 0660,
 //! and single-client `vault-agent.sock` 0660), the persisted host state
 //! (`state.json` 0600), the `iroh` direct-device plane (ALPN
-//! `/sudo-touch/1`), and the E2EE control plane uplink to the Cloudflare
+//! `/sudoloco/1`), and the E2EE control plane uplink to the Cloudflare
 //! Worker. See `ARCHITECTURE.md` for the full two-plane security contract:
 //!
 //! - `sudo` approvals are ONLY ever granted through a WebAuthn assertion
@@ -33,13 +33,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sudo_touch_protocol::NotificationRules;
+use sudoloco_protocol::NotificationRules;
 
-pub const DEFAULT_PAM_SOCKET: &str = "/run/sudo-touch/pam.sock";
-pub const DEFAULT_AGENT_SOCKET: &str = "/run/sudo-touch/agent.sock";
-pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudo-touch";
+pub const DEFAULT_PAM_SOCKET: &str = "/run/sudoloco/pam.sock";
+pub const DEFAULT_AGENT_SOCKET: &str = "/run/sudoloco/agent.sock";
+pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco";
 /// WebAuthn Relyying-Party id used for rp_id_hash checks. Override with
-/// `SUDO_TOUCH_RP_ID` (usually the PWA's registrable domain when a Worker URL
+/// `SUDOLOCO_RP_ID` (usually the PWA's registrable domain when a Worker URL
 /// is configured).
 pub const DEFAULT_WEBAUTHN_RP_ID: &str = "localhost";
 /// How long a sudo challenge stays open for device approval.
@@ -48,11 +48,9 @@ pub const DEFAULT_SUDO_WAIT: Duration = Duration::from_secs(60);
 pub const AGENT_CONTEXT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// Blind Web Push wake budget during a sudo decision (fail-fast needs speed).
 pub const PUSH_WAKE_TIMEOUT: Duration = Duration::from_secs(4);
-/// Screenshot upload budget during request construction.
-pub const SCREENSHOT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// Vault RPC bridge budget when a verified iroh peer calls into the agent.
 pub const VAULT_BRIDGE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Default Face ID unlock duration on the isolated Vault lane (`/sudo-touch/vault/1`).
+/// Default Face ID unlock duration on the isolated Vault lane (`/sudoloco/vault/1`).
 pub const DEFAULT_VAULT_TTL: Duration = Duration::from_secs(300);
 /// Hard budget for a single pam.sock connection (the helper gives up at 65s).
 pub const PAM_CONNECTION_TIMEOUT: Duration = Duration::from_secs(64);
@@ -72,7 +70,7 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Config {
-        let data_dir = std::env::var("SUDO_TOUCH_DATA_DIR")
+        let data_dir = std::env::var("SUDOLOCO_DATA_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
@@ -80,7 +78,7 @@ impl Config {
         // systemd imports this file, but interactive status/qr commands do not.
         // Read only the two public pairing parameters, never execute shell input.
         let config = if data_dir == std::path::Path::new(DEFAULT_DATA_DIR) {
-            std::fs::read_to_string("/etc/sudo-touch/env").unwrap_or_default()
+            std::fs::read_to_string("/etc/sudoloco/env").unwrap_or_default()
         } else { String::new() };
         let pairing_setting = |key: &str| {
             std::env::var(key).ok().or_else(|| config.lines().rev().find_map(|line| {
@@ -90,27 +88,27 @@ impl Config {
         };
         Config {
             data_dir,
-            pam_socket: std::env::var("SUDO_TOUCH_SOCKET")
+            pam_socket: std::env::var("SUDOLOCO_SOCKET")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_PAM_SOCKET)),
-            agent_socket: std::env::var("SUDO_TOUCH_AGENT_SOCKET")
+            agent_socket: std::env::var("SUDOLOCO_AGENT_SOCKET")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(DEFAULT_AGENT_SOCKET)),
-            worker_url: pairing_setting("SUDO_TOUCH_WORKER_URL")
+            worker_url: pairing_setting("SUDOLOCO_WORKER_URL")
                 .map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| !s.is_empty()),
-            webauthn_rp_id: pairing_setting("SUDO_TOUCH_RP_ID")
+            webauthn_rp_id: pairing_setting("SUDOLOCO_RP_ID")
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_WEBAUTHN_RP_ID.to_string()),
-            hostname_override: std::env::var("SUDO_TOUCH_HOSTNAME")
+            hostname_override: std::env::var("SUDOLOCO_HOSTNAME")
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            disarmed: std::env::var("SUDO_TOUCH_DISARMED")
+            disarmed: std::env::var("SUDOLOCO_DISARMED")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
         }
@@ -135,16 +133,16 @@ pub struct Ctx {
     pub state_path: PathBuf,
     pub state: Arc<Mutex<state::State>>,
     pub peers: Arc<iroh_node::PeerRegistry>,
-    /// Peers connected specifically over `/sudo-touch/stream/1`.
+    /// Peers connected specifically over `/sudoloco/stream/1`.
     pub stream_peers: Arc<iroh_node::PeerRegistry>,
     /// One listener per connection, including vault and superseded lanes.
     pub(crate) revocations: tokio::sync::broadcast::Sender<String>,
-    /// Short-lived WebAuthn unlock sessions for `/sudo-touch/vault/1`.
+    /// Short-lived WebAuthn unlock sessions for `/sudoloco/vault/1`.
     pub vault_sessions: Arc<iroh_node::VaultSessions>,
     pub pending: Arc<Mutex<HashMap<String, decision::PendingEntry>>>,
     pub agent: Arc<agent::AgentBus>,
     pub worker: Option<Arc<worker::WorkerClient>>,
-    /// Phase 2: live screenshot cache served over iroh (Skip-R2).
+    /// Phase 2: live screenshot cache served over iroh.
     pub screens: Arc<screens::ScreenshotCache>,
     /// Phase 3: active Live Peek viewers keyed by peer NodeID.
     pub stream: Arc<stream::StreamSessions>,
@@ -240,8 +238,8 @@ impl Ctx {
         self.persist_fields()
     }
 
-    fn change_delivery(&self, node: &str, change: sudo_touch_protocol::DeliveryChange) -> anyhow::Result<NotificationRules> {
-        let policy = matches!(change, sudo_touch_protocol::DeliveryChange::Policy { .. });
+    fn change_delivery(&self, node: &str, change: sudoloco_protocol::DeliveryChange) -> anyhow::Result<NotificationRules> {
+        let policy = matches!(change, sudoloco_protocol::DeliveryChange::Policy { .. });
         let authorized = |s: &state::State| s.find_peer(node).is_some_and(|p| {
             p.capabilities.can_sudo && (!policy || (
                 p.webauthn_cred_id.as_ref().is_some_and(|id| !id.trim().is_empty()) &&
@@ -250,8 +248,8 @@ impl Ctx {
             ))
         });
         anyhow::ensure!(authorized(&self.state.lock().unwrap()), "permission denied");
-        if let sudo_touch_protocol::DeliveryChange::Policy { script: Some(script), .. } = &change {
-            sudo_touch_policy::validate_policy(script)?;
+        if let sudoloco_protocol::DeliveryChange::Policy { script: Some(script), .. } = &change {
+            sudoloco_policy::validate_policy(script)?;
         }
         let mut st = self.state.lock().unwrap();
         let _guard = state_lock(&self.state_path)?;
@@ -261,7 +259,7 @@ impl Ctx {
         anyhow::ensure!(change.apply(&mut current.rules), "invalid delivery preference");
         current.save(&self.state_path)?;
         st.rules = current.rules;
-        self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
+        self.agent.broadcast(&sudoloco_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
         Ok(st.rules.clone())
     }
 
@@ -288,7 +286,7 @@ impl Ctx {
             || st.rules.screenshot_mode != current.rules.screenshot_mode
         {
             st.rules = current.rules;
-            self.agent.broadcast(&sudo_touch_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
+            self.agent.broadcast(&sudoloco_protocol::AgentIpcMessage::RulesUpdated(st.rules.clone()));
         }
         Ok(())
     }
@@ -399,16 +397,16 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Paired device summary emitted by `sudo-touchd status --json` and `toggle`.
+/// Paired device summary emitted by `loco status --json` and `toggle`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct PairedPeerStatus {
     pub peer_node_id: String,
     pub device_name: String,
     pub webauthn_enrolled: bool,
-    pub capabilities: sudo_touch_protocol::PeerCapabilities,
+    pub capabilities: sudoloco_protocol::PeerCapabilities,
 }
 
-/// Machine-readable status snapshot for `sudo-touchd status --json` and `toggle`.
+/// Machine-readable status snapshot for `loco status --json` and `toggle`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct DaemonStatus {
     pub initialized: bool,
@@ -484,8 +482,8 @@ pub fn build_status(cfg: &Config) -> anyhow::Result<DaemonStatus> {
 }
 
 /// Parse `--screenshots <off|window|display>` into `ScreenshotMode`.
-pub fn parse_screenshot_mode(raw: &str) -> anyhow::Result<sudo_touch_protocol::ScreenshotMode> {
-    use sudo_touch_protocol::ScreenshotMode;
+pub fn parse_screenshot_mode(raw: &str) -> anyhow::Result<sudoloco_protocol::ScreenshotMode> {
+    use sudoloco_protocol::ScreenshotMode;
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" | "disabled" => Ok(ScreenshotMode::Off),
         "window" | "active_window" | "active-window" => Ok(ScreenshotMode::ActiveWindow),
@@ -572,11 +570,11 @@ pub fn toggle_state(
 #[cfg(test)]
 mod cli_tests {
     use super::*;
-    use sudo_touch_protocol::{PeerCapabilities, ScreenshotMode};
+    use sudoloco_protocol::{PeerCapabilities, ScreenshotMode};
 
     fn test_cfg(tag: &str) -> (PathBuf, Config) {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-cli-{tag}-{}-{}",
+            "loco-cli-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));

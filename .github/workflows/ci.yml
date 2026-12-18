@@ -32,6 +32,20 @@ jobs:
       - name: Build PWA WASM
         run: scripts/build-web.sh --opt
 
+  bridge-and-script-tests:
+    name: PWA bridge and script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Node bridge and runtime tests
+        run: node --test scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs
+      - name: Mesh script unit tests
+        working-directory: scripts/mesh
+        run: python3 -m unittest
+
   mesh-worker:
     name: Mesh Worker tests
     runs-on: ubuntu-latest

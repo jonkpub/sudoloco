@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import {
   createExecutionContext,
   evictDurableObject,
-  runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
@@ -30,8 +29,8 @@ import {
  *
  * Covers: SQLite persistence across eviction, audit hash-chain integrity and
  * pagination, notification read state, rules sync (HTTP + WS nudge),
- * screenshot TTL expiry via alarm(), blind Web Push wakes, and the security
- * invariant that no approve/deny/auth/vault surface exists.
+ * iroh-only screenshots (no HTTP routes or R2 binding), blind Web Push wakes,
+ * and the security invariant that no approve/deny/auth/vault surface exists.
  */
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
@@ -50,8 +49,8 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 const testEnv = {
   ...env,
-  SUDO_TOUCH_HOST_TOKEN: "h".repeat(48),
-  SUDO_TOUCH_PHONE_TOKEN: "p".repeat(48),
+  SUDOLOCO_HOST_TOKEN: "h".repeat(48),
+  SUDOLOCO_PHONE_TOKEN: "p".repeat(48),
 };
 
 async function fetchWorker(path: string, init?: TestRequestInit): Promise<Response> {
@@ -59,12 +58,12 @@ async function fetchWorker(path: string, init?: TestRequestInit): Promise<Respon
   const account = url.searchParams.get("hub") ?? "primary";
   url.searchParams.delete("hub");
   const bindings = { ...testEnv,
-    SUDO_TOUCH_HOST_TOKEN: JSON.stringify({ [account]: testEnv.SUDO_TOUCH_HOST_TOKEN }),
-    SUDO_TOUCH_PHONE_TOKEN: JSON.stringify({ [account]: testEnv.SUDO_TOUCH_PHONE_TOKEN }),
+    SUDOLOCO_HOST_TOKEN: JSON.stringify({ [account]: testEnv.SUDOLOCO_HOST_TOKEN }),
+    SUDOLOCO_PHONE_TOKEN: JSON.stringify({ [account]: testEnv.SUDOLOCO_PHONE_TOKEN }),
   };
   const request = new IncomingRequest(url.toString(), init);
   const ctx = createExecutionContext();
-  request.headers.set("Authorization", "Bearer " + testEnv.SUDO_TOUCH_HOST_TOKEN);
+  request.headers.set("Authorization", "Bearer " + testEnv.SUDOLOCO_HOST_TOKEN);
   const response = await worker.fetch(request, bindings, ctx);
   await waitOnExecutionContext(ctx);
   return response;
@@ -150,14 +149,14 @@ describe("relay access", () => {
   it("denies missing or invalid credentials including upgrade requests", async () => {
     expect(await status("/api/hosts")).toBe(401);
     expect(await status("/api/ws?role=host", "invalid")).toBe(401);
-    expect(await status("/api/hosts", testEnv.SUDO_TOUCH_HOST_TOKEN,
-      {...testEnv, SUDO_TOUCH_PHONE_TOKEN: ""})).toBe(401);
+    expect(await status("/api/hosts", testEnv.SUDOLOCO_HOST_TOKEN,
+      {...testEnv, SUDOLOCO_PHONE_TOKEN: ""})).toBe(401);
   });
   it("selects users from relay bindings and rejects caller-selected hubs", async () => {
     const a = "a".repeat(48), b = "b".repeat(48);
     const bindings = { ...testEnv,
-      SUDO_TOUCH_HOST_TOKEN: JSON.stringify({ alpha: a, beta: b }),
-      SUDO_TOUCH_PHONE_TOKEN: JSON.stringify({ alpha: "c".repeat(48), beta: "d".repeat(48) }),
+      SUDOLOCO_HOST_TOKEN: JSON.stringify({ alpha: a, beta: b }),
+      SUDOLOCO_PHONE_TOKEN: JSON.stringify({ alpha: "c".repeat(48), beta: "d".repeat(48) }),
     };
     expect(await status("/api/hosts?hub=beta", a, bindings)).toBe(401);
     expect(await status("/api/hosts", b, bindings)).toBe(200);
@@ -172,7 +171,7 @@ describe("relay access", () => {
     expect((await env.USER_HUB.getByName("beta").getAudit({ limit: 10 })).rows).toHaveLength(0);
   });
   it("limits the phone to its own hub and permitted operations", async () => {
-    const token = testEnv.SUDO_TOUCH_PHONE_TOKEN;
+    const token = testEnv.SUDOLOCO_PHONE_TOKEN;
     expect(await status("/api/push/vapid", token)).toBe(200);
     expect(await status("/api/audit?hub=other", token)).toBe(401);
     expect(await status("/api/ws?role=host", token)).toBe(401);
@@ -464,16 +463,8 @@ describe("audit log", () => {
       body: auditBody(1, "vh", { screenshot_key: "screenshots/../etc/passwd.enc" }),
     });
     expect(badKey.status).toBe(400);
-  });
-
-  it("stores the optional screenshot_key reference", async () => {
-    const hub = nextHub();
-    const res = await api(`/api/host/audit?hub=${hub}`, {
-      method: "POST",
-      body: auditBody(1, "sh", { screenshot_key: "screenshots/sh/shot-9.enc" }),
-    });
-    expect(res.status).toBe(200);
-    expect(res.body.row.screenshot_key).toBe("screenshots/sh/shot-9.enc");
+    expect(badKey.body.error).toBe("unexpected_field");
+    expect(badKey.body.field).toBe("screenshot_key");
   });
 
   it("filters notification history by host before limiting the page", async () => {
@@ -631,101 +622,43 @@ describe("rules sync", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Screenshots: opaque bytes in R2 with TTL + alarm purge
+// Screenshots: iroh P2P only — no HTTP routes, R2 binding, or alarm sweeper
 // ---------------------------------------------------------------------------
 
-describe("screenshot store", () => {
-  it("round-trips opaque encrypted bytes", async () => {
+describe("iroh-only screenshots", () => {
+  it("responds 404 to every /api/screenshots/* request", async () => {
     const hub = nextHub();
-    const bytes = crypto.getRandomValues(new Uint8Array(4096));
-    const put = await api(`/api/screenshots/shotshot/pic-1?hub=${hub}&ttl=60`, {
-      method: "PUT",
-      body: bytes,
-    });
-    expect(put.status).toBe(200);
-    expect(put.body.object_key).toBe("screenshots/shotshot/pic-1.enc");
-    expect(put.body.expires_at).toBeGreaterThan(Date.now());
-
-    const res = await fetchWorker(`/api/screenshots/shotshot/pic-1?hub=${hub}`);
-    expect(res.status).toBe(200);
-    expect(res.headers.get("Content-Type")).toBe("application/octet-stream");
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
-
-    const missing = await fetchWorker(`/api/screenshots/shotshot/pic-404?hub=${hub}`);
-    expect(missing.status).toBe(404);
+    for (const method of ["GET", "POST", "PUT", "DELETE"] as const) {
+      const { status, body } = await api(`/api/screenshots/shotshot/pic-1?hub=${hub}&ttl=60`, {
+        method,
+        body: method === "PUT" || method === "POST" ? new Uint8Array([1, 2, 3]) : undefined,
+      });
+      expect(status).toBe(404);
+      expect(body.error).toBe("not_found");
+    }
   });
 
-  it("enforces the 8 MiB size cap and empty-body rules", async () => {
-    const hub = nextHub();
-    const empty = await api(`/api/screenshots/big/empty?hub=${hub}`, { method: "PUT", body: new Uint8Array(0) });
-    expect(empty.status).toBe(400);
-
-    const tooBig = new Uint8Array(8 * 1024 * 1024 + 1);
-    const oversized = await api(`/api/screenshots/big/huge?hub=${hub}`, { method: "PUT", body: tooBig });
-    expect(oversized.status).toBe(413);
+  it("requires zero R2 binding and keeps no screenshot storage in source", async () => {
+    expect("SCREENSHOTS_R2" in env).toBe(false);
+    const code = stripComments(indexSource) + "\n" + stripComments(hubSource);
+    expect(code).not.toContain("SCREENSHOTS_R2");
+    expect(code).not.toContain("screenshots_meta");
+    expect(code).not.toContain("putScreenshot");
+    expect(code).not.toContain("getScreenshot");
+    expect(code).not.toContain("bucketKey");
+    expect(/setAlarm|deleteAlarm|async alarm\(/.test(code)).toBe(false);
   });
 
-  it("purges expired screenshots from R2 and SQLite via alarm()", async () => {
+  it("creates no screenshots_meta table in the Durable Object", async () => {
     const hub = nextHub();
-    const bytes = crypto.getRandomValues(new Uint8Array(512));
-    const put = await api(`/api/screenshots/ttlhost/expiring?hub=${hub}&ttl=60`, { method: "PUT", body: bytes });
-    expect(put.status).toBe(200);
-
-    // A second, still-live screenshot to prove the sweeper reschedules.
-    await api(`/api/screenshots/ttlhost/alive?hub=${hub}&ttl=3600`, { method: "PUT", body: bytes });
-
     const stub = env.USER_HUB.getByName(hub);
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.sql.exec(
-        "UPDATE screenshots_meta SET expires_at = ? WHERE object_key = ?",
-        Date.now() - 1000,
-        "screenshots/ttlhost/expiring.enc",
-      );
+    const tables = await runInDurableObject(stub, async (_instance, state) => {
+      return state.storage.sql
+        .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .toArray()
+        .map((row) => row.name);
     });
-
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-
-    const gone = await fetchWorker(`/api/screenshots/ttlhost/expiring?hub=${hub}`);
-    expect(gone.status).toBe(404);
-    expect(await env.SCREENSHOTS_R2.head("screenshots/ttlhost/expiring.enc")).toBeNull();
-
-    const remaining = await runInDurableObject(stub, async (_instance, state) => {
-      const rows = state.storage.sql
-        .exec<{ object_key: string }>("SELECT object_key FROM screenshots_meta")
-        .toArray();
-      return rows.map((r) => r.object_key);
-    });
-    expect(remaining).toEqual(["screenshots/ttlhost/alive.enc"]);
-
-    const alive = await fetchWorker(`/api/screenshots/ttlhost/alive?hub=${hub}`);
-    expect(alive.status).toBe(200);
-  });
-
-  it("fails expired reads eagerly even before the alarm fires", async () => {
-    const hub = nextHub();
-    const bytes = crypto.getRandomValues(new Uint8Array(64));
-    await api(`/api/screenshots/stalehost/old?hub=${hub}&ttl=60`, { method: "PUT", body: bytes });
-
-    const stub = env.USER_HUB.getByName(hub);
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.sql.exec("UPDATE screenshots_meta SET expires_at = ?", Date.now() - 1000);
-    });
-
-    const res = await fetchWorker(`/api/screenshots/stalehost/old?hub=${hub}`);
-    expect(res.status).toBe(404);
-    expect(await env.SCREENSHOTS_R2.head("screenshots/stalehost/old.enc")).toBeNull();
-  });
-
-  it("clears the alarm once nothing is left to sweep", async () => {
-    const hub = nextHub();
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    await api(`/api/screenshots/lasthost/only?hub=${hub}&ttl=60`, { method: "PUT", body: bytes });
-    const stub = env.USER_HUB.getByName(hub);
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.sql.exec("UPDATE screenshots_meta SET expires_at = ?", Date.now() - 1000);
-    });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await runDurableObjectAlarm(stub)).toBe(false);
+    expect(tables).not.toContain("screenshots_meta");
   });
 });
 
@@ -1112,7 +1045,7 @@ describe("web push", () => {
       url: string;
       headers: Headers;
       body: ArrayBuffer;
-      redirect: RequestRedirect | undefined;
+      redirect: RequestInit["redirect"];
       signal: AbortSignal | null | undefined;
     }> = [];
     let responseBodiesCanceled = 0;

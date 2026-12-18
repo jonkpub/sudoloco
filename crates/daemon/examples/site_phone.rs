@@ -6,8 +6,8 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
-use sudo_touch_protocol::{IROH_ALPN_AUTH, IrohMessage};
-use sudo_touchd::iroh_node::{read_msg, write_msg};
+use sudoloco_protocol::{IROH_ALPN_AUTH, IrohMessage};
+use sudoloco_daemon::iroh_node::{read_msg, write_msg};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {

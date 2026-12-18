@@ -5,16 +5,16 @@
 //! restrict the render to those screens.
 //!
 //! ```sh
-//! cargo run -p sudo-touch-app --bin headless_preview
-//! SUDOLOCO_THEME=dark cargo run -p sudo-touch-app --bin headless_preview -- --iphone activity settings
+//! cargo run -p sudoloco-app --bin headless_preview
+//! SUDOLOCO_THEME=dark cargo run -p sudoloco-app --bin headless_preview -- --iphone activity settings
 //! ```
 
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
-use sudo_touch_app::state::{App, SCENES};
+use sudoloco_app::state::{App, SCENES};
 #[cfg(not(target_arch = "wasm32"))]
-use sudo_touch_app::ui;
+use sudoloco_app::ui;
 
 #[cfg(not(target_arch = "wasm32"))]
 const W: f32 = 390.0;
@@ -52,7 +52,7 @@ mod native {
         } else {
             (W, H)
         };
-        let dark = sudo_touch_app::theme::dark();
+        let dark = sudoloco_app::theme::dark();
         let mut out = std::path::PathBuf::from("target/preview");
         if phone {
             let theme = if dark { "dark" } else { "light" };
@@ -109,7 +109,7 @@ mod native {
 
     /// A compact, greppable dump of the presented element tree.
     fn element_dump(rt: &Runtime<App>) -> String {
-        let mut out = String::from("# sudo-touch headless element tree\n");
+        let mut out = String::from("# sudoloco headless element tree\n");
         for e in rt.elements() {
             let [x, y, w, h] = e.rect;
             out.push_str(&format!(

@@ -19,6 +19,8 @@ export default defineConfig({
       config: true,
       miniflare: {
         bindings: {
+          SUDOLOCO_HOST_TOKEN: "h".repeat(48),
+          SUDOLOCO_PHONE_TOKEN: "p".repeat(48),
           VAPID_PUBLIC_KEY: publicKey.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, ""),
           VAPID_PRIVATE_KEY: base64(await crypto.subtle.exportKey("pkcs8", pair.privateKey) as ArrayBuffer),
           VAPID_SUBJECT: "mailto:test@example.invalid",

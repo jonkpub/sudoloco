@@ -1,4 +1,4 @@
-//! `sudo-touch-agent` — the unprivileged desktop-user session agent.
+//! `sudoloco-agent` — the unprivileged desktop-user session agent.
 //!
 //! Per `ARCHITECTURE.md` the agent runs as the logged-in desktop user and:
 //!
@@ -13,12 +13,12 @@
 //!    `Normal` comes from `app_rules`, and `forward_enabled` + quiet hours
 //!    are respected (`notify` module).
 //! 3. **Serves advisory context** for `sudo` challenges over the daemon-owned
-//!    `/run/sudo-touch/agent.sock` (or `SUDO_TOUCH_AGENT_SOCKET`): Hyprland
+//!    `/run/sudoloco/agent.sock` (or `SUDOLOCO_AGENT_SOCKET`): Hyprland
 //!    active-window info plus policy-vetted `grim` screenshots compressed
 //!    with the `image` crate. `agent.sock` is strictly advisory — no
 //!    approval decision ever crosses it.
 //! 4. **Optionally streams a voxl-style Live Peek** (`stream` module,
-//!    Phase 3) when `sudo-touchd` forwards a `StreamStart`: native
+//!    Phase 3) when `loco` forwards a `StreamStart`: native
 //!    Wayland/Hyprland capture via `grim` (JPEG keyframes, or H.264 from an
 //!    optional external encoder), or a loopback-only bridge to a local
 //!    `voxl-server`. Every frame is gated on the active window against the
@@ -36,7 +36,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sudo_touch_protocol::{AgentIpcMessage, NotificationRules};
+use sudoloco_protocol::{AgentIpcMessage, NotificationRules};
 use tokio::sync::{mpsc, RwLock};
 
 #[cfg(not(target_os = "macos"))]
@@ -95,7 +95,7 @@ pub fn local_hour() -> u8 {
 
 /// Best-effort host identity for `DesktopNotification::host_id`.
 ///
-/// `sudo-touchd` owns the canonical host id and may rewrite this field when
+/// `loco` owns the canonical host id and may rewrite this field when
 /// it receives a `NotificationEvent`; this is only a sane default so the
 /// wire type can be filled in on the user side.
 pub fn local_hostname() -> String {
@@ -108,12 +108,12 @@ pub fn local_hostname() -> String {
 
 /// Dependency-free stderr logging. Callers must never pass secrets.
 pub fn log_info(msg: &str) {
-    eprintln!("[{}] [sudo-touch-agent info] {msg}", now_unix());
+    eprintln!("[{}] [sudoloco-agent info] {msg}", now_unix());
 }
 
 /// See [`log_info`].
 pub fn log_warn(msg: &str) {
-    eprintln!("[{}] [sudo-touch-agent warn] {msg}", now_unix());
+    eprintln!("[{}] [sudoloco-agent warn] {msg}", now_unix());
 }
 
 #[tokio::main]
@@ -122,7 +122,7 @@ async fn main() {
     #[cfg(target_os = "macos")]
     { state.rules.write().await.forward_enabled = false; }
 
-    // One channel, one writer: everything the agent sends to sudo-touchd
+    // One channel, one writer: everything the agent sends to loco
     // (forwarded notifications, context responses, vault bridge results) goes
     // through here so each connection writes frames from a single task.
     let (out_tx, out_rx) = mpsc::channel::<AgentIpcMessage>(256);

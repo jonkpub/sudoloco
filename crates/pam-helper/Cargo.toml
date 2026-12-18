@@ -1,9 +1,9 @@
 [package]
-name = "sudo-touch-pam"
+name = "sudoloco-pam"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sudo-touch-protocol = { workspace = true }
+sudoloco-protocol = { workspace = true }
 serde_json = { workspace = true }

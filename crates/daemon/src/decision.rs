@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use anyhow::bail;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use sudo_touch_policy::{PolicyError, SudoPolicyAction};
-use sudo_touch_protocol::{
+use sudoloco_policy::{PolicyError, SudoPolicyAction};
+use sudoloco_protocol::{
     AgentIpcMessage, AuditRecord, DecisionMethod, EncryptedEnvelope, IrohMessage,
     NotificationRules, PamSocketRequest, PamSocketResponse, ScreenshotMode, SudoDecision,
     SudoRequestPayload, seal_json,
@@ -29,7 +29,7 @@ use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
 use crate::worker::WorkerClient;
-use crate::{Ctx, AGENT_CONTEXT_TIMEOUT, PUSH_WAKE_TIMEOUT, SCREENSHOT_UPLOAD_TIMEOUT};
+use crate::{Ctx, AGENT_CONTEXT_TIMEOUT, PUSH_WAKE_TIMEOUT};
 
 /// Best-effort budget for uploading one audit record to the Worker.
 const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
@@ -228,10 +228,10 @@ pub async fn decide_sudo(
         PolicyGate::RequireFaceId => {}
     }
 
-    // Phase 2: the live capture is always cached for iroh `ContextFetch`;
-    // the encrypted R2 archive happens only when the rules ask for it.
+    // Phase 2: the live capture is cached for iroh `ContextFetch`; screenshots
+    // never leave the host through the control plane.
     request.screenshot_id =
-        publish_screenshot(ctx, screenshot_bytes.as_deref(), &rules, &request_id).await;
+        publish_screenshot(ctx, screenshot_bytes.as_deref(), &request_id);
 
     // Connectivity facts + (if needed) the blind Web Push wake, measured
     // BEFORE the precheck so fail-fast can fail on the wake's result.
@@ -295,7 +295,7 @@ pub async fn decide_sudo(
     // Sync a non-actionable activity entry. Only the direct auth stream has
     // the live challenge. Never serialize a credential or assertion here.
     if let Some(worker) = ctx.worker.clone() {
-        let summary = sudo_touch_protocol::DesktopNotification {
+        let summary = sudoloco_protocol::DesktopNotification {
             icon_png: None,
             id: format!("request-{}", request.id),
             host_id: request.host_id.clone(),
@@ -303,7 +303,7 @@ pub async fn decide_sudo(
             summary: format!("Approval requested · {}", request.hostname),
             body: request.command.clone(),
             urgency: 2,
-            priority: sudo_touch_protocol::NotificationPriority::Priority,
+            priority: sudoloco_protocol::NotificationPriority::Priority,
             timestamp: request.created_at,
             read: true,
         };
@@ -331,7 +331,7 @@ pub async fn decide_sudo(
     };
     ctx.pending.lock().unwrap().remove(&request.id);
 
-    use sudo_touch_protocol::AgentFeedback;
+    use sudoloco_protocol::AgentFeedback;
     let feedback = match &verdict {
         Ok(Ok(PeerVerdict::Approve { message: Some(text) })) => Some(AgentFeedback::Approve(text.clone())),
         Ok(Ok(PeerVerdict::Reply(text))) => Some(AgentFeedback::Reply(text.clone())),
@@ -429,7 +429,7 @@ async fn fetch_advisory_context(
     request_id: &str,
     rules: &NotificationRules,
 ) -> (
-    Option<sudo_touch_protocol::WindowContext>,
+    Option<sudoloco_protocol::WindowContext>,
     Option<Vec<u8>>,
 ) {
     let Some(resp) = request_agent_context(
@@ -460,7 +460,7 @@ async fn force_screenshot_capture(
     ctx: &Arc<Ctx>,
     request_id: &str,
     rules: &NotificationRules,
-    active_window: Option<&sudo_touch_protocol::WindowContext>,
+    active_window: Option<&sudoloco_protocol::WindowContext>,
 ) -> Option<Vec<u8>> {
     if rules.is_window_blocked(active_window) {
         info!(
@@ -491,16 +491,13 @@ async fn force_screenshot_capture(
         .and_then(|b64| B64.decode(b64).ok())
 }
 
-/// Phase 2 (Skip-R2): keep the live capture in the in-memory cache (always)
-/// and archive the encrypted bytes to the Worker's R2 ONLY when
-/// `rules.archive_screenshots_offline` is on — otherwise paired devices
-/// `ContextFetch` the bytes over the iroh plane and R2 never sees them.
-/// Returns the screenshot id to embed in the request payload, or `None`
-/// when there was nothing to capture.
-pub async fn publish_screenshot(
+/// Phase 2: keep the live capture in the in-memory cache so paired devices
+/// `ContextFetch` the bytes directly over the iroh plane. Returns the
+/// screenshot id to embed in the request payload, or `None` when there was
+/// nothing to capture.
+pub fn publish_screenshot(
     ctx: &Arc<Ctx>,
     bytes: Option<&[u8]>,
-    rules: &NotificationRules,
     request_id: &str,
 ) -> Option<String> {
     let bytes = bytes?;
@@ -514,32 +511,7 @@ pub async fn publish_screenshot(
         crate::screens::detect_mime(bytes),
         bytes.to_vec(),
     );
-
-    if !rules.archive_screenshots_offline {
-        // Skip-R2: the bytes stay on the host, fetchable over iroh.
-        return Some(id);
-    }
-    let Some(worker) = ctx.worker.as_ref() else {
-        // No control plane configured: the iroh-only path still works.
-        return Some(id);
-    };
-    let Ok(envelope) = seal_json(&ctx.e2ee_key(), &ctx.host_pubkey_bytes(), &bytes) else {
-        warn!("failed to seal screenshot envelope; keeping it in the live cache only");
-        return Some(id);
-    };
-    let ttl = crate::worker::ttl_seconds_from_hours(rules.screenshot_ttl_hours);
-    match worker
-        .put_screenshot(&id, &envelope, ttl, SCREENSHOT_UPLOAD_TIMEOUT)
-        .await
-    {
-        Ok(()) => Some(id),
-        Err(e) => {
-            warn!(
-                "screenshot archive upload failed (live copy stays fetchable over iroh): {e:#}"
-            );
-            Some(id)
-        }
-    }
+    Some(id)
 }
 
 /// Phase 4 gate outcome for a request under an optional user policy script.
@@ -571,7 +543,7 @@ async fn policy_gate(rules: &NotificationRules, request: &SudoRequestPayload) ->
     };
     let req = request.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        sudo_touch_policy::evaluate_sudo_policy(&script, &req)
+        sudoloco_policy::evaluate_sudo_policy(&script, &req)
     })
     .await;
     match outcome {
@@ -684,7 +656,7 @@ pub fn apply_peer_verdict(
 
     match msg {
         IrohMessage::ReplyRequest { message, .. } => {
-            let text = sudo_touch_protocol::sanitize_deny_reason(Some(message))
+            let text = sudoloco_protocol::sanitize_deny_reason(Some(message))
                 .ok_or_else(|| anyhow::anyhow!("a reply requires a message"))?;
             let tx = tx_slot.lock().unwrap().take()
                 .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
@@ -692,7 +664,7 @@ pub fn apply_peer_verdict(
             Ok((true, "Replied without approval".into()))
         }
         IrohMessage::DenyRequest { reason, .. } => {
-            let clean_reason = sudo_touch_protocol::sanitize_deny_reason(reason.as_deref());
+            let clean_reason = sudoloco_protocol::sanitize_deny_reason(reason.as_deref());
             let reply_msg = match &clean_reason {
                 Some(note) => format!("request denied: {note}"),
                 None => "request denied".to_string(),
@@ -733,7 +705,7 @@ pub fn apply_peer_verdict(
             if ctx.disarmed() { bail!("remote approvals paused"); }
             let tx = tx_slot.lock().unwrap().take()
                 .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
-            tx.send(PeerVerdict::Approve { message: sudo_touch_protocol::sanitize_deny_reason(message.as_deref()) }).map_err(|_| anyhow::anyhow!("request expired"))?;
+            tx.send(PeerVerdict::Approve { message: sudoloco_protocol::sanitize_deny_reason(message.as_deref()) }).map_err(|_| anyhow::anyhow!("request expired"))?;
             Ok((true, "approved".to_string()))
         }
         _ => unreachable!("checked above"),
@@ -796,7 +768,7 @@ mod tests {
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::{Signature, SigningKey};
     use sha2::{Digest, Sha256};
-    use sudo_touch_protocol::{
+    use sudoloco_protocol::{
         AgentIpcMessage, DecisionMethod, GENESIS_HASH, WindowContext, verify_chain,
     };
     use std::path::PathBuf;
@@ -806,7 +778,7 @@ mod tests {
     fn temp_dir(tag: &str) -> PathBuf {
         let n = DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-decision-{tag}-{}-{n}",
+            "loco-decision-{tag}-{}-{n}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1209,7 +1181,7 @@ mod tests {
 
         let (resp, record) = decide.await.unwrap();
         assert!(resp.approved);
-        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Approve("Run tests next".into())));
+        assert_eq!(resp.feedback, Some(sudoloco_protocol::AgentFeedback::Approve("Run tests next".into())));
         assert_eq!(record.decision.method, DecisionMethod::FaceIdIroh);
         assert!(ctx.pending.lock().unwrap().is_empty());
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
@@ -1302,7 +1274,7 @@ mod tests {
         let (response, record) = decide.await.unwrap();
         assert!(!response.approved);
         assert_eq!(record.decision.method, DecisionMethod::Replied);
-        assert_eq!(response.feedback, Some(sudo_touch_protocol::AgentFeedback::Reply("Show the diff first".into())));
+        assert_eq!(response.feedback, Some(sudoloco_protocol::AgentFeedback::Reply("Show the diff first".into())));
     }
 
     #[tokio::test]
@@ -1337,7 +1309,7 @@ mod tests {
         let (resp, record) = decide.await.unwrap();
         assert!(!resp.approved);
         assert_eq!(resp.reason, "use sandbox instead");
-        assert_eq!(resp.feedback, Some(sudo_touch_protocol::AgentFeedback::Decline("use sandbox instead".into())));
+        assert_eq!(resp.feedback, Some(sudoloco_protocol::AgentFeedback::Decline("use sandbox instead".into())));
         assert_eq!(record.decision.reason, "use sandbox instead");
         assert_eq!(record.decision.method, DecisionMethod::DeniedByUser);
     }
@@ -1351,7 +1323,7 @@ mod tests {
             device_name: "stream-only-tablet".into(),
             webauthn_cred_id: Some(passkey.cred_id.clone()),
             webauthn_pubkey_b64: Some(passkey.pubkey_b64_raw.clone()),
-            capabilities: sudo_touch_protocol::PeerCapabilities {
+            capabilities: sudoloco_protocol::PeerCapabilities {
                 can_sudo: false,
                 can_stream: true,
                 can_terminal: false,
@@ -1729,8 +1701,6 @@ mod tests {
         let shot = ctx.screens.get(&screenshot_id).expect("screenshot cached");
         assert_eq!(shot.bytes, shot_bytes);
         assert_eq!(shot.mime, "image/jpeg");
-        // Skip-R2: archive off, so the live cache is the only copy.
-        assert!(!ctx.rules().archive_screenshots_offline);
         server.abort();
     }
 
@@ -1793,12 +1763,12 @@ mod tests {
         server.abort();
     }
 
-    // ---- Phase 2 (Skip-R2): live cache always, R2 archive only on request ----
+    // ---- Phase 2: live cache only; screenshots never touch the Worker ----
 
     #[tokio::test]
-    async fn publish_screenshot_skips_r2_when_archive_off() {
+    async fn publish_screenshot_keeps_capture_in_the_live_cache() {
         // A real local TCP "worker" counts connections so the test can prove
-        // the archive upload never happens.
+        // publishing a screenshot never contacts the control plane.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1811,13 +1781,9 @@ mod tests {
             }
         });
 
-        let mut state = fresh_state();
-        state.rules.archive_screenshots_offline = false;
-        let ctx = test_ctx("skipr2", state, Some(&format!("http://{addr}")));
+        let ctx = test_ctx("livecache", fresh_state(), Some(&format!("http://{addr}")));
 
-        let rules = ctx.rules();
-        let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3]), &rules, "req-1")
-            .await
+        let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3]), "req-1")
             .expect("screenshot must publish to the live cache");
 
         // The live cache holds the bytes for iroh ContextFetch.
@@ -1831,66 +1797,16 @@ mod tests {
         assert_eq!(
             connections.load(std::sync::atomic::Ordering::Relaxed),
             0,
-            "no R2 upload may happen when archive_screenshots_offline == false"
+            "screenshots must never be uploaded to the Worker"
         );
     }
 
-    #[tokio::test]
-    async fn publish_screenshot_uploads_to_r2_when_archive_on() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = connections.clone();
-        tokio::spawn(async move {
-            loop {
-                if let Ok((stream, _)) = listener.accept().await {
-                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    // Read a little, then slam the connection shut so the
-                    // PUT fails fast instead of waiting out the timeout.
-                    let mut stream = stream;
-                    let mut scratch = [0u8; 512];
-                    use tokio::io::AsyncReadExt as _;
-                    let _ = stream.read(&mut scratch).await;
-                    drop(stream);
-                }
-            }
-        });
-
-        let mut state = fresh_state();
-        state.rules.archive_screenshots_offline = true;
-        let ctx = test_ctx("archiver2", state, Some(&format!("http://{addr}")));
-
-        let rules = ctx.rules();
-        let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 9]), &rules, "req-2")
-            .await
-            .expect("screenshot id must exist even when the upload fails");
-
-        // The live cache STILL holds the bytes (Skip-R2 never drops it).
-        assert!(ctx.screens.get(&id).is_some());
-        // And the archive upload actually contacted the worker.
-        let mut seen = false;
-        for _ in 0..200 {
-            if connections.load(std::sync::atomic::Ordering::Relaxed) >= 1 {
-                seen = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(seen, "archive_screenshots_offline == true must hit the worker");
-    }
-
-    #[tokio::test]
-    async fn publish_screenshot_handles_no_worker_and_no_bytes() {
+    #[test]
+    fn publish_screenshot_handles_empty_and_missing_bytes() {
         let ctx = test_ctx("pubplain", fresh_state(), None);
-        // Nothing to publish.
-        assert!(publish_screenshot(&ctx, None, &ctx.rules(), "r").await.is_none());
-        assert!(publish_screenshot(&ctx, Some(&[]), &ctx.rules(), "r").await.is_none());
-        // Archive requested but no worker configured: the live cache still
-        // serves the capture over iroh.
-        let mut rules = ctx.rules();
-        rules.archive_screenshots_offline = true;
-        let id = publish_screenshot(&ctx, Some(&[1, 2, 3]), &rules, "r2")
-            .await
-            .unwrap();
+        assert!(publish_screenshot(&ctx, None, "r").is_none());
+        assert!(publish_screenshot(&ctx, Some(&[]), "r").is_none());
+        let id = publish_screenshot(&ctx, Some(&[1, 2, 3]), "r").unwrap();
         assert!(ctx.screens.get(&id).is_some());
-    }}
+    }
+}

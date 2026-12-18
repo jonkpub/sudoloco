@@ -33,15 +33,15 @@ const status = () => JSON.parse(cmd("status"));
     // Use only the bundled executables and a synthetic input pipe. Never read the desktop.
     const bin = path.dirname(exe);
     Object.assign(env, {
-      SUDO_TOUCH_DATA_DIR: profile,
-      SUDO_TOUCH_HOSTNAME: "Mac Fixture",
-      SUDO_TOUCH_RP_ID: domain,
-      SUDO_TOUCH_SOCKET: profile + "/pam.sock",
-      SUDO_TOUCH_AGENT_SOCKET: profile + "/agent.sock",
-      SUDO_TOUCH_WORKER_URL: "",
+      SUDOLOCO_DATA_DIR: profile,
+      SUDOLOCO_HOSTNAME: "Mac Fixture",
+      SUDOLOCO_RP_ID: domain,
+      SUDOLOCO_SOCKET: profile + "/pam.sock",
+      SUDOLOCO_AGENT_SOCKET: profile + "/agent.sock",
+      SUDOLOCO_WORKER_URL: "",
       SUDOLOCO_NOTIFICATIONS_ONLY: "1",
     });
-    const daemon = path.join(bin, "sudo-touchd");
+    const daemon = path.join(bin, "loco");
     execFileSync(
       daemon,
       [
@@ -59,7 +59,7 @@ const status = () => JSON.parse(cmd("status"));
 
     for (let i = 0; i < 100 && !fs.existsSync(profile + "/agent.sock"); i++)
       await sleep(100);
-    agent = spawn(path.join(bin, "sudo-touch-agent"), [], {
+    agent = spawn(path.join(bin, "sudoloco-agent"), [], {
       env,
       stdio: ["pipe", "ignore", "ignore"],
     });
@@ -108,7 +108,7 @@ const status = () => JSON.parse(cmd("status"));
         throw Error("preview unavailable");
       });
     await page.waitForFunction(
-      () => window.stWasm && !document.querySelector("#status"),
+      () => window.locoWasm && !document.querySelector("#status"),
     );
     await sleep(2400);
     const shot = async (name) => {
@@ -156,7 +156,7 @@ const status = () => JSON.parse(cmd("status"));
     // Remove the native agent before enabling window mode in the temporary profile.
     await stop(agent);
     cmd("toggle", "--screenshots", "window");
-    fixture = require("node:net").createConnection(env.SUDO_TOUCH_AGENT_SOCKET);
+    fixture = require("node:net").createConnection(env.SUDOLOCO_AGENT_SOCKET);
     let pending = Buffer.alloc(0),
       streaming = false;
     fixture.on("data", (chunk) => {
@@ -176,7 +176,7 @@ const status = () => JSON.parse(cmd("status"));
     await sleep(3200);
     await page.reload();
     await page.waitForFunction(
-      () => window.stWasm && !document.querySelector("#status"),
+      () => window.locoWasm && !document.querySelector("#status"),
     );
     await sleep(5500);
     await shot("reload");

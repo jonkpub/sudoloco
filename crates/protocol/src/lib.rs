@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const IROH_ALPN_AUTH: &[u8] = b"/sudo-touch/auth/1";
-pub const IROH_ALPN_STREAM: &[u8] = b"/sudo-touch/stream/1";
-pub const IROH_ALPN_VAULT: &[u8] = b"/sudo-touch/vault/1";
+pub const IROH_ALPN_AUTH: &[u8] = b"/sudoloco/auth/1";
+pub const IROH_ALPN_STREAM: &[u8] = b"/sudoloco/stream/1";
+pub const IROH_ALPN_VAULT: &[u8] = b"/sudoloco/vault/1";
 /// Primary auth & pairing ALPN (kept as an alias for compatibility).
 pub const IROH_ALPN: &[u8] = IROH_ALPN_AUTH;
 
 pub const ENVELOPE_VERSION: u8 = 1;
-pub const RULES_SIGNATURE_DOMAIN: &str = "sudo-touch/rules-update/v1";
+pub const RULES_SIGNATURE_DOMAIN: &str = "sudoloco/rules-update/v1";
 pub const MAX_DENY_REASON_CHARS: usize = 280;
 pub const GENESIS_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
@@ -246,10 +246,7 @@ pub struct NotificationRules {
     pub quiet_hours: Option<QuietHours>,
     pub screenshot_mode: ScreenshotMode,
     pub screenshot_blocklist: Vec<String>,
-    pub screenshot_ttl_hours: u32,
     pub app_rules: BTreeMap<String, AppRule>,
-    #[serde(default)]
-    pub archive_screenshots_offline: bool,
     #[serde(default)]
     pub allow_remote_input: bool,
     #[serde(default)]
@@ -288,9 +285,7 @@ impl Default for NotificationRules {
                 "bitwarden".to_string(),
                 "gnome-keyring".to_string(),
             ],
-            screenshot_ttl_hours: 24,
             app_rules: BTreeMap::new(),
-            archive_screenshots_offline: false,
             allow_remote_input: false,
             policy_script: None,
         }
@@ -376,7 +371,7 @@ pub enum InputEvent {
     ClipboardPaste { text: String },
 }
 
-/// Messages carried strictly over the direct `iroh` QUIC stream (ALPN `/sudo-touch/1`).
+/// Messages carried strictly over the direct `iroh` QUIC stream (ALPN `/sudoloco/1`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IrohMessage {
@@ -419,7 +414,7 @@ pub enum IrohMessage {
         accepted: bool,
         message: String,
     },
-    // Phase 2: Skip-R2 direct context & Brain-coordinated P2P transfer
+    // Phase 2: direct context & Brain-coordinated P2P transfer
     ContextFetch {
         request_id: String,
     },
@@ -509,7 +504,7 @@ pub enum IrohMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    // Vault lane (/sudo-touch/vault/1): Face ID session unlock + TTL gating
+    // Vault lane (/sudoloco/vault/1): Face ID session unlock + TTL gating
     VaultChallengeRequest,
     VaultChallenge {
         challenge_b64: String,
@@ -557,7 +552,7 @@ pub enum IrohMessage {
     },
 }
 
-/// PAM Unix socket IPC request (`pam-helper` -> `sudo-touchd`)
+/// PAM Unix socket IPC request (`pam-helper` -> `loco`)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PamSocketRequest {
     pub user: String,
@@ -586,7 +581,7 @@ pub enum AgentFeedback {
     Decline(String),
 }
 
-/// User agent IPC (`sudo-touchd` <-> `sudo-touch-agent`)
+/// User agent IPC (`loco` <-> `sudoloco-agent`)
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentIpcMessage {
@@ -731,7 +726,7 @@ pub fn pairing_fingerprint(
     public_key_xy: &[u8],
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"sudo-touch pairing fingerprint v1\0");
+    hasher.update(b"sudoloco pairing fingerprint v1\0");
     for field in [
         peer_node_id.as_bytes(),
         credential_id.as_bytes(),

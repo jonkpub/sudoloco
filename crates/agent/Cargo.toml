@@ -1,13 +1,13 @@
 [package]
-name = "sudo-touch-agent"
+name = "sudoloco-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-sudo-touch-protocol = { workspace = true }
+sudoloco-protocol = { workspace = true }
 # Phase 4: sandboxed PsychoScript notification policy evaluation.
-sudo-touch-policy = { workspace = true }
+sudoloco-policy = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -28,6 +28,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [features]
 default = []
-# Optional bridge from verified iroh vault requests (forwarded by sudo-touchd)
+# Optional bridge from verified iroh vault requests (forwarded by loco)
 # to the user's local deadbolt CLI. Secrets are passed only over stdin.
 deadbolt-plugin = []

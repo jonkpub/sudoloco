@@ -1,9 +1,9 @@
 [package]
-name = "sudo-touch-app"
+name = "sudoloco-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "sudo-touch PWA: Rune UI (wasm32 + native headless previews), iroh device-auth client"
+description = "sudoloco PWA: Rune UI (wasm32 + native headless previews), iroh device-auth client"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -14,11 +14,11 @@ design-lab = ["rune-knobs/panel"]
 [dependencies]
 rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
-sudo-touch-protocol = { workspace = true }
+sudoloco-protocol = { workspace = true }
 # Phase 4: in-app `psychoscript` policy dry-runs (`evaluate_notification_policy` /
 # `evaluate_sudo_policy`) — pure interpreter, so the same code runs natively in
 # previews/tests and in the browser PWA.
-sudo-touch-policy = { workspace = true }
+sudoloco-policy = { workspace = true }
 rune = { workspace = true, default-features = true }
 rune-kit = { workspace = true }
 rune-theme-opencode = { workspace = true }

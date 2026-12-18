@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end verification suite for sudo-touch-v2.
+# End-to-end verification suite for SudoLoco.
 # Runs Rust unit/integration tests, optional deadbolt-plugin tests, workspace
 # clippy, the Rune+iroh WASM PWA build, headless UI preview renders, Cloudflare
 # Worker checks, and installer dry-runs.
@@ -15,7 +15,7 @@ echo "==> 1/7 Rust workspace tests"
 cargo test --workspace
 
 echo "==> 2/7 Agent Deadbolt plugin tests"
-cargo test -p sudo-touch-agent --features deadbolt-plugin
+cargo test -p sudoloco-agent --features deadbolt-plugin
 
 echo "==> 3/7 Workspace clippy"
 cargo clippy --workspace --all-targets -- -D warnings
@@ -28,15 +28,15 @@ done
 test -d "dist/web/snippets" || { echo "missing dist/web/snippets" >&2; exit 1; }
 
 echo "==> 5/7 Headless Rune preview renders"
-cargo run -p sudo-touch-app --bin headless_preview
+cargo run -p sudoloco-app --bin headless_preview
 for img in activity.png feed.png audit.png deadbolt.png settings.png live_peek.png shell.png setup.png install_pwa.png; do
     test -s "target/preview/$img" || { echo "missing target/preview/$img" >&2; exit 1; }
 done
 
-node scripts/browser-bridge.test.mjs
-node scripts/push-frame.test.mjs
+node --test scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs
+(cd scripts/mesh && python3 -m unittest)
 if command -v jq >/dev/null && command -v qrencode >/dev/null; then
-    cargo build -p sudo-touchd --bin sudo-touchd
+    cargo build -p sudoloco-daemon --bin loco
     ./scripts/check-widget.sh
 fi
 if command -v omarchy >/dev/null; then

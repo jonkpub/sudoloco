@@ -42,7 +42,7 @@ native blob preview details.
 | `mesh-transfer-check.mjs` | Loopback Worker check for the approved artifact transfer/paste path. |
 | `publish-handbook.py` | Validate `docs/progress/status.json` (`--check`) and publish the local progress handbook. |
 | `mesh/test_mesh.py`, `mesh/test_cloud.py`, `mesh/test_grokbot.py`, `mesh/test_transfer.py` | Python unit tests for the mesh adapter, cloud helpers, Grokbot bridge and transfer CLI. Run `python3 -m unittest -v` in `scripts/mesh`. |
-| `mesh/checkphone.cjs` | Private single-enrollment Playwright proof for phone pairing against the preview coordinator. |
+| `mesh/checkphone.cjs` | Private single-enrollment Playwright proof for phone pairing against the preview coordinator (`SUDOLOCO_MESH_URL`, `SUDOLOCO_VOLUMES_URL`). |
 | `mesh/blob/test_ledger.py`, `mesh/blob/test_native.py` | Python tests for the single-use blob ledger and native transfer launcher. |
 | `mesh/blob/guest.mjs` | Disposable in-process Chromium guest used by the blob receiver test. |
 
@@ -59,7 +59,7 @@ native blob preview details.
 | `mesh/grokbot.py` | Manual Grok Bot chat bridge; pair with `mesh/GROKBOT.md`. |
 | `mesh/azure_job.py` | Opt-in temporary Azure Container Apps hash-node preview/run helper. |
 | `mesh/oracle_job.py` | Opt-in temporary Oracle E2 Micro hash-node preview/run helper. |
-| `mesh/pair-machine.py` | Loopback pairing preview behind a trusted Tailscale Serve proxy. |
+| `mesh/pair-machine.py` | Loopback pairing preview behind a trusted Tailscale Serve proxy (`SUDOLOCO_MESH_URL`, `SUDOLOCO_VOLUMES_URL`). |
 | `mesh/install-pair.py` | Stage `pair-machine.py` and its macOS LaunchAgent for the local pairing preview. |
 | `mesh/blob/run.py` | Trusted local launcher for the single-use native iroh blob preview. |
 | `mesh/blob/review.py` | Request reviewer authorization for one exact local blob transfer. |

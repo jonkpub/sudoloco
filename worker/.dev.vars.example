@@ -5,3 +5,5 @@
 VAPID_PRIVATE_KEY=<base64 DER PKCS#8 EC P-256 private key>
 VAPID_PUBLIC_KEY=<base64url 65-byte raw public key>
 VAPID_SUBJECT=mailto:you@example.com
+SUDOLOCO_HOST_TOKEN=<host relay token, at least 32 chars>
+SUDOLOCO_PHONE_TOKEN=<phone relay token, at least 32 chars>

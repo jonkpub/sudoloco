@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 use serde::Deserialize;
 #[cfg(any(not(target_os = "macos"), test))]
-use sudo_touch_protocol::WindowContext;
+use sudoloco_protocol::WindowContext;
 
 #[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]

@@ -2,7 +2,7 @@
 //! delivery rules and daemon IPC framing as the Linux session agent.
 use crate::{AgentState, local_hour, notify, now_unix};
 use std::{sync::Arc, time::Duration};
-use sudo_touch_protocol::{AgentIpcMessage, NotificationRules, WindowContext};
+use sudoloco_protocol::{AgentIpcMessage, NotificationRules, WindowContext};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::mpsc,
@@ -108,7 +108,7 @@ pub async fn input(event: crate::stream::SanitizedEvent, rules: &NotificationRul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sudo_touch_protocol::AppRule;
+    use sudoloco_protocol::AppRule;
     #[test]
     fn banners_follow_shared_rules() {
         let mut r = NotificationRules::default();

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::anyhow;
-use sudo_touch_protocol::PamSocketRequest;
+use sudoloco_protocol::PamSocketRequest;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tracing::{debug, info, warn};
@@ -72,11 +72,11 @@ async fn handle_pam_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) -> anyhow
 mod tests {
     use super::*;
     use crate::state::State;
-    use sudo_touch_protocol::PamSocketResponse;
+    use sudoloco_protocol::PamSocketResponse;
 
     fn test_ctx(tag: &str) -> std::sync::Arc<Ctx> {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-pam-{tag}-{}-{}",
+            "loco-pam-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));

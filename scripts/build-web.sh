@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sudo-touch web build: compile `crates/app` for wasm32-unknown-unknown, run
+# SudoLoco web build: compile `crates/app` for wasm32-unknown-unknown, run
 # wasm-bindgen (pinned 0.2.130 to match the CLI) into dist/web/, and copy the
 # PWA shell (index.html, manifest, service worker, icons, JS bridge).
 #
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-package=sudo-touch-app
+package=sudoloco-app
 out="$root/dist/web"
 dev=false
 opt=false
@@ -87,7 +87,7 @@ else
     export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 fi
 
-artifact="$root/target/wasm32-unknown-unknown/$profile/sudo_touch_app.wasm"
+artifact="$root/target/wasm32-unknown-unknown/$profile/sudoloco_app.wasm"
 
 echo "building $package for wasm32-unknown-unknown ($profile)…"
 if [[ ${SUDOLOCO_DESIGN_LAB:-0} == 1 ]]; then build+=(--features design-lab); fi

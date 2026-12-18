@@ -18,7 +18,7 @@ done
 iconutil -c icns "$icons/App.iconset" -o "$app/Contents/Resources/App.icns"
 /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconFile' "$app/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c 'Add :CFBundleIconFile string App.icns' "$app/Contents/Info.plist"
-for file in "$bundle/System/pam_sudoloco.so" "$app/Contents/MacOS/sudo-touchd" "$app/Contents/MacOS/sudo-touch-agent" "$app"; do
+for file in "$bundle/System/pam_sudoloco.so" "$app/Contents/MacOS/loco" "$app/Contents/MacOS/sudoloco-agent" "$app"; do
     codesign --force --options runtime --sign "$identity" "$file"
 done
 codesign --verify --deep --strict "$app"

@@ -19,7 +19,7 @@ Use a clean Generated directory when updating the pinned Rune revision.
 For a platform-independent render, run
 
 ```sh
-SUDOLOCO_THEME=dark cargo run -p sudo-touch-app --features design-lab --bin headless_preview -- --iphone devices device_detail
+SUDOLOCO_THEME=dark cargo run -p sudoloco-app --features design-lab --bin headless_preview -- --iphone devices device_detail
 ```
 
 The developer controls are session-only. Enable them in private browser builds
@@ -46,8 +46,8 @@ The device build still shows sample data.
 
 ```sh
 cargo test --locked -p sudoloco-ios-preview
-cargo test --locked -p sudo-touch-app --features design-lab --lib
-SUDOLOCO_THEME=light cargo run --locked -p sudo-touch-app --features design-lab --bin headless_preview -- --iphone --landscape activity devices device_detail live_peek_start
+cargo test --locked -p sudoloco-app --features design-lab --lib
+SUDOLOCO_THEME=light cargo run --locked -p sudoloco-app --features design-lab --bin headless_preview -- --iphone --landscape activity devices device_detail live_peek_start
 ```
 
 Landscape uses 852 × 393 points with 59-point side insets and a 21-point

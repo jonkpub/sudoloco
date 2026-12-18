@@ -1,6 +1,6 @@
-// sudo-touch browser bridge: the JS half of `crates/app/src/bridge.rs`.
+// sudoloco browser bridge: the JS half of `crates/app/src/bridge.rs`.
 //
-// Loaded by index.html before app.js; exposes `globalThis.stBridge`. Rust calls
+// Loaded by index.html before app.js; exposes `globalThis.locoBridge`. Rust calls
 // these through wasm-bindgen externs. Three rules live here:
 //
 //   1. WebAuthn (Face ID) assertions for the paired host's challenge.
@@ -144,7 +144,7 @@
     const epoch = ++generation;
     let createLockKey = false;
     candidate = null;
-    document.getElementById('lock-title').textContent = opening ? 'sudoLoco is locked' : 'App Lock';
+    document.getElementById('lock-title').textContent = opening ? 'SudoLoco is locked' : 'App Lock';
     document.getElementById('lock-copy').textContent = opening ?
       'Use your passkey to reconnect to your devices.' : setup ?
       'Protect all paired devices with two checks of your current passkey. The app locks when you leave. If you lose this passkey, you’ll need to pair again.' :
@@ -168,8 +168,8 @@
         if (createLockKey && !candidate) {
           record.rp = location.hostname;
           const created = await navigator.credentials.create({ publicKey: {
-            rp:{id:record.rp,name:'sudoLoco'},challenge:random(32),
-            user:{id:random(32),name:'sudoLoco App Lock',displayName:'sudoLoco App Lock'},
+            rp:{id:record.rp,name:'SudoLoco'},challenge:random(32),
+            user:{id:random(32),name:'SudoLoco App Lock',displayName:'SudoLoco App Lock'},
             pubKeyCredParams:[{type:'public-key',alg:-7}],
             authenticatorSelection:{residentKey:'required',userVerification:'required',authenticatorAttachment:'platform'},
             extensions:{prf:{eval:{first:b64.dec(record.salt)}}}
@@ -456,11 +456,11 @@
     const node = phoneNode;
     if (!token) throw new Error('Wait for the host to connect, then try again. The host needs a notification service.');
     if (!('Notification' in window) || !navigator.serviceWorker || !('PushManager' in window)) {
-      throw new Error('Open sudoLoco from your Home Screen to enable notifications.');
+      throw new Error('Open SudoLoco from your Home Screen to enable notifications.');
     }
     // Request permission during the tap, before waiting on any network calls.
     if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') {
-      throw new Error('Allow notifications for sudoLoco in Settings, then try again.');
+      throw new Error('Allow notifications for SudoLoco in Settings, then try again.');
     }
     const registration = await readyForPush(true);
     const keyRes = await relay('/api/push/vapid');
@@ -521,7 +521,7 @@
   // over the direct iroh stream and decode here: H.264 through a WebCodecs
   // `VideoDecoder` (avc1.42001f), JPEG through `createImageBitmap` as the
   // fallback. Touch/key capture forwards `IrohMessage::StreamInput` back into
-  // Rust — via `globalThis.stWasm.stream_input_event(json)` — only while the
+  // Rust — via `globalThis.locoWasm.stream_input_event(json)` — only while the
   // Remote Input opt-in is enabled; otherwise the canvas is pointer-transparent
   // so the sheet stays draggable.
   const VOXL_H264_CODEC = 'avc1.42001f'; // baseline profile, level 3.1
@@ -642,7 +642,7 @@
   }
 
   function voxlSendInput(event) {
-    const wasm = globalThis.stWasm;
+    const wasm = globalThis.locoWasm;
     if (voxlInputAllowed() && typeof wasm?.stream_input_event === 'function') {
       wasm.stream_input_event(JSON.stringify(event));
     }
@@ -831,11 +831,11 @@
       publicKey: {
         challenge: crypto.getRandomValues(new Uint8Array(32)),
         extensions:{prf:{}},
-        rp: { name: 'sudo-touch', id: host },
+        rp: { name: 'sudoloco', id: host },
         user: {
           id: crypto.getRandomValues(new Uint8Array(16)),
-          name: 'sudo-touch device',
-          displayName: 'sudo-touch Face ID',
+          name: 'sudoloco device',
+          displayName: 'sudoloco Face ID',
         },
         pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
         authenticatorSelection: {
@@ -1329,7 +1329,7 @@
     return JSON.stringify(result);
   }
 
-  globalThis.stBridge = {
+  globalThis.locoBridge = {
     reviewTasks, forgetReview,
     reviewHistory: reviewWorkflowHistory,
     reviewProgress: reviewWorkflowProgress,

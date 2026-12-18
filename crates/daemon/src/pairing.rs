@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand::Rng;
 use sha2::{Digest, Sha256};
-use sudo_touch_protocol::pairing_fingerprint;
+use sudoloco_protocol::pairing_fingerprint;
 
 /// Canonical, printable identity of the peer and passkey awaiting first-trust
 /// authorization. Only fixed-size hashes and the authenticated NodeID are
@@ -64,7 +64,7 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
         }
     };
 
-    writeln!(tty, "\n=== sudo-touch pairing confirmation required ===")?;
+    writeln!(tty, "\n=== sudoloco pairing confirmation required ===")?;
     writeln!(
         tty,
         "peer NodeID              : {}",
@@ -207,7 +207,7 @@ pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()
     Ok(())
 }
 
-/// Structured JSON output for `sudo-touchd qr --json`.
+/// Structured JSON output for `loco qr --json`.
 pub fn qr_output_json(
     info: &PairingInfo,
     png_path: Option<&std::path::Path>,
@@ -230,7 +230,7 @@ pub fn qr_output_json(
 /// Human-facing pairing banner.
 pub fn format_pairing_output(info: &PairingInfo) -> String {
     let mut out = String::new();
-    out.push_str("\n=== sudo-touch pairing ===\n");
+    out.push_str("\n=== sudoloco pairing ===\n");
     out.push_str(&format!(
         "host            : {} ({})\n",
         info.hostname, info.host_id
@@ -290,7 +290,7 @@ mod tests {
             iroh_node_id: "ab".repeat(32),
             host_pubkey_b64: "aG9zdC1wdWJsaWMta2V5".into(),
             pairing_token: new_pairing_token(),
-            webauthn_rp_id: "sudo-touch.example.workers.dev".into(),
+            webauthn_rp_id: "sudoloco.example.workers.dev".into(),
         }
     }
 
@@ -326,7 +326,7 @@ mod tests {
         assert_eq!(json["host_pubkey_b64"], "aG9zdC1wdWJsaWMta2V5");
         assert_eq!(json["pairing_token"], info.pairing_token);
         assert_eq!(json["worker_url"], "https://w.example");
-        assert_eq!(json["rp_id"], "sudo-touch.example.workers.dev");
+        assert_eq!(json["rp_id"], "sudoloco.example.workers.dev");
         // No secrets beyond the intended pairing token appear.
         assert!(json.get("e2ee_key_b64").is_none());
     }
@@ -345,7 +345,7 @@ mod tests {
             .replace('+', "-")
             .replace('/', "_");
         assert!(url.contains(&format!("token={url_safe_token}")));
-        assert!(url.contains("rp=sudo-touch.example.workers.dev"));
+        assert!(url.contains("rp=sudoloco.example.workers.dev"));
     }
 
     #[test]

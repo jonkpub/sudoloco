@@ -18,7 +18,7 @@ use ed25519_dalek::SigningKey;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AuditRecord, GENESIS_HASH, NotificationRules, PeerCapabilities, SudoDecision,
     SudoRequestPayload, sign_audit_record,
 };
@@ -116,7 +116,7 @@ impl State {
         let st: State = serde_json::from_str(&raw).context("parsing state file")?;
         if st.version != STATE_VERSION {
             bail!(
-                "unsupported state version {} (expected {}); run `sudo-touchd reset`",
+                "unsupported state version {} (expected {}); run `loco reset`",
                 st.version,
                 STATE_VERSION
             );
@@ -278,11 +278,11 @@ pub fn host_id_from_pubkey(pubkey: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use sudo_touch_protocol::GENESIS_HASH;
+    use sudoloco_protocol::GENESIS_HASH;
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-state-{tag}-{}-{}",
+            "loco-state-{tag}-{}-{}",
             std::process::id(),
             line!()
         ));
@@ -344,7 +344,7 @@ mod tests {
             capabilities: PeerCapabilities::default(),
         });
         loaded.rules.forward_enabled = false;
-        loaded.rules.screenshot_mode = sudo_touch_protocol::ScreenshotMode::Off;
+        loaded.rules.screenshot_mode = sudoloco_protocol::ScreenshotMode::Off;
         loaded.rules_version = 7;
         loaded.audit_seq = 7;
         loaded.last_audit_hash = "abc123".into();

@@ -2,7 +2,7 @@
   "name": "sudoloco",
   "short_name": "sudoloco",
   "description": "sudoloco — zero-trust remote sudo approvals, forwarded desktop notifications, and tamper-evident audit.",
-  "id": "/sudo-touch/",
+  "id": "/sudoloco/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

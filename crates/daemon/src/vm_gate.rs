@@ -3,7 +3,7 @@
 //! device's decision, and return the result to the caller.
 //!
 //! Flow:
-//!   1. `sudo_touch_policy::start_gate_program` runs the script until it
+//!   1. `sudoloco_policy::start_gate_program` runs the script until it
 //!      `await requestApproval(...)` and suspends cleanly. (A script that
 //!      finishes without gating returns its outcome directly — no teleport.)
 //!   2. Every paired device that connects receives `IrohMessage::VmTeleport`
@@ -22,8 +22,8 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use iroh::endpoint::{Connection, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler};
-use sudo_touch_policy::{GateOutcome, SuspendedGate, resume_gate_program, start_gate_program};
-use sudo_touch_protocol::IrohMessage;
+use sudoloco_policy::{GateOutcome, SuspendedGate, resume_gate_program, start_gate_program};
+use sudoloco_protocol::IrohMessage;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -98,7 +98,7 @@ pub fn choose_resume_snapshot(returned_b64: &str, ours: &str) -> String {
 pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeEvent> {
     match msg {
         IrohMessage::VmReply { vm_id, message } if vm_id == expected_vm_id => {
-            sudo_touch_protocol::sanitize_deny_reason(Some(message)).map(VmResumeEvent::Reply)
+            sudoloco_protocol::sanitize_deny_reason(Some(message)).map(VmResumeEvent::Reply)
         }
         IrohMessage::VmResume {
             vm_id,
@@ -113,7 +113,7 @@ pub fn match_resume(expected_vm_id: &str, msg: &IrohMessage) -> Option<VmResumeE
             Some(VmResumeEvent::Decision {
                 snapshot_b64: snapshot_b64.clone(),
                 approved: *approved,
-                reason: sudo_touch_protocol::sanitize_deny_reason(reason.as_deref()),
+                reason: sudoloco_protocol::sanitize_deny_reason(reason.as_deref()),
             })
         }
         _ => None,
@@ -154,7 +154,7 @@ pub async fn run_vm_gate(
 
     let paired = ctx.state.lock().unwrap().paired_peers.len();
     if paired == 0 {
-        bail!("no paired devices to resume the gate: run `sudo-touchd pair` first");
+        bail!("no paired devices to resume the gate: run `loco pair` first");
     }
 
     // 2. Teleport setup: fresh vm id, prebuilt message, resume channel.
@@ -437,7 +437,7 @@ mod tests {
         // A script that never calls requestApproval finishes inline: no
         // endpoint, no peers needed, no teleport.
         let dir = std::env::temp_dir().join(format!(
-            "sudo-touchd-vmgate-{}-{}",
+            "loco-vmgate-{}-{}",
             std::process::id(),
             line!()
         ));

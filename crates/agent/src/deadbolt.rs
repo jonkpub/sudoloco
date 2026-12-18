@@ -1,7 +1,7 @@
 //! Optional Deadbolt vault bridge, gated behind the `deadbolt-plugin`
 //! cargo feature (off by default).
 //!
-//! `sudo-touchd` forwards `AgentIpcMessage::VaultBridgeRequest` here only
+//! `loco` forwards `AgentIpcMessage::VaultBridgeRequest` here only
 //! after the request arrived over the *verified* iroh channel from a paired
 //! device. The agent then invokes the user's local `deadbolt` CLI.
 //!
@@ -21,7 +21,7 @@
 //!   onward over the E2EE iroh stream.
 
 #[cfg(not(feature = "deadbolt-plugin"))]
-use sudo_touch_protocol::AgentIpcMessage;
+use sudoloco_protocol::AgentIpcMessage;
 
 /// Entry used by the IPC dispatcher. Without the feature the agent answers
 /// every vault request with a clean, non-secret disabled message.
@@ -40,7 +40,7 @@ pub async fn handle_vault_bridge(
         payload_json: serde_json::json!({
             "ok": false,
             "error": "deadbolt_plugin_disabled",
-            "hint": "rebuild sudo-touch-agent with --features deadbolt-plugin to enable the vault bridge",
+            "hint": "rebuild sudoloco-agent with --features deadbolt-plugin to enable the vault bridge",
         })
         .to_string(),
     }
@@ -52,13 +52,13 @@ mod plugin {
     use std::time::Duration;
 
     use serde_json::{json, Map, Value};
-    use sudo_touch_protocol::AgentIpcMessage;
+    use sudoloco_protocol::AgentIpcMessage;
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
     use crate::{log_info, log_warn};
 
-    /// `deadbolt` binary name unless overridden via `SUDO_TOUCH_DEADBOLT_BIN`.
+    /// `deadbolt` binary name unless overridden via `SUDOLOCO_DEADBOLT_BIN`.
     pub const DEFAULT_BINARY: &str = "deadbolt";
     /// deadbolt's documented exit code for a locked store.
     pub const LOCKED_EXIT_CODE: i32 = 3;
@@ -260,7 +260,7 @@ mod plugin {
             Ok(spec) => {
                 // argv only in the log; secrets live on stdin and are never logged.
                 log_info(&format!("vault bridge: {}", spec.display()));
-                let binary = std::env::var("SUDO_TOUCH_DEADBOLT_BIN")
+                let binary = std::env::var("SUDOLOCO_DEADBOLT_BIN")
                     .unwrap_or_else(|_| DEFAULT_BINARY.to_string());
                 execute(&spec, &binary, DEADBOLT_TIMEOUT).await
             }
@@ -501,7 +501,7 @@ pub use plugin::handle_vault_bridge;
 #[cfg(all(test, not(feature = "deadbolt-plugin")))]
 mod disabled_tests {
     #[cfg(not(feature = "deadbolt-plugin"))]
-use sudo_touch_protocol::AgentIpcMessage;
+use sudoloco_protocol::AgentIpcMessage;
 
     #[tokio::test]
     async fn vault_bridge_answers_with_a_clean_disabled_message() {

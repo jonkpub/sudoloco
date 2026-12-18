@@ -1,9 +1,9 @@
 //! The app's state, its sample dataset, and the five `AppSpec::scenes` (`feed`,
 //! `audit`, `deadbolt`, `settings`, `live_peek`) that headless rendering photographs.
 //!
-//! Everything here rides on `sudo-touch-protocol`'s real wire types: pending challenges are
+//! Everything here rides on `sudoloco-protocol`'s real wire types: pending challenges are
 //! [`SudoRequestPayload`]s, history rows are *signed* [`AuditRecord`]s verified with
-//! [`verify_chain`](sudo_touch_protocol::verify_chain), settings are a real
+//! [`verify_chain`](sudoloco_protocol::verify_chain), settings are a real
 //! [`NotificationRules`], and the feed lists real [`DesktopNotification`]s. The
 //! Phase 3 Live Peek session ([`StreamState`]) and Phase 4 paused VM gates
 //! ([`VmGate`]) ride the same direct-iroh wire messages.
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use rune::{TextEdit, Tx};
-use sudo_touch_protocol::{
+use sudoloco_protocol::{
     AppRule, AuditRecord, DecisionMethod, DesktopNotification, NotificationPriority,
     NotificationRules, QuietHours, ScreenshotMode, StreamMode, SudoDecision,
     SudoRequestPayload, WindowContext, sanitize_deny_reason, sign_audit_record, verify_chain,
@@ -23,14 +23,14 @@ use sudo_touch_protocol::{
 pub const SAMPLE_NOW: u64 = 1_800_000_000;
 
 /// The sample host's Ed25519 key. The daemon keeps the real one in
-/// `/var/lib/sudo-touch/state.json`; this stand-in signs the demo audit chain.
+/// `/var/lib/sudoloco/state.json`; this stand-in signs the demo audit chain.
 const SAMPLE_HOST_KEY: [u8; 32] = [7u8; 32];
 
 pub fn sample_host_verifying_key() -> VerifyingKey {
     SigningKey::from_bytes(&SAMPLE_HOST_KEY).verifying_key()
 }
 
-/// The paired `sudo-touchd` host.
+/// The paired `loco` host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairedHost {
     pub hostname: String,
@@ -38,7 +38,7 @@ pub struct PairedHost {
     pub node_id: String,
 }
 
-/// Physical workstation (`sudo-touchd`) vs. an isolated `unkernel` edge sandbox.
+/// Physical workstation (`loco`) vs. an isolated `unkernel` edge sandbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostKind {
     Physical,
@@ -307,7 +307,7 @@ pub struct PendingSudo {
     pub screenshot_revealed: bool,
     pub draft: DecisionDraft,
     /// Phase 2: reassembly state of the capture fetched directly over iroh
-    /// (`ContextFetch` → `ContextBlob` chunks), skipping R2 entirely.
+    /// (`ContextFetch` → `ContextBlob` chunks).
     pub context: ContextFetch,
 }
 
@@ -527,7 +527,7 @@ pub struct AuditRow {
     pub expanded: bool,
 }
 
-/// Chain health for the Audit tab badge, computed with `sudo_touch_protocol::verify_chain`.
+/// Chain health for the Audit tab badge, computed with `sudoloco_protocol::verify_chain`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChainHealth {
     pub verified: bool,
@@ -775,7 +775,7 @@ fn req(id: &str, user: &str, command: &str, cwd: &str, chain: &[&str], ts: u64) 
         command: command.into(),
         cwd: cwd.into(),
         process_chain: chain.iter().map(|s| s.to_string()).collect(),
-        active_window: window("ghostty", "alice@workstation: ~/code/sudo-touch-v2"),
+        active_window: window("ghostty", "alice@workstation: ~/code/sudoloco-v2"),
         screenshot_id: Some(format!("shot-{id}")),
         created_at: ts,
         expires_at: ts + 60,
@@ -847,14 +847,14 @@ pub fn sample() -> App {
             "n-41",
             "Antigravity",
             "Cargo build finished",
-            "sudo-touch-v2: 214 crates compiled, 0 warnings.",
+            "sudoloco-v2: 214 crates compiled, 0 warnings.",
             1,
             now - 63,
         ),
         notif(
             "n-40",
             "Telegram",
-            "Dana in sudo-touch",
+            "Dana in sudoloco",
             "can you look at the relay fallback path?",
             1,
             now - 4 * 60,
@@ -881,7 +881,7 @@ pub fn sample() -> App {
                 icon_png: None,
                 id: "wake-38".into(),
                 host_id: "workstation".into(),
-                app_name: "sudo-touch".into(),
+                app_name: "sudoloco".into(),
                 summary: "sudo approval wake".into(),
                 body: "Blind push woke this device; command decrypted from the DO envelope.".into(),
                 urgency: 2,
@@ -966,12 +966,10 @@ pub fn sample() -> App {
             fail_fast_offline: true,
             quiet_hours: Some(QuietHours { enabled: false, start_hour: 23, end_hour: 7 }),
             screenshot_mode: ScreenshotMode::ActiveWindow,
-            screenshot_blocklist: sudo_touch_protocol::NotificationRules::default().screenshot_blocklist,
-            screenshot_ttl_hours: 24,
+            screenshot_blocklist: sudoloco_protocol::NotificationRules::default().screenshot_blocklist,
             app_rules,
             // Phase 2/3 defaults: live captures ride the direct iroh stream
-            // (no R2 archive) and remote input stays off until opted in.
-            archive_screenshots_offline: false,
+            // and remote input stays off until opted in.
             allow_remote_input: false,
             policy_script: Some(SAMPLE_POLICY_SCRIPT.to_string()),
         },
@@ -1111,7 +1109,7 @@ fn sample_audit() -> Vec<AuditRecord> {
             None, None,
         ),
         (
-            req("r-007", "root", "rm -rf /tmp/sudo-touch-build", "/home/alice/code", &["antigravity", "bash", "sudo"], now - 47 * 3_600),
+            req("r-007", "root", "rm -rf /tmp/sudoloco-build", "/home/alice/code", &["antigravity", "bash", "sudo"], now - 47 * 3_600),
             decision("r-007", true, DecisionMethod::FaceIdIroh, "face id over direct iroh", now - 47 * 3_600 + 3),
             Some(0), Some(2_310),
         ),
@@ -1123,7 +1121,7 @@ fn sample_audit() -> Vec<AuditRecord> {
     ];
 
     let mut records = Vec::new();
-    let mut prev = sudo_touch_protocol::GENESIS_HASH.to_string();
+    let mut prev = sudoloco_protocol::GENESIS_HASH.to_string();
     for (i, (req, dec, exit, dur)) in items.into_iter().enumerate() {
         let rec = sign_audit_record(&key, (i + 1) as u64, &prev, req, dec, exit, dur)
             .expect("sample records sign");
@@ -1675,10 +1673,10 @@ impl App {
     }
 
     pub fn set_app_rule(&mut self, app: &str, rule: AppRule) {
-        self.delivery(sudo_touch_protocol::DeliveryChange::App { name: app.into(), rule });
+        self.delivery(sudoloco_protocol::DeliveryChange::App { name: app.into(), rule });
     }
 
-    pub fn delivery(&mut self, change: sudo_touch_protocol::DeliveryChange) {
+    pub fn delivery(&mut self, change: sudoloco_protocol::DeliveryChange) {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if self.link.is_direct() && self.net.as_ref().is_some_and(|n| crate::net_wasm::change_delivery(n, change)) {
             self.show_toast("Saving…");
@@ -1900,7 +1898,7 @@ impl App {
                     crate::net_wasm::pair_complete(
                         net.clone(),
                         token,
-                        "sudo-touch Phone".into(),
+                        "sudoloco Phone".into(),
                         rp_id,
                     );
                     self.net = Some(net);
@@ -1966,7 +1964,7 @@ impl App {
             crate::net_wasm::scan_qr_into_app(handle, _origin);
             return;
         }
-        self.show_toast("Run sudoloco qr on the test host or sudo sudoloco qr for a system install");
+        self.show_toast("Run loco qr on the test host or sudo loco qr for a system install");
     }
 
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -1990,7 +1988,7 @@ impl App {
     #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn enroll_passkey(&mut self) {
         self.passkey_enrolled = true;
-        self.show_toast("Face ID passkey enrolled for sudo-touch");
+        self.show_toast("Face ID passkey enrolled for sudoloco");
     }
 
     pub fn enable_push_notifications(&mut self) {
@@ -2264,7 +2262,7 @@ impl App {
         }
         let Some(draft) = self.draft_mut(key) else { return };
         if draft.sending.is_some() { return; }
-        if draft.message.text.chars().count() > sudo_touch_protocol::MAX_DENY_REASON_CHARS {
+        if draft.message.text.chars().count() > sudoloco_protocol::MAX_DENY_REASON_CHARS {
             self.show_toast("Shorten the message to 280 characters");
             return;
         }
@@ -2297,7 +2295,7 @@ impl App {
         }
     }
 
-    pub fn policy_change(&self) -> Result<sudo_touch_protocol::DeliveryChange, &'static str> {
+    pub fn policy_change(&self) -> Result<sudoloco_protocol::DeliveryChange, &'static str> {
         if self.view_only || !self.passkey_enrolled {
             return Err("Pair with approval access to change the host policy.");
         }
@@ -2309,7 +2307,7 @@ impl App {
         if !draft.is_empty() && draft.trim().is_empty() {
             return Err("Delete all text to remove the host policy.");
         }
-        Ok(sudo_touch_protocol::DeliveryChange::Policy {
+        Ok(sudoloco_protocol::DeliveryChange::Policy {
             expected: self.rules.policy_script.clone(),
             script: (!draft.is_empty()).then(|| draft.clone()),
         })
@@ -2400,7 +2398,7 @@ impl App {
         self.show_toast(format!("Switched to {}", chosen.hostname));
     }
 
-    /// Unlock `/sudo-touch/vault/1` via Face ID (`net_wasm` runs challenge + WebAuthn).
+    /// Unlock `/sudoloco/vault/1` via Face ID (`net_wasm` runs challenge + WebAuthn).
     pub fn unlock_vault(&mut self) {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(net) = self.net.clone() {
@@ -2432,7 +2430,7 @@ impl App {
         self.show_toast("Field received. Tap the eye to reveal.");
     }
 
-    /// Lock `/sudo-touch/vault/1` immediately.
+    /// Lock `/sudoloco/vault/1` immediately.
     pub fn lock_vault(&mut self) {
         let was_open = self.vault_unlocked;
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -2448,8 +2446,8 @@ impl App {
 
     /// Phase 2: reveals (or hides) a pending request's screenshot. Revealing
     /// pulls the capture straight over the direct iroh stream
-    /// (`ContextFetch` → `ContextBlob`) — R2 is skipped entirely unless offline
-    /// archiving is on. Native previews simulate the instant P2P fetch.
+    /// (`ContextFetch` → `ContextBlob`). Native previews simulate the instant
+    /// P2P fetch.
     pub fn reveal_screenshot(&mut self, id: &str, reveal: bool) {
         let Some(p) = self.pending.iter_mut().find(|p| p.request.id == id) else {
             return;
@@ -2603,11 +2601,11 @@ impl App {
     }
 
     /// Phase 4: dry-runs the edited policy script in-app through
-    /// `sudo_touch_policy` against a sample notification and sudo request,
+    /// `sudoloco_policy` against a sample notification and sudo request,
     /// toasting the outcome. A script that attempts `"allow"` surfaces
     /// `ForbiddenAutoAllow` cleanly instead of approving anything.
     pub fn dry_run_policy(&mut self) {
-        use sudo_touch_policy::{SudoPolicyAction, evaluate_notification_policy, evaluate_sudo_policy};
+        use sudoloco_policy::{SudoPolicyAction, evaluate_notification_policy, evaluate_sudo_policy};
 
         let script = self.policy_edit.text.clone();
 
@@ -2647,8 +2645,8 @@ impl App {
 }
 
 /// A clean, human-readable line for a policy evaluation error.
-fn policy_error_text(e: &sudo_touch_policy::PolicyError) -> String {
-    use sudo_touch_policy::PolicyError;
+fn policy_error_text(e: &sudoloco_policy::PolicyError) -> String {
+    use sudoloco_policy::PolicyError;
     match e {
         PolicyError::ForbiddenAutoAllow => {
             "Blocked: policies can never auto-allow sudo (ForbiddenAutoAllow)".into()
@@ -2982,7 +2980,7 @@ mod tests {
 
     #[test]
     fn quiet_hours_initialize_without_resetting_other_preferences() {
-        use sudo_touch_protocol::DeliveryChange;
+        use sudoloco_protocol::DeliveryChange;
         let mut s = sample();
         s.rules.quiet_hours = None;
         let original = s.rules.clone();

@@ -54,7 +54,7 @@ build=$(mktemp -d)/sudoloco
 python3 scripts/casket-build.py "$build"
 ```
 
-Linux results are in $build/host. The existing scripts/install.sh runs this Casket host build before installation. Use scripts/install.sh --dry-run to review the steps. DEADBOLT=1 adds the optional agent feature. On macOS continue with the following commands.
+Linux results are in $build/host (`loco`, `sudoloco-agent`, `sudoloco-pam`). The existing scripts/install.sh runs this Casket host build before installation. Use scripts/install.sh --dry-run to review the steps. DEADBOLT=1 adds the optional agent feature. On macOS continue with the following commands.
 
 ```sh
 scripts/package-mac.sh "$build"

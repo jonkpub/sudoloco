@@ -16,7 +16,7 @@ import {
 } from "./http.ts";
 
 /**
- * sudo-touch control & history plane.
+ * Sudoloco control & history plane.
  *
  * SECURITY INVARIANT: there are no approval, denial, authentication, or
  * vault endpoints on this Worker — by design, not by omission. `sudo`
@@ -24,17 +24,17 @@ import {
  * the iroh P2P plane between paired NodeIDs. This plane exclusively:
  *   • serves the static PWA,
  *   • stores/relays opaque E2EE envelopes (audit, notifications, rules),
- *   • stores/serves opaque encrypted screenshots in R2,
  *   • relays metadata-only P2P transfer offers (the bytes move over iroh),
  *   • fans out blind Web Push wakeups.
+ *
+ * Screenshots travel strictly over the iroh P2P plane; this Worker has no
+ * screenshot routes, storage, or object-store bindings.
  */
 
 export { PushRateLimitDO, UserHubDO };
 
 const DEFAULT_HUB = "primary";
 const MAX_JSON_BODY = 256 * 1024; // 256 KiB for envelope-carrying JSON
-const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024; // 8 MiB encrypted WebP/JPEG
-const R2_KEY_PATTERN = /^screenshots\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\.enc$/;
 
 // These credentials authorize relay operations only. They never decide sudo.
 // Both bindings may be parallel JSON maps of stable account IDs to relay
@@ -51,8 +51,8 @@ function accountFor(request: Request, url: URL, env: Env): string | null {
   const seen = new Set<string>();
   let account: string | null = null;
   try {
-    const hosts = parse(env.SUDO_TOUCH_HOST_TOKEN);
-    const phones = parse(env.SUDO_TOUCH_PHONE_TOKEN);
+    const hosts = parse(env.SUDOLOCO_HOST_TOKEN);
+    const phones = parse(env.SUDOLOCO_PHONE_TOKEN);
     if (Object.keys(hosts).length !== Object.keys(phones).length) return null;
     for (const [id, host] of Object.entries(hosts)) {
       if (!isOpaqueId(id, 64) || !Object.hasOwn(phones, id)) return null;
@@ -225,7 +225,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         decision: "string",
         encrypted_blob: "string",
       },
-      { screenshot_key: "nullableString", push: "boolean" },
+      { push: "boolean" },
     );
     if (!check.ok) return check.response;
     const { host_id, seq, prev_hash, hash, decision, encrypted_blob } = check.value;
@@ -238,14 +238,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
     if (!isDecisionLabel(decision)) return jsonError(400, "invalid_decision");
     if (encrypted_blob.length > MAX_JSON_BODY) return jsonError(413, "payload_too_large");
-
-    let screenshot_key: string | null = null;
-    if (check.value.screenshot_key != null) {
-      if (!R2_KEY_PATTERN.test(check.value.screenshot_key)) {
-        return jsonError(400, "invalid_screenshot_key");
-      }
-      screenshot_key = check.value.screenshot_key;
-    }
     const push = check.value.push ?? true;
 
     const result = await stub.appendAudit({
@@ -255,7 +247,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       hash,
       decision,
       encrypted_blob,
-      screenshot_key,
       push,
     });
     if (!result.ok) {
@@ -337,33 +328,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json(result);
   }
 
-  // -- Screenshots (opaque encrypted bytes in R2) --------------------------
-  const screenshotMatch = pathname.match(/^\/api\/screenshots\/([A-Za-z0-9_-]{1,64})\/([A-Za-z0-9_-]{1,64})$/);
-  if (screenshotMatch) {
-    const [, hostId, id] = screenshotMatch as unknown as [string, string, string];
-    if (method === "PUT") {
-      const declared = Number(request.headers.get("Content-Length") ?? "0");
-      if (Number.isFinite(declared) && declared > MAX_SCREENSHOT_BYTES) {
-        return jsonError(413, "payload_too_large");
-      }
-      const data = await request.arrayBuffer();
-      if (data.byteLength > MAX_SCREENSHOT_BYTES) return jsonError(413, "payload_too_large");
-      if (data.byteLength === 0) return jsonError(400, "empty_body");
-      const ttl = intParam(url, "ttl", 1, 3600, 300);
-      const result = await stub.putScreenshot({ host_id: hostId, id, data, ttl_seconds: ttl });
-      return json(result);
-    }
-    if (method === "GET") {
-      const result = await stub.getScreenshot(hostId, id);
-      if (!result) return jsonError(404, "screenshot_not_found");
-      return new Response(result.data, {
-        status: 200,
-        headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
-      });
-    }
-    return jsonError(405, "method_not_allowed");
-  }
-
   // -- Blind Web Push -------------------------------------------------------
   if (pathname === "/api/push/subscribe" && method === "POST") {
     const body = await readJsonObject(request, MAX_JSON_BODY);
@@ -411,6 +375,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   // Unknown /api/* — includes, permanently, /api/approve, /api/deny,
-  // /api/auth/*, and /api/vault/*.
+  // /api/auth/*, /api/vault/*, and /api/screenshots/* (iroh P2P only).
   return jsonError(404, "not_found");
 }

@@ -22,7 +22,7 @@ use base64::Engine;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
-use sudo_touch_protocol::IrohMessage;
+use sudoloco_protocol::IrohMessage;
 
 pub const FLAG_UP: u8 = 0x01; // user present
 pub const FLAG_UV: u8 = 0x04; // user verified (biometric / PIN)
@@ -371,8 +371,8 @@ mod tests {
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::SigningKey;
 
-    const RP_ID: &str = "sudo-touch.example.workers.dev";
-    const ORIGIN: &str = "https://sudo-touch.example.workers.dev";
+    const RP_ID: &str = "sudoloco.example.workers.dev";
+    const ORIGIN: &str = "https://sudoloco.example.workers.dev";
 
     fn b64url_encode_nopad(bytes: &[u8]) -> String {
         let s = B64.encode(bytes);
