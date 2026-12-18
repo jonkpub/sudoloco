@@ -189,13 +189,13 @@ enum Icons {
     filter.setValue(Data(payload.utf8), forKey: "inputMessage")
     filter.setValue("L", forKey: "inputCorrectionLevel")
     guard let code = filter.outputImage else { return nil }
-    let scale: CGFloat = 8
+    let scale: CGFloat = 10
     let qr = code.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-    let quiet: CGFloat = 4 * scale
+    let quiet: CGFloat = 1.5 * scale
     let canvas = CIImage(color: .white).cropped(to: qr.extent.insetBy(dx: -quiet, dy: -quiet))
     guard let cg = CIContext().createCGImage(qr.composited(over: canvas), from: canvas.extent)
     else { return nil }
-    return NSImage(cgImage: cg, size: NSSize(width: 224, height: 224))
+    return NSImage(cgImage: cg, size: NSSize(width: 240, height: 240))
   }
 }
 
@@ -280,7 +280,7 @@ final class InlinePairingView: NSView {
   }
 }
 
-final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, NSPopoverDelegate {
   var item: NSStatusItem?
   let menu = NSMenu()
   var signals = [DispatchSourceSignal]()
@@ -296,6 +296,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var popoverQRError = ""
   var popoverCopiedFlash = false
   var popoverBiometricStatus = ""
+  var handoffActivity: NSUserActivity?
 
   static func detectBiometrics() -> (available: Bool, label: String) {
     let ctx = LAContext()
@@ -398,6 +399,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   func setupPopover() {
     popover.behavior = .transient
     popover.animates = true
+    popover.delegate = self
     popover.contentViewController = popoverVC
 
     popoverVC.callbacks = PopoverCallbacks(
@@ -470,6 +472,13 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
           self?.popoverCopiedFlash = false
           self?.syncPopoverModel()
         }
+      },
+      onShareQR: { [weak self] anchor in
+        guard let self, let pairing = self.pendingPairing else { return }
+        let shareItem: Any =
+          (pairing.url.flatMap { URL(string: $0) }) ?? URL(string: pairing.payload) ?? pairing.payload
+        let picker = NSSharingServicePicker(items: [shareItem])
+        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
       },
       onCopyNode: { [weak self] in self?.copyNode() },
       onRequestAccess: { [weak self] in self?.access() },
@@ -547,9 +556,28 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
         popoverVC.callbacks.onEnsureQR?(false)
       }
       syncPopoverModel(autoShowQR: true)
+      startHandoffForPWA()
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
       NSApp.activate(ignoringOtherApps: true)
     }
+  }
+  func popoverDidClose(_ notification: Notification) {
+    handoffActivity?.invalidate()
+    handoffActivity = nil
+  }
+  private func startHandoffForPWA() {
+    handoffActivity?.invalidate()
+    handoffActivity = nil
+    let raw =
+      (host.status["worker_url"] as? String)
+      ?? (host.status["webauthn_rp_id"] as? String).map { "https://\($0)" }
+    guard let raw, let url = URL(string: raw), url.scheme == "https" else { return }
+    let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+    activity.title = "Open SudoLoco Web App"
+    activity.webpageURL = url
+    activity.isEligibleForHandoff = true
+    activity.becomeCurrent()
+    handoffActivity = activity
   }
   @objc func configure() {
     let a = NSAlert()

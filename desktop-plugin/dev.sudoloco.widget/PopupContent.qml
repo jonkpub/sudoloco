@@ -318,8 +318,8 @@ Column {
 
       // 4-corner scanner bracket frame + rounded white QR container
       Item {
-        width: Style.space(188)
-        height: Style.space(188)
+        width: Style.space(244)
+        height: Style.space(244)
         anchors.horizontalCenter: parent.horizontalCenter
 
         Canvas {
@@ -372,17 +372,17 @@ Column {
         }
 
         Rectangle {
-          width: Style.space(162)
-          height: Style.space(162)
+          width: Style.space(226)
+          height: Style.space(226)
           anchors.centerIn: parent
-          radius: Style.space(12)
+          radius: Style.space(10)
           color: "#ffffff"
           clip: true
 
           Image {
             id: qrImage
             anchors.fill: parent
-            anchors.margins: Style.space(6)
+            anchors.margins: Style.space(3)
             fillMode: Image.PreserveAspectFit
             cache: false
             asynchronous: false

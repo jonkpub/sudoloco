@@ -31,6 +31,7 @@ struct PopoverCallbacks {
   var onToggleLogin: (() -> Void)?
   var onEnsureQR: ((Bool) -> Void)?
   var onCopyQR: (() -> Void)?
+  var onShareQR: ((NSView) -> Void)?
   var onCopyNode: (() -> Void)?
   var onRequestAccess: (() -> Void)?
   var onRequestScreen: (() -> Void)?
@@ -106,14 +107,14 @@ private final class QRBracketFrameView: NSView {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      widthAnchor.constraint(equalToConstant: 186),
-      heightAnchor.constraint(equalToConstant: 186),
+      widthAnchor.constraint(equalToConstant: 244),
+      heightAnchor.constraint(equalToConstant: 244),
     ])
 
     whiteBox.translatesAutoresizingMaskIntoConstraints = false
     whiteBox.wantsLayer = true
     whiteBox.layer?.backgroundColor = NSColor.white.cgColor
-    whiteBox.layer?.cornerRadius = 12
+    whiteBox.layer?.cornerRadius = 10
     whiteBox.layer?.masksToBounds = true
     addSubview(whiteBox)
 
@@ -125,12 +126,12 @@ private final class QRBracketFrameView: NSView {
     NSLayoutConstraint.activate([
       whiteBox.centerXAnchor.constraint(equalTo: centerXAnchor),
       whiteBox.centerYAnchor.constraint(equalTo: centerYAnchor),
-      whiteBox.widthAnchor.constraint(equalToConstant: 162),
-      whiteBox.heightAnchor.constraint(equalToConstant: 162),
-      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 10),
-      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -10),
-      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 10),
-      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -10),
+      whiteBox.widthAnchor.constraint(equalToConstant: 226),
+      whiteBox.heightAnchor.constraint(equalToConstant: 226),
+      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 4),
+      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -4),
+      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 4),
+      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -4),
     ])
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -314,6 +315,7 @@ final class PopoverViewController: NSViewController {
   private let qrCard = CardView()
   private let qrFrame = QRBracketFrameView()
   private let qrCaption = NSTextField(labelWithString: "")
+  private let shareQRButton = NSButton(title: "Send", target: nil, action: nil)
   private let copyQRButton = NSButton(title: "Copy Link", target: nil, action: nil)
   private let rotateQRButton = NSButton(title: "Rotate QR", target: nil, action: nil)
 
@@ -505,6 +507,15 @@ final class PopoverViewController: NSViewController {
     qrCaption.textColor = .secondaryLabelColor
     qrCaption.alignment = .center
 
+    shareQRButton.bezelStyle = .rounded
+    shareQRButton.controlSize = .small
+    shareQRButton.image = NSImage(
+      systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Send to iPhone")
+    shareQRButton.imagePosition = .imageLeading
+    shareQRButton.toolTip = "Send pairing link to iPhone via AirDrop or Messages"
+    shareQRButton.target = self
+    shareQRButton.action = #selector(shareQRClicked)
+
     copyQRButton.bezelStyle = .rounded
     copyQRButton.controlSize = .small
     copyQRButton.target = self
@@ -515,24 +526,24 @@ final class PopoverViewController: NSViewController {
     rotateQRButton.target = self
     rotateQRButton.action = #selector(rotateQRClicked)
 
-    let buttons = NSStackView(views: [copyQRButton, rotateQRButton])
+    let buttons = NSStackView(views: [shareQRButton, copyQRButton, rotateQRButton])
     buttons.orientation = .horizontal
-    buttons.spacing = 8
+    buttons.spacing = 6
 
     let stack = NSStackView(views: [title, subtitle, qrFrame, qrCaption, buttons])
     stack.orientation = .vertical
     stack.alignment = .centerX
-    stack.spacing = 8
-    stack.setCustomSpacing(3, after: title)
-    stack.setCustomSpacing(12, after: subtitle)
+    stack.spacing = 7
+    stack.setCustomSpacing(2, after: title)
+    stack.setCustomSpacing(10, after: subtitle)
     stack.translatesAutoresizingMaskIntoConstraints = false
     qrCard.addSubview(stack)
 
     NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: qrCard.topAnchor, constant: 14),
-      stack.bottomAnchor.constraint(equalTo: qrCard.bottomAnchor, constant: -12),
-      stack.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 12),
-      stack.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -12),
+      stack.topAnchor.constraint(equalTo: qrCard.topAnchor, constant: 12),
+      stack.bottomAnchor.constraint(equalTo: qrCard.bottomAnchor, constant: -10),
+      stack.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 10),
+      stack.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -10),
     ])
 
     rootStack.addArrangedSubview(qrCard)
@@ -836,6 +847,7 @@ final class PopoverViewController: NSViewController {
       }
       copyQRButton.title = state.copiedFlash ? "Copied!" : "Copy Link"
       copyQRButton.isEnabled = state.qrImage != nil
+      shareQRButton.isEnabled = state.qrImage != nil
     }
 
     // Controls
@@ -888,6 +900,7 @@ final class PopoverViewController: NSViewController {
     }
   }
   @objc private func copyQRClicked() { callbacks.onCopyQR?() }
+  @objc private func shareQRClicked() { callbacks.onShareQR?(shareQRButton) }
   @objc private func rotateQRClicked() { callbacks.onEnsureQR?(true) }
   @objc private func accessClicked() { callbacks.onRequestAccess?() }
   @objc private func screenClicked() { callbacks.onRequestScreen?() }
