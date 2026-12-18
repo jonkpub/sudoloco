@@ -427,7 +427,11 @@ test("QR scanner cancel and reduced-motion dismissal release the camera cleanly"
     const pending = ctx.locoBridge.scanQrCode();
     if (cancel) {
       for (let i = 0; i < 5; i++) await settle();
-      created[4].onclick(); // Cancel Scan button
+      const cancelBtn = created.find(
+        (el) => el.tagName === "button" && /Cancel/i.test(el.textContent || "")
+      );
+      assert.ok(cancelBtn && typeof cancelBtn.onclick === "function");
+      cancelBtn.onclick(); // Cancel Scan button
       await assert.rejects(pending, /Scan cancelled/);
     } else {
       assert.equal(await pending, "pairing-link");

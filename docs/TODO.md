@@ -1,30 +1,47 @@
-# SudoLoco UX & Polish Roadmap (TODO)
+# SudoLoco UX & Launch Roadmap (TODO)
 
-Tracked follow-up items captured during physical device testing and launch prep.
+Tracked items captured during physical device testing, desktop onboarding polish, and launch prep.
 
-## Pairing & Onboarding Experience
+## Completed — Pairing, Onboarding & Cross-Platform UX
 
 - [x] **Liquor-pouring connecting animation during pairing**:
-  Add a themed liquor-pouring animation in the pairing sheet while the phone waits to connect and complete the iroh/passkey handshake after scanning a QR code (respecting `prefers-reduced-motion`). *(Implemented in `crates/app/src/ui/pour.rs` + `ui.rs`.)*
-
-- [x] **Smooth QR camera dismiss transition**:
-  Fix the jerky animation when closing the QR scanner camera view back down into the pairing/connecting sheet right after a QR scan succeeds — use a clean eased/spring collapse without a layout jump (respecting `prefers-reduced-motion`). *(Implemented via `dismissScanOverlay()` in `crates/app/web/bridge.js`.)*
-
+  Themed tequila-pouring animation in the pairing sheet while waiting for the iroh/passkey handshake (`crates/app/src/ui/pour.rs` + `ui.rs`, respecting `prefers-reduced-motion`).
+- [x] **Smooth QR camera dismiss, 1080p autofocus, tap-to-focus & flashlight toggle**:
+  Eased camera overlay dismiss (`dismissScanOverlay()`), 1080p continuous autofocus, tap-to-focus gold ring, conditional torch toggle, and clean iOS camera error copy (`crates/app/web/bridge.js`).
 - [x] **Mascot login wink & mouth-curl animation polish**:
-  Fix the mascot wink animation on app login/open so it always plays cleanly to completion (never stalling partway through in an awkward state) and rework the corner-of-mouth curl paired with the wink so the expression looks natural. *(Implemented in `crates/app/web/index.html`.)*
-
-- [x] **Onboarding welcome & next-steps push notifications**:
-  Right after the user enables push notifications during setup, fire a welcome push notification (confirming end-to-end delivery immediately) followed by a brief "what to do next" notification/guide. *(Implemented in `crates/app/web/bridge.js` + `sw.js`.)*
-
-- [x] **Remove optional `SCREENSHOTS_R2` Worker bucket**:
-  Live context screenshots already travel directly over the E2EE iroh P2P lane (`ContextFetch`/`ContextBlob`); removed the optional R2 bucket (`SCREENSHOTS_R2`) used only for offline audit-history screenshots to simplify Worker bindings.
-
+  Smooth, natural wink + smile animation in `crates/app/web/index.html`.
+- [x] **Onboarding welcome & next-steps notifications + actionable Activity feed cards**:
+  Welcome & next-steps push notifications (`bridge.js` + `sw.js`) plus wrapped, actionable **Welcome to SudoLoco** and **Next steps** Activity feed cards with **Quick Shell**, **Live Peek**, and **Enable Alerts** actions (`crates/app/src/state.rs` + `ui.rs`).
+- [x] **Remove optional `SCREENSHOTS_R2` Worker bucket & rebrand Worker to `sudoloco-hub`**:
+  Deleted `sudo-touch-screenshots` R2 bucket and legacy `sudo-touch-hub` Worker; live Worker deployed at `https://sudoloco-hub.newbpwn.workers.dev` with zero R2 bindings.
 - [x] **`loco` CLI binary (`sudo loco pair` / `loco pair`)**:
-  Use `loco` directly as the canonical daemon binary (no legacy `sudoloco`/`loco` symlink shims) and make `loco pair` automatically detect whether the daemon is already running so users only need one memorable command (`loco pair` for user installs, `sudo loco pair` for system PAM installs). *(Implemented in `crates/daemon/src/main.rs` + `scripts/install.sh`.)*
+  Canonical `loco` binary with zero legacy symlinks and automatic live-daemon detection (`crates/daemon/src/main.rs` + `scripts/install.sh`).
+- [x] **macOS native AppKit `NSPopover` menu-bar app (`macos/`)**:
+  - Canonical 24×24 Papi Sombrero top-bar icon + live pending notification badge count beside Papi.
+  - 1-click inline `WelcomeSetupCard` (Quick Start SudoLoco Cloud + collapsible custom domain).
+  - Full-width SudoLoco styled QR codes (Papi / 🌮 / 🥃 / 🌶️, `CIDetector` 4/4 verified in `--self-test`), AirDrop/Messages **Send**, and Apple Handoff.
+  - Inline animated green **Confirm** / red **Deny** pairing approval card (`pending_pair.json`).
+  - Multimodal inline macOS setup cards that collapse cleanly, lift off above the dropdown (`.popUpMenu + 2`), track System Settings live at 30 fps, offer physical `AppIcon.icns` drag-and-drop pickup, and celebrate with a felt-emerald green spring `✓` + slide-away on grant.
+  - Rootless System PAM / Remote `sudo` auto-detection, bundled `System/` resources, 1-click **Send Test Alert** & **Test sudo**, Touch ID hardware detection, `⌘R`/`⌘Q` shortcuts, and macOS **Quit & Reopen** profile/token resilience.
+- [x] **Linux Omarchy desktop widget parity (`desktop-plugin/dev.sudoloco.widget/`)**:
+  - Canonical `PapiMark.qml` top-bar & header icon, matching 3-card Control-Center layout, warm gold QR brackets + obsidian-gold Papi medallion, `fprintd` / D-Bus adaptive fingerprint detection, headless Unix `confirm_pairing_via_gui_file()`, inline Confirm/Deny card, and systemd/PAM/`grim`/`wl-copy`/`notify-send` auto-detection with 1-click **Start Agent** & **Send Test Alert**.
+- [x] **iPhone PWA deep-link, push-status & empty-state polish**:
+  Unblocked AirDrop/Camera `#/pair?...` deep links on Step 1, auto-detected iOS push `denied` / `needs-homescreen` states with 2-tap fix + **Re-check**, Step 4 `"Enabling…"` loading + auto-close, Step 3 rescan escape hatch, and empty-feed **Pair a computer** CTA.
 
-- [x] **Terminal + GUI top-bar QR pairing flow (macOS done; Linux tray icon polish pending)**:
-  Support generating pairing QR codes from both the terminal (`loco pair` / `loco qr`) and a desktop GUI:
-  - Show the SudoLoco icon in the macOS top menu bar (`macos/main.swift` monochrome sombrero mark; Linux tray still uses Nerd Font glyphs).
-  - During initial setup, show a small onboarding popup walking through pairing (pointing to the top-bar icon).
-  - Clicking the top-bar icon opens a quick dropdown menu with general info, settings, and a **Pair** button (two playing cards icon).
-  - Clicking **Pair** renders the single-use QR code inline inside the dropdown, and once paired it automatically disappears / transitions to showing the connected devices list.
+---
+
+## Remaining Launch Blockers
+
+### Live End-to-End Verification
+- [ ] **macOS System PAM (`sudo`) live end-to-end test**:
+  Run `sudo bash install-system.sh install <domain> --worker` + `enable-pam` on macOS, then click **Test sudo** (`sudo -k true`) to verify real Terminal `sudo` → Face ID approval end-to-end.
+- [ ] **Linux live daemon & Omarchy widget verification (`vorps@fin`)**:
+  Install & start `sudoloco.service`, `sudoloco-agent.service`, and `/etc/pam.d/sudo` on `vorps@fin` and visually verify the upgraded `PopupContent.qml` widget + inline `pending_pair.json` Confirm/Deny flow.
+
+### Release & Distribution
+- [ ] **Apple Developer ID code signing & notarization (`macos/`)**:
+  Sign `SudoLoco.app` and `SudoLoco.pkg` with Developer ID Application + Installer certificates and notarize via `xcrun notarytool` (`scripts/package-mac.sh`) so external users avoid Gatekeeper quarantine, repeated Firewall prompts, and TCC permission resets.
+- [ ] **Production custom domain cutover**:
+  Attach the canonical custom domain (e.g. `app.sudoloco.dev`) to `sudoloco-hub` on Cloudflare Workers and update the Quick Start default in `macos/Popover.swift` and `docs/`.
+- [ ] **Native iOS app signing & Universal Links (`ios/`, optional if launching PWA-first)**:
+  Configure Apple Developer Team provisioning, TestFlight/App Store signing, and `apple-app-site-association` for Universal Links.
