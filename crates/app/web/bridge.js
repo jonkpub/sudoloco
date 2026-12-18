@@ -13,6 +13,45 @@
 // Cloudflare: approvals and vault RPCs go straight back over the iroh stream.
 
 (() => {
+  // Apple WebKit / CFNetwork rejects TLS SNI hostnames with a trailing FQDN dot
+  // (e.g. `use1-1.relay.n0.iroh.link.` from iroh N0 defaults and pkarr DNS).
+  // Strip only the trailing dot on https:/wss: hostnames before calling native APIs.
+  function normalizeFqdnUrl(input) {
+    try {
+      const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : null;
+      if (!raw) return input;
+      const u = new URL(raw);
+      if ((u.protocol === 'https:' || u.protocol === 'wss:') && u.hostname.endsWith('.')) {
+        u.hostname = u.hostname.slice(0, -1);
+        return typeof input === 'string' ? u.href : u;
+      }
+    } catch {}
+    return input;
+  }
+  if (typeof globalThis.WebSocket === 'function') {
+    const NativeWebSocket = globalThis.WebSocket;
+    globalThis.WebSocket = class NormalizedWebSocket extends NativeWebSocket {
+      constructor(url, protocols) {
+        const normalized = normalizeFqdnUrl(url);
+        if (protocols === undefined) super(normalized);
+        else super(normalized, protocols);
+      }
+    };
+  }
+  if (typeof globalThis.fetch === 'function') {
+    const nativeFetch = globalThis.fetch.bind(globalThis);
+    globalThis.fetch = (input, init) => {
+      if (typeof input === 'string' || input instanceof URL) {
+        return nativeFetch(normalizeFqdnUrl(input), init);
+      }
+      if (typeof Request === 'function' && input instanceof Request) {
+        const normalized = normalizeFqdnUrl(input.url);
+        if (normalized !== input.url) return nativeFetch(new Request(normalized, input), init);
+      }
+      return nativeFetch(input, init);
+    };
+  }
+
   const b64 = {
     enc: (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
       .replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, ''),

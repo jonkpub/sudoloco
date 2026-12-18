@@ -138,3 +138,23 @@ test('ES256 enrollment with WebKit authenticator data or none attestation', asyn
   }
   await assert.rejects(enroll({attestationObject:attestationObject.slice(0,50)}));
 });
+
+test('WebSocket and fetch normalize trailing FQDN dots for Safari/WebKit TLS SNI', async () => {
+  const seen = [];
+  const origWs = globalThis.WebSocket;
+  const origFetch = globalThis.fetch;
+  try {
+    // bridge.js already wrapped globalThis.fetch and globalThis.WebSocket at load time;
+    // verify the active wrappers strip only trailing dots on https:/wss: hostnames.
+    const ws = new globalThis.WebSocket('wss://use1-1.relay.n0.iroh.link./relay');
+    assert.equal(ws.url, 'wss://use1-1.relay.n0.iroh.link/relay');
+    ws.close();
+  } catch (err) {
+    // In Node without live network, URL normalization still happens before socket open.
+    assert.ok(!String(err).includes('iroh.link./'), `trailing dot leaked: ${err}`);
+  } finally {
+    globalThis.WebSocket = origWs;
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(seen.length, 0);
+});

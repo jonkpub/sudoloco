@@ -41,15 +41,28 @@ pub fn pairing_confirmation(
     }
 }
 
-/// Require an independent confirmation on the host's controlling terminal.
-/// A service without a controlling TTY fails closed instead of treating the
-/// bearer token as sufficient enrollment authority.
+/// Require an independent confirmation on the host's controlling terminal,
+/// or on macOS when running as a background LaunchAgent without a TTY, via a
+/// native local confirmation dialog. Fails closed if neither is available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
-    let mut tty = std::fs::OpenOptions::new()
+    let tty_result = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open("/dev/tty")
-        .context("opening controlling terminal for pairing confirmation")?;
+        .open("/dev/tty");
+
+    let mut tty = match tty_result {
+        Ok(tty) => tty,
+        Err(_tty_err) => {
+            #[cfg(target_os = "macos")]
+            {
+                return confirm_pairing_on_macos_dialog(candidate);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err(_tty_err).context("opening controlling terminal for pairing confirmation");
+            }
+        }
+    };
 
     writeln!(tty, "\n=== sudo-touch pairing confirmation required ===")?;
     writeln!(
@@ -82,6 +95,27 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     let mut entered = String::new();
     BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
     Ok(entered.trim() == candidate.fingerprint)
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_pairing_on_macos_dialog(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
+    let message = format!(
+        "A device is requesting to pair with this Mac.\n\nPeer NodeID: {}…\nKey SHA-256: {}…\nFingerprint: {}\n\nOnly authorize if you just scanned the QR code on your phone.",
+        &candidate.peer_node_id[..candidate.peer_node_id.len().min(16)],
+        &candidate.public_key_sha256[..candidate.public_key_sha256.len().min(16)],
+        candidate.fingerprint,
+    );
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg("on run argv\nset msg to item 1 of argv\nset res to display dialog msg with title \"SudoLoco Pairing Confirmation\" buttons {\"Reject\", \"Authorize Device\"} default button \"Reject\" cancel button \"Reject\" giving up after 55\nif gave up of res then return \"timeout\"\nreturn button returned of res\nend run")
+        .arg("--")
+        .arg(&message)
+        .output()
+        .context("launching macOS pairing confirmation dialog")?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "Authorize Device")
 }
 
 /// Everything a device needs to pair with this host.

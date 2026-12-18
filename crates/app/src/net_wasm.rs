@@ -1400,7 +1400,7 @@ async fn enroll(app: &rune::AppHandle<App>, info: crate::state::ParsedPairing, s
         biased;
         result = request(&conn, &msg) => result.map_err(|_| "No confirmation. Scan a fresh QR code.")?,
         _ = &mut cancelled => return Err("Stopped waiting. Check the host and scan a fresh QR code.".into()),
-        _ = bridge::sleep(12000.) => return Err("Pairing timed out. Scan a fresh QR code.".into()),
+        _ = bridge::sleep(60000.) => return Err("Pairing timed out. Scan a fresh QR code.".into()),
     };
     let Some(IrohMessage::PairAck { hostname, .. }) = response else {
         return Err("Host rejected pairing. Scan a fresh QR code.".into());

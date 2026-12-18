@@ -5,8 +5,8 @@ Use a separate v2 host or VM with a working fallback login. Keep the existing pr
 
 | Check | Expected result | Device result |
 | --- | --- | --- |
-| HTTPS and launch | Safari trusts the certificate. Home Screen launch shows setup without sample approvals. | Pending |
-| Pairing | Scan or paste a new host code, compare identity and register a passkey. The host shows the device with passkey enrollment. | Pending |
+| HTTPS and launch | Safari trusts the certificate. Home Screen launch shows setup without sample approvals. | Verified on physical iPhone 15 over private Tailscale HTTPS (`sudoloco-9be1f4042554ec66`, no Design Lab banner); public non-VPN origin still pending |
+| Pairing | Scan or paste a new host code, compare identity and register a passkey. The host shows the device with passkey enrollment. | Verified on physical iPhone 15: live camera QR scan, Face ID passkey creation, native macOS host confirmation dialog, and live iroh relay connection (`• sudoLoco Mac Test`, `Remote sudo disarmed`, `Passkeys` enrolled on host) |
 | Reopen | Fully close and reopen the app. The same host reconnects without another registration. | Pending |
 | Multiple devices | Pair a second host. Check simultaneous requests and confirm Review opens the matching device. Disconnect one and verify the other stays live. | Pending |
 | Activity | Forward a harmless alert, background the app and reopen. Check that the source and decision appear once without manual host selection. | Pending |

@@ -290,6 +290,14 @@
       "scope": "iOS 27.2 Simulator (iPhone 18 Pro) · SudoLocoPreview.app + Mobile Safari",
       "evidence": "Booted iPhone 18 Pro (iOS 27.2) Simulator. Launched SudoLocoPreview.app (dev.sudoloco.preview) and visually verified Rune GPU rendering in light and dark appearances with clean safe-area insets. Loaded the release Web PWA in Simulator Mobile Safari (http://127.0.0.1:18765/) and verified dynamic light/dark theme switching and the Step 1 of 4 Add to Home Screen onboarding sheet above Safari bottom chrome. Simulator verification is recorded separately from physical iPhone verification.",
       "accept": "Physical iPhone launch, real camera QR scan and real Face ID passkey verification remain pending on hardware."
+    },
+    {
+      "id": "physical-iphone-pairing",
+      "title": "Physical iPhone 15 Home Screen PWA QR pairing, Face ID passkey & live iroh relay",
+      "state": "verified",
+      "scope": "Physical iPhone 15 · iOS Home Screen PWA (sudoloco-9be1f4042554ec66) · macOS isolated sudo-touchd test host",
+      "evidence": "Fixed two real hardware pairing blockers uncovered on physical iPhone 15: (1) Apple WebKit/CFNetwork rejected iroh N0 relay URLs with trailing FQDN dots (use1-1.relay.n0.iroh.link.) — normalized https:/wss: trailing dots in crates/app/web/bridge.js and verified in WebKit; (2) background LaunchAgent sudo-touchd had no /dev/tty for Codex Security pairing confirmation — added fail-closed macOS native confirmation dialog fallback (default Reject) in crates/daemon/src/pairing.rs and bumped PairAck confirmation wait to 60s in crates/app/src/net_wasm.rs. Verified end-to-end on physical iPhone 15: live camera QR scan, Face ID passkey creation, macOS confirmation dialog approval, green connected host pill (sudoLoco Mac Test), live disarmed state over QUIC-on-iroh-relay, and enrolled passkey confirmed in mac-test-host.sh status.",
+      "accept": "Non-VPN cross-network acceptance, live Cloudflare Worker Web Push delivery with private VAPID secrets, and full approval/denial cycle remain pending production Worker deploy."
     }
   ],
   "requirements": [
@@ -783,6 +791,18 @@
   ],
   "changes": [
     {
+      "id": "physical-iphone-pairing-fix",
+      "at": "2026-12-17T22:12:00-05:00",
+      "title": "Physical iPhone 15 pairing verified; fixed Safari iroh FQDN TLS & macOS host confirmation",
+      "note": "Fixed Safari/iOS WebKit trailing-dot TLS rejection on iroh N0 relay URLs (bridge.js), added fail-closed macOS native pairing confirmation dialog when no /dev/tty is attached (pairing.rs), extended PairAck confirmation wait to 60s (net_wasm.rs), logged UX pairing TODOs (docs/TODO.md), and verified live physical iPhone 15 QR scan + Face ID passkey enrollment + live iroh relay connection.",
+      "refs": [
+        "checks/physical-iphone-pairing",
+        "goals/FR-001",
+        "goals/FR-011",
+        "goals/FR-019"
+      ]
+    },
+    {
       "id": "mac-safari-ios-sim-check",
       "at": "2026-12-17T19:54:00-05:00",
       "title": "PR #12 opened; Safari/WebKit, Chromium & iOS 27.2 Simulator verification",
@@ -1012,5 +1032,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T19:54:20-05:00"
+  "publishedAt": "2026-12-17T22:12:07-05:00"
 }
