@@ -14,7 +14,7 @@ test('decrypt the outgoing aes128gcm wire body as an independent receiver', asyn
     body = Buffer.from(options.body);
     return new Response(null, {status:201});
   });
-  await sendWebPush('https://push.example/fixture', {
+  await sendWebPush('https://web.push.apple.com/fixture', {
     auth:auth.toString('base64url'),p256dh:pub.toString('base64url'),
   }, message, {
     publicKeyB64url:signing.publicKey.export({format:'der',type:'spki'}).subarray(-65).toString('base64url'),

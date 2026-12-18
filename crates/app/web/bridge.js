@@ -28,7 +28,7 @@
   function paintShell() {
     const dark = darkMode();
     document.documentElement.dataset.mode = dark ? 'dark' : 'light';
-    document.querySelector('meta[name=theme-color]').content = dark ? '#101115' : '#F2F2F7';
+    document.querySelector('meta[name=theme-color]').content = dark ? '#101115' : '#f7f5ef';
   }
   function setAppearance(mode) {
     localStorage.setItem('sl.appearance', mode);
@@ -1010,7 +1010,9 @@
       if (!document.hidden) noteReviewActivity();
     });
   }
-  const meshEntry = () => !!document.querySelector('meta[name="sudoloco-mesh"]') &&
+  const meshEntry = () => typeof document !== 'undefined' && typeof document.querySelector === 'function' &&
+    typeof window !== 'undefined' && typeof location !== 'undefined' &&
+    !!document.querySelector('meta[name="sudoloco-mesh"]') &&
     window.isSecureContext && window.top === window && location.pathname.startsWith('/app/');
   const credentialSlot = 'sl.device.credential.v1';
   const sessionSlot = 'sl.device.session.v1';

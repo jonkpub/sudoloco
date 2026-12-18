@@ -98,6 +98,7 @@ enum Cmd {
         rp_id: String,
     },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
+    #[allow(dead_code)]
     VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
     Ping,
 }

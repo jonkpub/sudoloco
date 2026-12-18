@@ -274,6 +274,22 @@
       "scope": "Linux (fin) · Rust 348/348 (0 warnings) · Hub 74/74 · Mesh+workerd 166/166",
       "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology link summaries into crates/app/src/tasks.rs (keyed Rune UI + headless tests) and crates/app/web/bridge.js; hardened browser/workspace-store.mjs with promise-queue serialization, revisioned copy-on-write blobs and manifest-first delete/purge (9/9); enforced fail-closed DoS bounds in streams.mjs, history.mjs and checkpoints.mjs (35/35); and completed cargo clippy --workspace --all-targets (0 errors) and full unsafe audit in docs/audit/clippy-audit.md. Final matrix: 588/588 tests passing, 0 warnings, Anomaly pins verified.",
       "accept": "Push wip/local-snapshot PR, deploy updated Workers to Cloudflare and complete physical iPhone pairing (FR-011)."
+    },
+    {
+      "id": "mac-browser-matrix",
+      "title": "Safari/WebKit + Chromium PWA, App Lock WebAuthn & Node bridge matrix",
+      "state": "verified",
+      "scope": "macOS · WebKit 2405 + Chromium 1259 · 15/15 Node script tests · 3/3 App Lock WebAuthn",
+      "evidence": "Built release wasm32 PWA (app_bg.wasm 24.8 MB raw / 9.1 MB gzip, wasm-bindgen 0.2.130). Fixed document.querySelector guard in crates/app/web/bridge.js, light/dark theme-color & color-scheme in index.html/bridge.js, VmResume dead_code warning in net_wasm.rs, and recognized push endpoint host in scripts/push-frame.test.mjs. Verified 15/15 Node script tests, 3/3 Chromium virtual-authenticator App Lock modes (standard, legacy, attestation-only), online/reload/offline + standalone (393x852, 852x393, 320x568) in both WebKit and Chromium, 8/8 light/dark/reduced-motion combinations, mesh /app/ staging (stage-mesh-phone.py), and Hub Worker cf deploy --dry-run (56.15 KiB / 48 assets).",
+      "accept": "Physical iPhone Home Screen standalone install, live camera QR scan, Face ID passkey enrollment and live Worker deploy with private secrets remain separate device/production checks."
+    },
+    {
+      "id": "ios-simulator-check",
+      "title": "iOS 27.2 Simulator (iPhone 18 Pro) native preview & Mobile Safari PWA",
+      "state": "verified",
+      "scope": "iOS 27.2 Simulator (iPhone 18 Pro) · SudoLocoPreview.app + Mobile Safari",
+      "evidence": "Booted iPhone 18 Pro (iOS 27.2) Simulator. Launched SudoLocoPreview.app (dev.sudoloco.preview) and visually verified Rune GPU rendering in light and dark appearances with clean safe-area insets. Loaded the release Web PWA in Simulator Mobile Safari (http://127.0.0.1:18765/) and verified dynamic light/dark theme switching and the Step 1 of 4 Add to Home Screen onboarding sheet above Safari bottom chrome. Simulator verification is recorded separately from physical iPhone verification.",
+      "accept": "Physical iPhone launch, real camera QR scan and real Face ID passkey verification remain pending on hardware."
     }
   ],
   "requirements": [
@@ -767,6 +783,20 @@
   ],
   "changes": [
     {
+      "id": "mac-safari-ios-sim-check",
+      "at": "2026-12-17T19:54:00-05:00",
+      "title": "PR #12 opened; Safari/WebKit, Chromium & iOS 27.2 Simulator verification",
+      "note": "Opened PR #12 (wip/local-snapshot -> master); fixed bridge.js Node guard, light/dark theme-color sync, net_wasm.rs wasm32 warning, and push-frame test endpoint; verified release PWA across WebKit (Safari), Chromium, App Lock WebAuthn, and iOS 27.2 Simulator (native SudoLocoPreview + Mobile Safari).",
+      "refs": [
+        "checks/wave7-final",
+        "goals/FR-021",
+        "goals/FR-027",
+        "goals/FR-032",
+        "goals/FR-033",
+        "goals/FR-035"
+      ]
+    },
+    {
       "id": "20261217-193135",
       "at": "2026-12-17T19:31:35-05:00",
       "title": "Wave 7 complete: Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit (588/588 passing)",
@@ -982,5 +1012,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T19:31:35-05:00"
+  "publishedAt": "2026-12-17T19:54:20-05:00"
 }
