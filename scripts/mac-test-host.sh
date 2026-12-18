@@ -12,14 +12,20 @@ mkdir -p "$home"
 export SUDO_TOUCH_DATA_DIR="$home" SUDO_TOUCH_HOSTNAME='sudoLoco Mac Test'
 export SUDO_TOUCH_SOCKET="$home/pam.sock" SUDO_TOUCH_AGENT_SOCKET="$home/agent.sock"
 export SUDO_TOUCH_DISARMED=1 SUDO_TOUCH_WORKER_URL=''
+hub_env="$HOME/.config/sudoloco/hub-secrets.env"
+if [[ -f "$hub_env" && ! -L "$hub_env" && -O "$hub_env" ]]; then
+  set -a; source "$hub_env"; set +a
+fi
 running() { launchctl list "$label" >/dev/null 2>&1; }
 case ${1:-} in
   start)
     if running; then echo "Already registered. Use status."; exit 0; fi
-    rp=$(tailscale status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["BackendState"]=="Running"; print(d["Self"]["DNSName"].rstrip("."))')
-    [[ "$rp" == *.ts.net ]] || exit 1
-    if [[ -f "$home/rp" && $(cat "$home/rp") != "$rp" ]]; then
-      echo 'The preview hostname changed. Check the installed PWA first.' >&2; exit 1
+    if [[ -n "${SUDO_TOUCH_WORKER_URL:-}" ]]; then
+      rp=$(python3 -c 'import os,urllib.parse; print(urllib.parse.urlparse(os.environ["SUDO_TOUCH_WORKER_URL"]).hostname or "")')
+      [[ -n "$rp" ]] || exit 1
+    else
+      rp=$(tailscale status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["BackendState"]=="Running"; print(d["Self"]["DNSName"].rstrip("."))')
+      [[ "$rp" == *.ts.net ]] || exit 1
     fi
     printf '%s\n' "$rp" > "$home/rp"
     export SUDO_TOUCH_RP_ID="$rp"
@@ -54,8 +60,8 @@ print("sudoLoco Mac Test\nConfirm host "+d["iroh_node_id"][:12]+"…")' >"$home/
     export SUDO_TOUCH_RP_ID="$(cat "$home/rp")"
     "$bin" status --json | python3 -c 'import sys,json
 d=json.load(sys.stdin)
-assert d["disarmed"] and not d["worker_url"]
-print("Approvals disabled. Pairing pending:", d["active_pairing"])
+assert d["disarmed"]
+print("Approvals disabled. Worker configured:", bool(d["worker_url"]), "Pairing pending:", d["active_pairing"])
 print("Paired devices:",len(d["paired_peers"]),"Passkeys:",sum(p["webauthn_enrolled"] for p in d["paired_peers"]))'
     ;;
   stop)

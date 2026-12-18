@@ -298,6 +298,14 @@
       "scope": "Physical iPhone 15 · iOS Home Screen PWA (sudoloco-9be1f4042554ec66) · macOS isolated sudo-touchd test host",
       "evidence": "Fixed two real hardware pairing blockers uncovered on physical iPhone 15: (1) Apple WebKit/CFNetwork rejected iroh N0 relay URLs with trailing FQDN dots (use1-1.relay.n0.iroh.link.) — normalized https:/wss: trailing dots in crates/app/web/bridge.js and verified in WebKit; (2) background LaunchAgent sudo-touchd had no /dev/tty for Codex Security pairing confirmation — added fail-closed macOS native confirmation dialog fallback (default Reject) in crates/daemon/src/pairing.rs and bumped PairAck confirmation wait to 60s in crates/app/src/net_wasm.rs. Verified end-to-end on physical iPhone 15: live camera QR scan, Face ID passkey creation, macOS confirmation dialog approval, green connected host pill (sudoLoco Mac Test), live disarmed state over QUIC-on-iroh-relay, and enrolled passkey confirmed in mac-test-host.sh status.",
       "accept": "Non-VPN cross-network acceptance, live Cloudflare Worker Web Push delivery with private VAPID secrets, and full approval/denial cycle remain pending production Worker deploy."
+    },
+    {
+      "id": "physical-iphone-webpush",
+      "title": "Live Cloudflare Hub Worker deploy & physical iPhone 15 Apple Web Push delivery",
+      "state": "verified",
+      "scope": "Cloudflare Worker sudo-touch-hub · Physical iPhone 15 · Apple Web Push (RFC 8291 aes128gcm + VAPID)",
+      "evidence": "Deployed sudo-touch-hub to Cloudflare (UserHubDO, PushRateLimitDO, R2 sudo-touch-screenshots, 32 PWA assets sudoloco-9be1f4042554ec66, private ES256 VAPID & relay secrets). Wired Mac test host to Hub Worker (Worker configured: True). Physical iPhone 15 installed Home Screen PWA from Workers HTTPS origin, paired with Face ID + macOS host confirmation dialog, subscribed to Web Push, and received a live blind wake via POST /api/push/wake -> HTTP 200 {\"sent\":1,\"removed\":0,\"failed\":0}.",
+      "accept": "Full armed approval/denial cycle on an isolated host with fallback login remains separate acceptance."
     }
   ],
   "requirements": [
@@ -791,6 +799,18 @@
   ],
   "changes": [
     {
+      "id": "hub-deploy-and-live-webpush",
+      "at": "2026-12-17T22:23:00-05:00",
+      "title": "Deployed sudo-touch-hub and verified live Apple Web Push to physical iPhone 15",
+      "note": "Provisioned sudo-touch-screenshots R2 bucket, deployed sudo-touch-hub with private ES256 VAPID keys and relay tokens, updated scripts/mac-test-host.sh to load optional ~/.config/sudoloco/hub-secrets.env, and verified live physical iPhone 15 Web Push subscription + blind wake delivery (sent: 1, failed: 0).",
+      "refs": [
+        "checks/physical-iphone-webpush",
+        "goals/FR-001",
+        "goals/FR-011",
+        "goals/FR-019"
+      ]
+    },
+    {
       "id": "physical-iphone-pairing-fix",
       "at": "2026-12-17T22:12:00-05:00",
       "title": "Physical iPhone 15 pairing verified; fixed Safari iroh FQDN TLS & macOS host confirmation",
@@ -1032,5 +1052,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T22:12:07-05:00"
+  "publishedAt": "2026-12-17T22:23:23-05:00"
 }
