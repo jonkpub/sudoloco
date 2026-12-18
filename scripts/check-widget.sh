@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 export SUDO_TOUCH_DATA_DIR="$tmp/state" SUDO_TOUCH_HOSTNAME="test-box"
 export SUDO_TOUCH_WORKER_URL=https://pwa.example SUDO_TOUCH_RP_ID=pwa.example
 export XDG_STATE_HOME="$tmp/widget" PATH="$PWD/target/debug:$PATH"
-helper=desktop-plugin/jon.sudoloco/sudoloco-widget-helper.sh
+helper=desktop-plugin/dev.sudoloco.widget/sudoloco-widget-helper.sh
 test -x target/debug/sudo-touchd
 if [[ -x /usr/local/bin/sudo-touchd ]]; then
   echo "Use the test build in the isolated helper directory" >&2

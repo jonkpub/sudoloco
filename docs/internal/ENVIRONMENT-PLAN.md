@@ -1,6 +1,6 @@
 ## Assignment map for environments and sharing
 
-These are implementation tasks. See [the updated tracker](APP-AUDIT.md) for implementation status and [the environment API](../worker/ENVIRONMENTS.md) for provider requirements. The existing six-console UI, four-session agent cap and command-only edge endpoint are separate limits. A console tab must not be treated as ownership of a Linux environment.
+These are implementation tasks. See [the updated tracker](APP-AUDIT.md) for implementation status and [the environment API](../../worker/ENVIRONMENTS.md) for provider requirements. The existing six-console UI, four-session agent cap and command-only edge endpoint are separate limits. A console tab must not be treated as ownership of a Linux environment.
 
 | ID | Lead and dependency | First implementation | Independent verification |
 |---|---|---|---|

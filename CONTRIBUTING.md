@@ -19,15 +19,20 @@ Keep pull requests focused, small, and verifiable. Every change must preserve th
 
 | Path | Package / Role | Description |
 | --- | --- | --- |
+| `crates/` | Rust workspace | Shared Rust crates built through the root workspace and `Cargo.lock`. |
 | `crates/protocol` | `sudo-touch-protocol` | Canonical wire types, 3 `iroh` ALPN constants, `EncryptedEnvelope` (`AES-256-GCM`), and Ed25519 hash-chained `AuditRecord` verification. |
 | `crates/policy` | `sudo-touch-policy` | `#![forbid(unsafe_code)]` PsychoScript (`0.5.1`) sandbox with resource caps, `ForbiddenAutoAllow` enforcement, and `vm-gate` snapshot suspend/resume. |
 | `crates/pam-helper` | `sudo-touch-pam` | Minimal `pam_exec` client reading PAM env + `/proc` ancestor chain and querying `/run/sudo-touch/pam.sock` (`0600`). |
 | `crates/daemon` | `sudo-touchd` | Root authority daemon owning `pam.sock`, `agent.sock`, `/var/lib/sudo-touch/state.json`, WebAuthn verification, and the 3-ALPN `iroh` node. |
 | `crates/agent` | `sudo-touch-agent` | Unprivileged desktop session agent for D-Bus notification monitoring, Hyprland/`grim` context capture, Live Peek streaming, and optional `--features deadbolt-plugin`. |
 | `crates/app` | `sudo-touch-app` | Single-codebase **Rune** UI (`wasm32-unknown-unknown` PWA + native `headless_preview` binary) embedding `iroh` 1.7 WASM (`tls-ring`). |
-| `worker/` | Cloudflare Worker | Optional control & history plane (`UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind VAPID Web Push, R2 TTL purge, `/api/sandbox/check`). |
-| `desktop-plugin/` | `jon.sudoloco` | Optional Omarchy / Quickshell top-bar widget. |
-| `scripts/` | Shell tooling | `setup.sh`, `build-web.sh`, `install.sh`, `uninstall.sh`, and `verify.sh`. |
+| `worker/` | `sudo-touch-hub` Cloudflare Worker | Control & history plane (`UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind VAPID Web Push, R2 TTL purge, `/api/sandbox/check`, environments coordinator; see `worker/README.md` and `worker/ENVIRONMENTS.md`). |
+| `worker/mesh/` | `sudoloco-mesh` technical preview | Separate Cloudflare Worker package for workflow orchestration (`CoordinatorDO`, `TaskDO`, `NodeRegistryDO`), digest/transfer test fixtures, passkey-gated agent requests, and optional executor/machine services under `volumes/`; see `worker/mesh/README.md`. |
+| `ios/` | `sudoloco-ios-preview` | Rust workspace member plus Swift/Objective-C preview bridge, XcodeGen `project.yml`, and `build-preview.sh`; sample-data simulator/device preview with no live iroh, vault, push, or passkey integration. |
+| `macos/` | SudoLoco macOS app | Swift menu-bar host (`SudoLoco.app`), packaging via `bundle.sh`, optional root system host (`system-host`, `dev.sudoloco.host.plist`, `install-system.sh`) and `pam_sudoloco.so` module; see `docs/MACOS.md`. |
+| `desktop-plugin/` | `dev.sudoloco.widget` | Optional Omarchy / Quickshell top-bar widget. |
+| `scripts/` | Build, CI & operator tooling | Shell/Python/Node entrypoints for setup, build, install, verification, macOS packaging, preview/media generation, mesh checks (`scripts/mesh/`), and handbook publication. |
+| `docs/` | Documentation | User/operator guides and checks (`MACOS.md`, `DEVICE-CHECK.md`, `MAC-PREVIEW-CHECK.md`, `TASKS-PWA.md`, `TODO.md`, `ICONS.md`), the progress handbook in `docs/progress/`, and internal planning/audits in `docs/internal/`. |
 
 ## Verification
 

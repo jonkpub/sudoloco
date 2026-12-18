@@ -1,4 +1,4 @@
-# `jon.sudoloco` — Omarchy Bar Widget
+# `dev.sudoloco.widget` — Omarchy Bar Widget
 
 Native Quickshell / Omarchy top-bar widget for `sudoloco` (`sudo-touch-v2`).
 
@@ -30,14 +30,14 @@ The widget creates QR files only on explicit request. The image and copied link 
 Copy or symlink the plugin into Omarchy's plugin directory, validate, and place it on the right section of the bar:
 
 ```bash
-cp -r desktop-plugin/jon.sudoloco ~/.config/omarchy/plugins/jon.sudoloco
-omarchy plugin validate ~/.config/omarchy/plugins/jon.sudoloco
-omarchy bar put jon.sudoloco --section right
+cp -r desktop-plugin/dev.sudoloco.widget ~/.config/omarchy/plugins/dev.sudoloco.widget
+omarchy plugin validate ~/.config/omarchy/plugins/dev.sudoloco.widget
+omarchy bar put dev.sudoloco.widget --section right
 ```
 
 ## Preview / Visual Check
 
 ```bash
-omarchy agent look plugin ~/.config/omarchy/plugins/jon.sudoloco
-omarchy agent look plugin ~/.config/omarchy/plugins/jon.sudoloco --set popupOpen=true
+omarchy agent look plugin ~/.config/omarchy/plugins/dev.sudoloco.widget
+omarchy agent look plugin ~/.config/omarchy/plugins/dev.sudoloco.widget --set popupOpen=true
 ```

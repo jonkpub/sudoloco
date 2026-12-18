@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "jon.sudoloco",
+  "id": "dev.sudoloco.widget",
   "name": "sudoloco",
   "version": "1.0.0",
-  "author": "jon",
+  "author": "sudoloco",
   "description": "Remote sudo Face ID approvals, iroh mesh status, quick toggles, and phone setup QR",
   "kinds": ["bar-widget"],
   "entryPoints": { "barWidget": "BarWidget.qml" },

@@ -1,4 +1,4 @@
-# <img src="assets/icons/web_pwa/icon-192x192.png" width="44" align="absmiddle" /> sudoloco
+# <img src="crates/app/web/icon-192x192.png" width="44" align="absmiddle" /> sudoloco
 
 Approve Linux `sudo` requests from your phone with a passkey. View the requesting window, follow desktop notifications, and inspect changes in Quick Shell.
 
@@ -120,7 +120,7 @@ A host joining with an existing local audit chain registers its last sequence an
 - Activity connects to each paired device and requests up to 100 notifications and 100 signed decisions per host on reconnect. The app keeps the newest 200 combined rows. Hosts decrypt their own history and return it over iroh. A fresh launch needs each host online to restore its rows. Read markers are local to the current session.
 - Desktop controls manage host settings. The phone displays the host configuration at connection time. The policy editor runs local previews.
 - Pairing requires out-of-band host confirmation of the device's authenticated `NodeID`, credential ID, and canonical P-256 passkey fingerprint on the host's controlling terminal (`sudo sudo-touchd pair`).
-- The [Omarchy widget](desktop-plugin/jon.sudoloco/README.md) needs access to the v2 CLI. With root-only state, use the terminal QR command. The widget reports unavailable status when access fails.
+- The [Omarchy widget](desktop-plugin/dev.sudoloco.widget/README.md) needs access to the v2 CLI. With root-only state, use the terminal QR command. The widget reports unavailable status when access fails.
 - The optional vault opens a time-limited session. Enter a `deadbolt://item/field` reference to request a masked field from an unlocked host vault.
 - The edge check returns a dry run unless an isolated sandbox backend is configured. VM gate resume is experimental.
 

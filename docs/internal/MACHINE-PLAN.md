@@ -1,13 +1,13 @@
 # SudoLoco machine services
 
-[Try the remote terminal, Files and Activity](TASKS-PWA.md) · [Agent authorization](../worker/mesh/PASSKEYS.md)
+[Try the remote terminal, Files and Activity](../TASKS-PWA.md) · [Agent authorization](../../worker/mesh/PASSKEYS.md)
 
 Current proof covers a hosted Unkernel guest, mobile browser reattachment and one passkey-approved signed adapter operation. Next, verify on an installed iPhone, bind each machine service to a separate grant, and implement a trusted provider adapter. For an account like Grokbot, display the requested provider action, account, target and deadline in Activity. Keep the provider session inside its trusted adapter, reject arbitrary destinations, require new approval for changes and return only the authorized result. If provider authorization cannot be delegated, require direct user sign-in and leave the request blocked.
 
-Updated 2026-12-16. The [goal register](progress/status.json) drives the mobile
-handbook. [Remote test suite](../worker/mesh/volumes/README.md) ·
-[Recorded results](../worker/mesh/volumes/evidence.json) ·
-[Native transfer path](../scripts/mesh/blob/README.md).
+Updated 2026-12-16. The [goal register](../progress/status.json) drives the mobile
+handbook. [Remote test suite](../../worker/mesh/volumes/README.md) ·
+[Recorded results](../../worker/mesh/volumes/evidence.json) ·
+[Native transfer path](../../scripts/mesh/blob/README.md).
 
 ## Design decision
 

@@ -6,6 +6,6 @@
 /worker/.dev.vars
 *.log
 .DS_Store
-/docs/show/audio/master.wav
-/video/node_modules
-/video/out
+
+__pycache__/
+*.pyc

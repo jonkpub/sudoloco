@@ -7,7 +7,7 @@ import qs.Ui
 
 BarWidget {
   id: root
-  moduleName: "jon.sudoloco"
+  moduleName: "dev.sudoloco.widget"
 
   implicitWidth: barButton.implicitWidth
   implicitHeight: barButton.implicitHeight

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Safe helper for jon.sudoloco Omarchy bar widget.
+# Safe helper for dev.sudoloco.widget Omarchy bar widget.
 # All actions, keys, values, paths, and URLs are strictly validated.
 # Never interpolates untrusted values into shell commands.
 

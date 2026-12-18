@@ -15,7 +15,7 @@ The original audit finding is preserved on every task. Checkboxes indicate accep
 
 - **Transport and Access review** should reproduce interrupted requests and shell sessions on two test machines. Run the sandbox case against an isolated provider. Connect the environment provider, file receipts and Vault resolution.
 - **Notifications and Integration** should test installed push, request routing after unlock, revocation and policy persistence. The CLI and phone controls are ready for paired tests.
-- **Device QA and Integration** need a physical iPhone with an installed PWA, a trusted HTTPS test origin, a push-enabled worker and a disposable Linux host. See [device checks](DEVICE-CHECK.md). Use synthetic data.
+- **Device QA and Integration** need a physical iPhone with an installed PWA, a trusted HTTPS test origin, a push-enabled worker and a disposable Linux host. See [device checks](../DEVICE-CHECK.md). Use synthetic data.
 - **Site and Browser QA** tested the local walkthrough with a virtual authenticator. The rebuilt Linux guest and WASM app completed desktop approval and mobile denial in Chromium. Chromium and WebKit each passed 22 site checks.
 
 ## Local verification

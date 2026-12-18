@@ -40,10 +40,10 @@ Canonical inventory of every custom SVG, mascot animation, `rune_theme_opencode`
 
 ## 4. Platform & Daemon Assets
 
-- **Master Icon Pack (`assets/icons/`)**: `master/sudoloco-icon-1024x1024.png`, `desktop/macos-icon-*.png`, `desktop/windows-app.ico`, `ios/` (`Contents.json` + 16 PNGs), `android/`, `web_pwa/`.
+- **Master Icon Pack (`assets/icons/`)**: `master/sudoloco-icon-1024x1024.png`, `desktop/macos-icon-*.png`, `desktop/windows-app.ico`, `android/` (iOS icons moved to `ios/Preview/Assets.xcassets/AppIcon.appiconset/`; drifted `web_pwa/` removed).
 - **macOS Host (`macos/main.swift`)**: Apple SF Symbols (`exclamationmark.shield`, `checkmark.shield.fill`, `shield`) + runtime `CIQRCodeGenerator` QR; `App.icns` generated at packaging time by `scripts/package-mac.sh`.
-- **iOS Preview (`ios/`)**: Shares Rust Rune UI icons; `assets/icons/ios/` is **not yet wired** into `ios/project.yml`.
-- **Linux Bar Widget (`desktop-plugin/jon.sudoloco/`)**: Nerd Font / Material Design glyphs (`\u{F0237}` fingerprint, `\u{F099E}` shield-off, `\u{F0450}` refresh, `\u{F0432}` QR, `\u{F012C}` check, `\u{F018F}` copy).
+- **iOS Preview (`ios/`)**: Shares Rust Rune UI icons; native `AppIcon` wired via `ios/Preview/Assets.xcassets/AppIcon.appiconset/` in `ios/project.yml`.
+- **Linux Bar Widget (`desktop-plugin/dev.sudoloco.widget/`)**: Nerd Font / Material Design glyphs (`\u{F0237}` fingerprint, `\u{F099E}` shield-off, `\u{F0450}` refresh, `\u{F0432}` QR, `\u{F012C}` check, `\u{F018F}` copy).
 - **Daemon Pairing Cards (`crates/daemon/src/pairing/`)**: `card.svg` (800×800 felt-green QR frame) and `ticket.svg` (800×190 winking Papi header).
 
 ## 5. Known Icon Inconsistencies & Cleanup Items
@@ -51,5 +51,4 @@ Canonical inventory of every custom SVG, mascot animation, `rune_theme_opencode`
 1. **Desktop top-bar branding mismatch**: macOS uses generic SF Symbols (`shield`), Linux uses Nerd Font fingerprint/shield-off — neither uses the SudoLoco mascot or `marks::KINGS` Pair icon yet.
 2. **Duplicated bespoke SVG paths**: Playing card back (`marks.rs` vs `bridge.js`), Papi mascot (`status.rs`, `index.html`, `bridge.js`, `ticket.svg`), and tequila pour (`pour.rs` vs `index.html`) are defined in multiple places.
 3. **In-app icon pairs to unify**: `marks::TERMINAL_ICON` vs `APP_TERMINAL`; `marks::EYES` vs `ic::EYE`; `marks::SAFE` vs `ic::LOCK` (Deadbolt tile); `marks::MIXER` vs `ic::SLIDERS`.
-4. **Unused/drifted PWA files**: `assets/icons/web_pwa/` duplicates `crates/app/web/` with a drifted `manifest.webmanifest`; `favicon-48x48.png` and `apple-touch-icon-180x180.png` are copied to `dist/web/` without being referenced; `sw.js` uses full-color `icon-192x192.png` for the push `badge` (Android expects monochrome alpha).
-5. **Unwired iOS `AppIcon`**: `assets/icons/ios/` exists with `Contents.json` but isn't referenced by `ios/project.yml`.
+4. **Unused PWA files**: `favicon-48x48.png` and `apple-touch-icon-180x180.png` are copied to `dist/web/` without being referenced; `sw.js` uses full-color `icon-192x192.png` for the push `badge` (Android expects monochrome alpha).

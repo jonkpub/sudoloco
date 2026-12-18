@@ -1,6 +1,6 @@
-# sudo-touch-v2 Architecture Contract
+# SudoLoco Architecture Contract
 
-`sudo-touch-v2` is a zero-trust, two-plane remote `sudo` approval, desktop notification forwarding, and tamper-evident audit system with a Rune UI compiled to WebAssembly (`wasm32-unknown-unknown`) and native headless PNG previews.
+`SudoLoco` (formerly `sudo-touch-v2`) is a zero-trust, two-plane remote `sudo` approval, desktop notification forwarding, and tamper-evident audit system with a Rune UI compiled to WebAssembly (`wasm32-unknown-unknown`) and native headless PNG previews. The existing binary names (`sudo-touchd`, `sudo-touch-pam`, `sudo-touch-agent`, `sudo-touch-app`), crate names, and wire ALPNs (`/sudo-touch/auth/1`, `/sudo-touch/stream/1`, `/sudo-touch/vault/1`) remain unchanged for compatibility.
 
 ## Two-Plane Security Model
 
