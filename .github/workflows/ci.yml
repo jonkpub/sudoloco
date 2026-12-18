@@ -46,6 +46,9 @@ jobs:
           cache: npm
           cache-dependency-path: worker/mesh/package-lock.json
       - run: npm ci
+      - name: Install mesh volumes dependencies (psychoscript VM)
+        working-directory: worker/mesh/volumes
+        run: npm ci
       - run: npm test
 
   worker:
