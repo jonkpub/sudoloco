@@ -103,7 +103,7 @@ enum Icons {
     return image
   }
 
-  private static func sombrero(armed: Bool) -> NSImage {
+  static func sombrero(armed: Bool) -> NSImage {
     // Canonical 24x24 Papi-in-Face-ID-brackets mark matching crates/app/src/ui/marks.rs (FACE_ID).
     let size: CGFloat = 20
     let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
@@ -290,6 +290,10 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var inlinePairingView: InlinePairingView?
   var onboardingWindow: NSPanel?
   var onboardingShown = false
+  let popover = NSPopover()
+  let popoverVC = PopoverViewController()
+  var popoverQRError = ""
+  var popoverCopiedFlash = false
   func applicationDidFinishLaunching(_ note: Notification) {
     for sig in [SIGINT, SIGTERM] {
       signal(sig, SIG_IGN)
@@ -301,7 +305,13 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     if !headless {
       item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
       menu.delegate = self
-      item?.menu = menu
+      if isTestMenu {
+        item?.menu = menu
+      } else {
+        setupPopover()
+        item?.button?.target = self
+        item?.button?.action = #selector(togglePopover(_:))
+      }
       item?.button?.toolTip = "SudoLoco"
       updateStatusIcon()
     }
@@ -365,8 +375,143 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       prunePairingState()
       maybeShowOnboarding()
     }
+    syncPopoverModel()
     counter += 1
     banners.poll(enabled: host.forwarding && host.running, send: host.send)
+  }
+  func setupPopover() {
+    popover.behavior = .transient
+    popover.animates = true
+    popover.contentViewController = popoverVC
+
+    popoverVC.callbacks = PopoverCallbacks(
+      onToggleArmed: { [weak self] armed in
+        guard let self else { return }
+        do {
+          host.status = try host.request(["toggle", "--armed", armed ? "true" : "false"])
+        } catch {
+          alert("Settings unchanged", "Check the service and administrator authorization.")
+        }
+        self.updateStatusIcon()
+        self.syncPopoverModel()
+      },
+      onToggleForward: { [weak self] enabled in
+        guard let self else { return }
+        do {
+          host.status = try host.request(["toggle", "--forward", enabled ? "true" : "false"])
+          if enabled && host.forwarding && !AXIsProcessTrusted() { self.access() }
+        } catch {
+          alert("Settings unchanged", "Check the service and administrator authorization.")
+        }
+        self.syncPopoverModel()
+      },
+      onSetScreenshots: { [weak self] mode in
+        guard let self else { return }
+        if mode != "off" && !CGPreflightScreenCaptureAccess() {
+          self.screen()
+          self.syncPopoverModel()
+          return
+        }
+        do {
+          host.status = try host.request(["toggle", "--screenshots", mode])
+        } catch {
+          alert("Settings unchanged", "Check the service and administrator authorization.")
+        }
+        self.syncPopoverModel()
+      },
+      onToggleShell: { [weak self] _ in
+        self?.shell()
+        self?.syncPopoverModel()
+      },
+      onToggleLogin: { [weak self] in
+        self?.login()
+        self?.syncPopoverModel()
+      },
+      onEnsureQR: { [weak self] rotate in
+        guard let self else { return }
+        if !rotate && self.pendingPairing != nil {
+          self.syncPopoverModel()
+          return
+        }
+        do {
+          let pairing = try self.makePendingPairing()
+          self.pendingPairing = pairing
+          self.autoHidePairing = true
+          self.pairingBaseline = self.pairedPeers().count
+          self.popoverQRError = ""
+          self.syncPopoverModel()
+        } catch {
+          self.popoverQRError = "Pairing unavailable. Check host and retry."
+          self.syncPopoverModel()
+        }
+      },
+      onCopyQR: { [weak self] in
+        guard let self else { return }
+        self.copyPairing(nil)
+        self.popoverCopiedFlash = true
+        self.syncPopoverModel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+          self?.popoverCopiedFlash = false
+          self?.syncPopoverModel()
+        }
+      },
+      onCopyNode: { [weak self] in self?.copyNode() },
+      onRequestAccess: { [weak self] in self?.access() },
+      onRequestScreen: { [weak self] in self?.screen() },
+      onConfigure: { [weak self] in
+        self?.popover.performClose(nil)
+        self?.configure()
+        self?.syncPopoverModel()
+      },
+      onRefresh: { [weak self] in self?.refresh() },
+      onQuit: { NSApp.terminate(nil) }
+    )
+  }
+  func syncPopoverModel(autoShowQR: Bool = false) {
+    let s = host.status
+    let peers: [(name: String, passkey: Bool)] = pairedPeers().map { peer in
+      (
+        name: String((peer["device_name"] as? String ?? "Device").prefix(38)),
+        passkey: peer["webauthn_enrolled"] as? Bool == true
+      )
+    }
+    let state = PopoverState(
+      running: host.running,
+      armed: host.running && s["disarmed"] as? Bool == false,
+      forwarding: host.forwarding,
+      screenshotMode: host.rules["screenshot_mode"] as? String ?? "off",
+      allowShell: UserDefaults.standard.bool(forKey: "allowShell"),
+      loginEnabled: SMAppService.mainApp.status == .enabled,
+      needsSetup: !systemMode && Settings.load() == nil,
+      axTrusted: AXIsProcessTrusted(),
+      screenTrusted: CGPreflightScreenCaptureAccess(),
+      hostname: s["hostname"] as? String ?? "Mac",
+      nodeID: s["iroh_node_id"] as? String ?? "",
+      workerURL: s["worker_url"] as? String ?? "",
+      peers: peers,
+      qrImage: pendingPairing?.image,
+      qrNodePrefix: pendingPairing.map { String($0.node.prefix(12)) } ?? "",
+      qrError: popoverQRError,
+      copiedFlash: popoverCopiedFlash
+    )
+    popoverVC.update(state, autoShowQR: autoShowQR)
+  }
+  @objc func togglePopover(_ sender: Any?) {
+    closeOnboarding()
+    guard let button = item?.button else { return }
+    if popover.isShown {
+      popover.performClose(sender)
+    } else {
+      host.refresh()
+      prunePairingState()
+      updateStatusIcon()
+      if pairedPeers().isEmpty && pendingPairing == nil && host.running {
+        popoverVC.callbacks.onEnsureQR?(false)
+      }
+      syncPopoverModel(autoShowQR: true)
+      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      NSApp.activate(ignoringOtherApps: true)
+    }
   }
   @objc func configure() {
     let a = NSAlert()

@@ -1,0 +1,814 @@
+import AppKit
+
+struct PopoverState {
+  var running = false
+  var armed = false
+  var forwarding = false
+  var screenshotMode = "off"
+  var allowShell = false
+  var loginEnabled = false
+  var needsSetup = false
+  var axTrusted = true
+  var screenTrusted = true
+  var hostname = "Mac"
+  var nodeID = ""
+  var workerURL = ""
+  var peers: [(name: String, passkey: Bool)] = []
+  var qrImage: NSImage?
+  var qrNodePrefix = ""
+  var qrError = ""
+  var copiedFlash = false
+}
+
+struct PopoverCallbacks {
+  var onToggleArmed: ((Bool) -> Void)?
+  var onToggleForward: ((Bool) -> Void)?
+  var onSetScreenshots: ((String) -> Void)?
+  var onToggleShell: ((Bool) -> Void)?
+  var onToggleLogin: (() -> Void)?
+  var onEnsureQR: ((Bool) -> Void)?
+  var onCopyQR: (() -> Void)?
+  var onCopyNode: (() -> Void)?
+  var onRequestAccess: (() -> Void)?
+  var onRequestScreen: (() -> Void)?
+  var onConfigure: (() -> Void)?
+  var onRefresh: (() -> Void)?
+  var onQuit: (() -> Void)?
+}
+
+private final class CardView: NSView {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.cornerRadius = 12
+    layer?.borderWidth = 1
+    updateColors()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateColors()
+  }
+  private func updateColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.055).cgColor
+      layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.11).cgColor
+    }
+  }
+}
+
+private final class HairlineView: NSView {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    translatesAutoresizingMaskIntoConstraints = false
+    heightAnchor.constraint(equalToConstant: 1).isActive = true
+    updateColors()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    updateColors()
+  }
+  private func updateColors() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+    }
+  }
+}
+
+private final class StatusDotView: NSView {
+  var color: NSColor = .systemBlue { didSet { needsDisplay = true } }
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 8),
+      heightAnchor.constraint(equalToConstant: 8),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func draw(_ dirtyRect: NSRect) {
+    color.setFill()
+    NSBezierPath(ovalIn: bounds).fill()
+  }
+}
+
+private final class QRBracketFrameView: NSView {
+  private let whiteBox = NSView()
+  private let qrImageView = NSImageView()
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      widthAnchor.constraint(equalToConstant: 186),
+      heightAnchor.constraint(equalToConstant: 186),
+    ])
+
+    whiteBox.translatesAutoresizingMaskIntoConstraints = false
+    whiteBox.wantsLayer = true
+    whiteBox.layer?.backgroundColor = NSColor.white.cgColor
+    whiteBox.layer?.cornerRadius = 12
+    whiteBox.layer?.masksToBounds = true
+    addSubview(whiteBox)
+
+    qrImageView.translatesAutoresizingMaskIntoConstraints = false
+    qrImageView.imageScaling = .scaleProportionallyUpOrDown
+    qrImageView.imageAlignment = .alignCenter
+    whiteBox.addSubview(qrImageView)
+
+    NSLayoutConstraint.activate([
+      whiteBox.centerXAnchor.constraint(equalTo: centerXAnchor),
+      whiteBox.centerYAnchor.constraint(equalTo: centerYAnchor),
+      whiteBox.widthAnchor.constraint(equalToConstant: 162),
+      whiteBox.heightAnchor.constraint(equalToConstant: 162),
+      qrImageView.leadingAnchor.constraint(equalTo: whiteBox.leadingAnchor, constant: 10),
+      qrImageView.trailingAnchor.constraint(equalTo: whiteBox.trailingAnchor, constant: -10),
+      qrImageView.topAnchor.constraint(equalTo: whiteBox.topAnchor, constant: 10),
+      qrImageView.bottomAnchor.constraint(equalTo: whiteBox.bottomAnchor, constant: -10),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func setQRImage(_ image: NSImage?) {
+    qrImageView.image = image
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    let inset: CGFloat = 2.5
+    let r: CGFloat = 14
+    let arm: CGFloat = 20
+    let b = bounds.insetBy(dx: inset, dy: inset)
+
+    let path = NSBezierPath()
+    path.lineWidth = 2.6
+    path.lineCapStyle = .round
+    path.lineJoinStyle = .round
+
+    // Top-left bracket
+    path.move(to: NSPoint(x: b.minX, y: b.maxY - arm - r))
+    path.line(to: NSPoint(x: b.minX, y: b.maxY - r))
+    path.appendArc(
+      withCenter: NSPoint(x: b.minX + r, y: b.maxY - r),
+      radius: r, startAngle: 180, endAngle: 90, clockwise: true)
+    path.line(to: NSPoint(x: b.minX + r + arm, y: b.maxY))
+
+    // Top-right bracket
+    path.move(to: NSPoint(x: b.maxX - r - arm, y: b.maxY))
+    path.line(to: NSPoint(x: b.maxX - r, y: b.maxY))
+    path.appendArc(
+      withCenter: NSPoint(x: b.maxX - r, y: b.maxY - r),
+      radius: r, startAngle: 90, endAngle: 0, clockwise: true)
+    path.line(to: NSPoint(x: b.maxX, y: b.maxY - r - arm))
+
+    // Bottom-right bracket
+    path.move(to: NSPoint(x: b.maxX, y: b.minY + r + arm))
+    path.line(to: NSPoint(x: b.maxX, y: b.minY + r))
+    path.appendArc(
+      withCenter: NSPoint(x: b.maxX - r, y: b.minY + r),
+      radius: r, startAngle: 0, endAngle: -90, clockwise: true)
+    path.line(to: NSPoint(x: b.maxX - r - arm, y: b.minY))
+
+    // Bottom-left bracket
+    path.move(to: NSPoint(x: b.minX + r + arm, y: b.minY))
+    path.line(to: NSPoint(x: b.minX + r, y: b.minY))
+    path.appendArc(
+      withCenter: NSPoint(x: b.minX + r, y: b.minY + r),
+      radius: r, startAngle: -90, endAngle: -180, clockwise: true)
+    path.line(to: NSPoint(x: b.minX, y: b.minY + r + arm))
+
+    NSColor.secondaryLabelColor.withAlphaComponent(0.65).setStroke()
+    path.stroke()
+  }
+}
+
+private final class PopoverActionRow: NSView {
+  private let iconView = NSImageView()
+  private let titleLabel = NSTextField(labelWithString: "")
+  private let trailingLabel = NSTextField(labelWithString: "")
+  private var trackingArea: NSTrackingArea?
+  private var hovered = false
+  var onClick: (() -> Void)?
+
+  init(title: String, trailing: String = "", icon: NSImage? = nil) {
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+    layer?.cornerRadius = 6
+
+    iconView.translatesAutoresizingMaskIntoConstraints = false
+    iconView.image = icon
+    iconView.isHidden = (icon == nil)
+    iconView.contentTintColor = .labelColor
+    iconView.imageScaling = .scaleProportionallyDown
+
+    titleLabel.stringValue = title
+    titleLabel.font = .systemFont(ofSize: 13, weight: .regular)
+    titleLabel.textColor = .labelColor
+    titleLabel.lineBreakMode = .byTruncatingTail
+
+    trailingLabel.stringValue = trailing
+    trailingLabel.font = .systemFont(ofSize: 12, weight: .regular)
+    trailingLabel.textColor = .secondaryLabelColor
+    trailingLabel.alignment = .right
+    trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+    let stack = NSStackView(views: [iconView, titleLabel, NSView(), trailingLabel])
+    stack.orientation = .horizontal
+    stack.alignment = .centerY
+    stack.spacing = 7
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 26),
+      iconView.widthAnchor.constraint(equalToConstant: 15),
+      iconView.heightAnchor.constraint(equalToConstant: 15),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func update(title: String? = nil, trailing: String? = nil) {
+    if let title { titleLabel.stringValue = title }
+    if let trailing { trailingLabel.stringValue = trailing }
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area = trackingArea { removeTrackingArea(area) }
+    let area = NSTrackingArea(
+      rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    trackingArea = area
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    hovered = true
+    updateAppearance()
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hovered = false
+    updateAppearance()
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    let pt = convert(event.locationInWindow, from: nil)
+    if bounds.contains(pt) {
+      hovered = false
+      updateAppearance()
+      onClick?()
+    }
+  }
+
+  private func updateAppearance() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      if hovered {
+        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        titleLabel.textColor = .white
+        trailingLabel.textColor = NSColor.white.withAlphaComponent(0.85)
+        iconView.contentTintColor = .white
+      } else {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        titleLabel.textColor = .labelColor
+        trailingLabel.textColor = .secondaryLabelColor
+        iconView.contentTintColor = .labelColor
+      }
+    }
+  }
+}
+
+final class PopoverViewController: NSViewController {
+  var callbacks = PopoverCallbacks()
+  private var state = PopoverState()
+  private var showingQR = false
+  private var devicesExpanded = false
+  private var syncing = false
+
+  private let rootStack = NSStackView()
+
+  // Header
+  private let headerIcon = NSImageView()
+  private let headerSubtitle = NSTextField(labelWithString: "iroh P2P · Connected")
+  private let headerStateLabel = NSTextField(labelWithString: "Running")
+  private let armedSwitch = NSSwitch()
+
+  // Devices card
+  private let devicesCard = CardView()
+  private let devicesHeadline = NSTextField(labelWithString: "Ready to Pair")
+  private let devicesSubline = NSTextField(labelWithString: "Mac")
+  private let devicesDot = StatusDotView()
+  private let devicesChevron = NSImageView()
+  private let devicesListStack = NSStackView()
+
+  // QR card
+  private let qrCard = CardView()
+  private let qrFrame = QRBracketFrameView()
+  private let qrCaption = NSTextField(labelWithString: "")
+  private let copyQRButton = NSButton(title: "Copy Link", target: nil, action: nil)
+  private let rotateQRButton = NSButton(title: "Rotate QR", target: nil, action: nil)
+
+  // Controls card
+  private let controlsCard = CardView()
+  private let forwardSwitch = NSSwitch()
+  private let screenshotPopup = NSPopUpButton()
+  private let shellSwitch = NSSwitch()
+  private let permRow = NSStackView()
+  private let accessButton = NSButton(title: "Allow Accessibility…", target: nil, action: nil)
+  private let screenButton = NSButton(title: "Allow Screen Recording…", target: nil, action: nil)
+
+  // Offline card
+  private let offlineCard = CardView()
+  private let setupButton = NSButton(title: "Set Up PWA…", target: nil, action: nil)
+
+  // Footer
+  private let pairRow = PopoverActionRow(
+    title: "Pair Phone via QR…", trailing: "", icon: Icons.playingCards())
+  private let loginRow = PopoverActionRow(title: "Start at Login", trailing: "")
+  private let refreshRow = PopoverActionRow(title: "Refresh", trailing: "⌘R")
+  private let quitRow = PopoverActionRow(title: "Quit SudoLoco", trailing: "⌘Q")
+
+  override func loadView() {
+    let effect = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 320, height: 420))
+    effect.material = .popover
+    effect.blendingMode = .behindWindow
+    effect.state = .active
+
+    rootStack.orientation = .vertical
+    rootStack.alignment = .leading
+    rootStack.spacing = 10
+    rootStack.translatesAutoresizingMaskIntoConstraints = false
+    effect.addSubview(rootStack)
+
+    NSLayoutConstraint.activate([
+      effect.widthAnchor.constraint(equalToConstant: 320),
+      rootStack.topAnchor.constraint(equalTo: effect.topAnchor, constant: 14),
+      rootStack.bottomAnchor.constraint(equalTo: effect.bottomAnchor, constant: -12),
+      rootStack.leadingAnchor.constraint(equalTo: effect.leadingAnchor, constant: 14),
+      rootStack.trailingAnchor.constraint(equalTo: effect.trailingAnchor, constant: -14),
+    ])
+
+    buildHeader()
+    rootStack.addArrangedSubview(HairlineView())
+    buildDevicesCard()
+    buildQRCard()
+    buildControlsCard()
+    buildOfflineCard()
+    rootStack.addArrangedSubview(HairlineView())
+    buildFooter()
+
+    for child in rootStack.arrangedSubviews {
+      child.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+    }
+
+    self.view = effect
+    render()
+  }
+
+  private func buildHeader() {
+    headerIcon.translatesAutoresizingMaskIntoConstraints = false
+    headerIcon.image = Icons.sombrero(armed: true)
+    headerIcon.contentTintColor = .labelColor
+    headerIcon.imageScaling = .scaleProportionallyUpOrDown
+    NSLayoutConstraint.activate([
+      headerIcon.widthAnchor.constraint(equalToConstant: 28),
+      headerIcon.heightAnchor.constraint(equalToConstant: 28),
+    ])
+
+    let title = NSTextField(labelWithString: "SudoLoco")
+    title.font = .systemFont(ofSize: 15, weight: .semibold)
+    title.textColor = .labelColor
+
+    headerSubtitle.font = .systemFont(ofSize: 11.5, weight: .regular)
+    headerSubtitle.textColor = .secondaryLabelColor
+
+    let titleStack = NSStackView(views: [title, headerSubtitle])
+    titleStack.orientation = .vertical
+    titleStack.alignment = .leading
+    titleStack.spacing = 1
+
+    headerStateLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+    headerStateLabel.textColor = .labelColor
+
+    armedSwitch.controlSize = .small
+    armedSwitch.target = self
+    armedSwitch.action = #selector(armedChanged)
+
+    let headerRow = NSStackView(views: [headerIcon, titleStack, NSView(), headerStateLabel, armedSwitch])
+    headerRow.orientation = .horizontal
+    headerRow.alignment = .centerY
+    headerRow.spacing = 8
+    headerRow.translatesAutoresizingMaskIntoConstraints = false
+    rootStack.addArrangedSubview(headerRow)
+  }
+
+  private func buildDevicesCard() {
+    let meshIcon = NSImageView()
+    meshIcon.translatesAutoresizingMaskIntoConstraints = false
+    let cfg = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+    meshIcon.image = NSImage(
+      systemSymbolName: "point.3.connected.trianglepath.dotted",
+      accessibilityDescription: "Devices")?.withSymbolConfiguration(cfg)
+    meshIcon.contentTintColor = .secondaryLabelColor
+    NSLayoutConstraint.activate([
+      meshIcon.widthAnchor.constraint(equalToConstant: 24),
+      meshIcon.heightAnchor.constraint(equalToConstant: 24),
+    ])
+
+    let caption = NSTextField(labelWithString: "Paired Devices")
+    caption.font = .systemFont(ofSize: 11, weight: .medium)
+    caption.textColor = .secondaryLabelColor
+
+    devicesHeadline.font = .systemFont(ofSize: 13.5, weight: .semibold)
+    devicesHeadline.textColor = .labelColor
+
+    devicesSubline.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    devicesSubline.textColor = .secondaryLabelColor
+    devicesSubline.lineBreakMode = .byTruncatingTail
+
+    let textStack = NSStackView(views: [caption, devicesHeadline, devicesSubline])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 1
+
+    devicesChevron.translatesAutoresizingMaskIntoConstraints = false
+    devicesChevron.image = NSImage(
+      systemSymbolName: "chevron.right", accessibilityDescription: "Expand")
+    devicesChevron.contentTintColor = .tertiaryLabelColor
+    NSLayoutConstraint.activate([
+      devicesChevron.widthAnchor.constraint(equalToConstant: 12),
+      devicesChevron.heightAnchor.constraint(equalToConstant: 12),
+    ])
+
+    let topRow = NSStackView(views: [meshIcon, textStack, NSView(), devicesDot, devicesChevron])
+    topRow.orientation = .horizontal
+    topRow.alignment = .centerY
+    topRow.spacing = 8
+    topRow.translatesAutoresizingMaskIntoConstraints = false
+
+    let click = NSClickGestureRecognizer(target: self, action: #selector(devicesCardClicked))
+    topRow.addGestureRecognizer(click)
+
+    devicesListStack.orientation = .vertical
+    devicesListStack.alignment = .leading
+    devicesListStack.spacing = 6
+    devicesListStack.isHidden = true
+
+    let cardStack = NSStackView(views: [topRow, devicesListStack])
+    cardStack.orientation = .vertical
+    cardStack.alignment = .leading
+    cardStack.spacing = 8
+    cardStack.translatesAutoresizingMaskIntoConstraints = false
+    devicesCard.addSubview(cardStack)
+
+    NSLayoutConstraint.activate([
+      cardStack.topAnchor.constraint(equalTo: devicesCard.topAnchor, constant: 10),
+      cardStack.bottomAnchor.constraint(equalTo: devicesCard.bottomAnchor, constant: -10),
+      cardStack.leadingAnchor.constraint(equalTo: devicesCard.leadingAnchor, constant: 12),
+      cardStack.trailingAnchor.constraint(equalTo: devicesCard.trailingAnchor, constant: -12),
+      topRow.widthAnchor.constraint(equalTo: cardStack.widthAnchor),
+      devicesListStack.widthAnchor.constraint(equalTo: cardStack.widthAnchor),
+    ])
+
+    rootStack.addArrangedSubview(devicesCard)
+  }
+
+  private func buildQRCard() {
+    let title = NSTextField(labelWithString: "Scan QR Code")
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
+    title.textColor = .labelColor
+    title.alignment = .center
+
+    let subtitle = NSTextField(labelWithString: "Scan to authenticate or link device")
+    subtitle.font = .systemFont(ofSize: 11.5, weight: .regular)
+    subtitle.textColor = .secondaryLabelColor
+    subtitle.alignment = .center
+
+    qrCaption.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+    qrCaption.textColor = .secondaryLabelColor
+    qrCaption.alignment = .center
+
+    copyQRButton.bezelStyle = .rounded
+    copyQRButton.controlSize = .small
+    copyQRButton.target = self
+    copyQRButton.action = #selector(copyQRClicked)
+
+    rotateQRButton.bezelStyle = .rounded
+    rotateQRButton.controlSize = .small
+    rotateQRButton.target = self
+    rotateQRButton.action = #selector(rotateQRClicked)
+
+    let buttons = NSStackView(views: [copyQRButton, rotateQRButton])
+    buttons.orientation = .horizontal
+    buttons.spacing = 8
+
+    let stack = NSStackView(views: [title, subtitle, qrFrame, qrCaption, buttons])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 8
+    stack.setCustomSpacing(3, after: title)
+    stack.setCustomSpacing(12, after: subtitle)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    qrCard.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: qrCard.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: qrCard.bottomAnchor, constant: -12),
+      stack.leadingAnchor.constraint(equalTo: qrCard.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: qrCard.trailingAnchor, constant: -12),
+    ])
+
+    rootStack.addArrangedSubview(qrCard)
+  }
+
+  private func makeControlRow(label: String, control: NSView) -> NSStackView {
+    let text = NSTextField(labelWithString: label)
+    text.font = .systemFont(ofSize: 12.5, weight: .medium)
+    text.textColor = .labelColor
+    let row = NSStackView(views: [text, NSView(), control])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.translatesAutoresizingMaskIntoConstraints = false
+    return row
+  }
+
+  private func buildControlsCard() {
+    forwardSwitch.controlSize = .small
+    forwardSwitch.target = self
+    forwardSwitch.action = #selector(forwardChanged)
+
+    screenshotPopup.controlSize = .small
+    screenshotPopup.addItems(withTitles: ["Off", "Active Window", "Full Display"])
+    screenshotPopup.target = self
+    screenshotPopup.action = #selector(screenshotChanged)
+
+    shellSwitch.controlSize = .small
+    shellSwitch.target = self
+    shellSwitch.action = #selector(shellChanged)
+
+    accessButton.bezelStyle = .rounded
+    accessButton.controlSize = .small
+    accessButton.target = self
+    accessButton.action = #selector(accessClicked)
+
+    screenButton.bezelStyle = .rounded
+    screenButton.controlSize = .small
+    screenButton.target = self
+    screenButton.action = #selector(screenClicked)
+
+    permRow.orientation = .vertical
+    permRow.alignment = .leading
+    permRow.spacing = 6
+    permRow.addArrangedSubview(accessButton)
+    permRow.addArrangedSubview(screenButton)
+
+    let r1 = makeControlRow(label: "Forward Notifications", control: forwardSwitch)
+    let r2 = makeControlRow(label: "Live Peek", control: screenshotPopup)
+    let r3 = makeControlRow(label: "Quick Shell", control: shellSwitch)
+    let sep1 = HairlineView()
+    let sep2 = HairlineView()
+
+    let stack = NSStackView(views: [r1, sep1, r2, sep2, r3, permRow])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 8
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    controlsCard.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: controlsCard.topAnchor, constant: 10),
+      stack.bottomAnchor.constraint(equalTo: controlsCard.bottomAnchor, constant: -10),
+      stack.leadingAnchor.constraint(equalTo: controlsCard.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: controlsCard.trailingAnchor, constant: -12),
+      r1.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      r2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      r3.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      sep1.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      sep2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+    ])
+
+    rootStack.addArrangedSubview(controlsCard)
+  }
+
+  private func buildOfflineCard() {
+    let title = NSTextField(labelWithString: "Host Unavailable")
+    title.font = .systemFont(ofSize: 13.5, weight: .semibold)
+    title.textColor = .labelColor
+
+    let detail = NSTextField(labelWithString: "Start the SudoLoco service or click Refresh.")
+    detail.font = .systemFont(ofSize: 11.5, weight: .regular)
+    detail.textColor = .secondaryLabelColor
+    detail.alignment = .center
+
+    setupButton.bezelStyle = .rounded
+    setupButton.controlSize = .small
+    setupButton.target = self
+    setupButton.action = #selector(configureClicked)
+
+    let stack = NSStackView(views: [title, detail, setupButton])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 6
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    offlineCard.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      stack.topAnchor.constraint(equalTo: offlineCard.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: offlineCard.bottomAnchor, constant: -14),
+      stack.leadingAnchor.constraint(equalTo: offlineCard.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: offlineCard.trailingAnchor, constant: -12),
+    ])
+
+    rootStack.addArrangedSubview(offlineCard)
+  }
+
+  private func buildFooter() {
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.2.0"
+    let versionLeft = NSTextField(labelWithString: "Version \(version)")
+    versionLeft.font = .systemFont(ofSize: 12.5, weight: .regular)
+    versionLeft.textColor = .labelColor
+
+    let versionRight = NSTextField(labelWithString: "Up to date")
+    versionRight.font = .systemFont(ofSize: 12, weight: .regular)
+    versionRight.textColor = .secondaryLabelColor
+
+    let versionRow = NSStackView(views: [versionLeft, NSView(), versionRight])
+    versionRow.orientation = .horizontal
+    versionRow.alignment = .centerY
+    versionRow.edgeInsets = NSEdgeInsets(top: 2, left: 8, bottom: 2, right: 8)
+
+    pairRow.onClick = { [weak self] in
+      guard let self else { return }
+      if self.showingQR && !self.state.peers.isEmpty {
+        self.showingQR = false
+        self.render()
+      } else {
+        self.showingQR = true
+        self.callbacks.onEnsureQR?(false)
+        self.render()
+      }
+    }
+    loginRow.onClick = { [weak self] in self?.callbacks.onToggleLogin?() }
+    refreshRow.onClick = { [weak self] in self?.callbacks.onRefresh?() }
+    quitRow.onClick = { [weak self] in self?.callbacks.onQuit?() }
+
+    let footerStack = NSStackView(views: [versionRow, pairRow, loginRow, refreshRow, quitRow])
+    footerStack.orientation = .vertical
+    footerStack.alignment = .leading
+    footerStack.spacing = 2
+    for row in footerStack.arrangedSubviews {
+      row.widthAnchor.constraint(equalTo: footerStack.widthAnchor).isActive = true
+    }
+    rootStack.addArrangedSubview(footerStack)
+  }
+
+  func update(_ newState: PopoverState, autoShowQR: Bool = false) {
+    let grew = newState.peers.count > state.peers.count && !state.peers.isEmpty
+    let firstPaired = state.peers.isEmpty && !newState.peers.isEmpty
+    state = newState
+    if grew || firstPaired {
+      showingQR = false
+    } else if autoShowQR && newState.running && newState.peers.isEmpty {
+      showingQR = true
+    }
+    if isViewLoaded { render() }
+  }
+
+  private func render() {
+    syncing = true
+    defer { syncing = false }
+
+    headerIcon.image = Icons.sombrero(armed: state.armed)
+    headerSubtitle.stringValue =
+      !state.running
+      ? "Host Offline"
+      : (state.workerURL.isEmpty ? "Direct P2P · Connected" : "iroh P2P · Connected")
+    headerStateLabel.stringValue =
+      !state.running ? "Offline" : (state.armed ? "Running" : "Disarmed")
+    headerStateLabel.textColor = state.running ? .labelColor : .secondaryLabelColor
+    armedSwitch.state = (state.running && state.armed) ? .on : .off
+    armedSwitch.isEnabled = state.running
+
+    // Devices card
+    devicesCard.isHidden = !state.running
+    let count = state.peers.count
+    devicesHeadline.stringValue =
+      count == 0 ? "Ready to Pair" : (count == 1 ? "1 Device Paired" : "\(count) Devices Paired")
+    let prefix = state.nodeID.isEmpty ? "" : " · \(state.nodeID.prefix(12))…"
+    devicesSubline.stringValue = "\(state.hostname)\(prefix)"
+    devicesDot.color = !state.running ? .systemRed : (state.armed ? .systemBlue : .systemOrange)
+    devicesChevron.image = NSImage(
+      systemSymbolName: devicesExpanded ? "chevron.down" : "chevron.right",
+      accessibilityDescription: "Toggle devices")
+
+    devicesListStack.arrangedSubviews.forEach {
+      devicesListStack.removeArrangedSubview($0)
+      $0.removeFromSuperview()
+    }
+    if devicesExpanded && !state.peers.isEmpty {
+      devicesListStack.addArrangedSubview(HairlineView())
+      for peer in state.peers {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: "Phone")
+        icon.contentTintColor = .secondaryLabelColor
+        let name = NSTextField(labelWithString: peer.name)
+        name.font = .systemFont(ofSize: 12, weight: .medium)
+        name.textColor = .labelColor
+        let badge = NSTextField(labelWithString: peer.passkey ? "Passkey" : "Pending")
+        badge.font = .systemFont(ofSize: 11, weight: .regular)
+        badge.textColor = peer.passkey ? .systemGreen : .secondaryLabelColor
+        let row = NSStackView(views: [icon, name, NSView(), badge])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        devicesListStack.addArrangedSubview(row)
+        row.widthAnchor.constraint(equalTo: devicesListStack.widthAnchor).isActive = true
+      }
+      devicesListStack.isHidden = false
+    } else {
+      devicesListStack.isHidden = true
+    }
+
+    // Center card selection
+    let showQRNow = state.running && (showingQR || state.peers.isEmpty)
+    qrCard.isHidden = !showQRNow
+    controlsCard.isHidden = !(state.running && !showQRNow)
+    offlineCard.isHidden = state.running
+    setupButton.isHidden = !state.needsSetup
+
+    if showQRNow {
+      qrFrame.setQRImage(state.qrImage)
+      if !state.qrError.isEmpty {
+        qrCaption.stringValue = state.qrError
+        qrCaption.textColor = .systemOrange
+      } else if !state.qrNodePrefix.isEmpty {
+        qrCaption.stringValue = "Confirm \(state.qrNodePrefix)…"
+        qrCaption.textColor = .secondaryLabelColor
+      } else {
+        qrCaption.stringValue = "Generating single-use QR…"
+        qrCaption.textColor = .secondaryLabelColor
+      }
+      copyQRButton.title = state.copiedFlash ? "Copied!" : "Copy Link"
+      copyQRButton.isEnabled = state.qrImage != nil
+    }
+
+    // Controls
+    forwardSwitch.state = state.forwarding ? .on : .off
+    switch state.screenshotMode {
+    case "active_window": screenshotPopup.selectItem(at: 1)
+    case "full_display": screenshotPopup.selectItem(at: 2)
+    default: screenshotPopup.selectItem(at: 0)
+    }
+    shellSwitch.state = state.allowShell ? .on : .off
+    accessButton.isHidden = state.axTrusted
+    screenButton.isHidden = state.screenTrusted
+    permRow.isHidden = state.axTrusted && state.screenTrusted
+
+    // Footer
+    pairRow.isHidden = !state.running
+    pairRow.update(
+      title: (showQRNow && !state.peers.isEmpty) ? "Hide Pairing QR" : "Pair Phone via QR…")
+    loginRow.update(trailing: state.loginEnabled ? "✓" : "")
+
+    view.layoutSubtreeIfNeeded()
+    let fit = view.fittingSize
+    preferredContentSize = NSSize(width: 320, height: max(fit.height, 180))
+  }
+
+  @objc private func armedChanged() {
+    guard !syncing else { return }
+    callbacks.onToggleArmed?(armedSwitch.state == .on)
+  }
+  @objc private func forwardChanged() {
+    guard !syncing else { return }
+    callbacks.onToggleForward?(forwardSwitch.state == .on)
+  }
+  @objc private func screenshotChanged() {
+    guard !syncing else { return }
+    let modes = ["off", "window", "display"]
+    let idx = max(0, min(screenshotPopup.indexOfSelectedItem, modes.count - 1))
+    callbacks.onSetScreenshots?(modes[idx])
+  }
+  @objc private func shellChanged() {
+    guard !syncing else { return }
+    callbacks.onToggleShell?(shellSwitch.state == .on)
+  }
+  @objc private func devicesCardClicked() {
+    if state.peers.isEmpty {
+      callbacks.onCopyNode?()
+    } else {
+      devicesExpanded.toggle()
+      render()
+    }
+  }
+  @objc private func copyQRClicked() { callbacks.onCopyQR?() }
+  @objc private func rotateQRClicked() { callbacks.onEnsureQR?(true) }
+  @objc private func accessClicked() { callbacks.onRequestAccess?() }
+  @objc private func screenClicked() { callbacks.onRequestScreen?() }
+  @objc private func configureClicked() { callbacks.onConfigure?() }
+}
