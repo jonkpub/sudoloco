@@ -519,7 +519,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   var handoffActivity: NSUserActivity?
   var outsideClickMonitor: Any?
   var localKeyMonitor: Any?
-  let onboarding = OnboardingWindowController()
+  let permissionGuide = PermissionGuideController()
   var pendingPairPeer = ""
   var pendingPairFingerprint = ""
 
@@ -592,11 +592,28 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
   func updateStatusIcon() {
     let running = host.running
     let armed = running && host.status["disarmed"] as? Bool == false
-    item?.button?.image = Icons.status(running: running, armed: armed)
-    item?.button?.toolTip =
-      !running
-      ? "SudoLoco — unavailable"
-      : (armed ? "SudoLoco — remote sudo armed" : "SudoLoco — remote sudo disarmed")
+    guard let button = item?.button else { return }
+    button.image = Icons.status(running: running, armed: armed)
+
+    var pendingCount = 0
+    if running {
+      if !AXIsProcessTrusted() { pendingCount += 1 }
+      if !CGPreflightScreenCaptureAccess() { pendingCount += 1 }
+      if !pendingPairFingerprint.isEmpty { pendingCount += 1 }
+    }
+
+    if pendingCount > 0 {
+      button.imagePosition = .imageLeading
+      button.title = " \(pendingCount)"
+      button.toolTip = "SudoLoco — \(pendingCount) setup item(s) waiting"
+    } else {
+      button.imagePosition = .imageOnly
+      button.title = ""
+      button.toolTip =
+        !running
+        ? "SudoLoco — unavailable"
+        : (armed ? "SudoLoco — remote sudo armed" : "SudoLoco — remote sudo disarmed")
+    }
   }
   func pairedPeers() -> [JSON] { host.status["paired_peers"] as? [JSON] ?? [] }
   func prunePairingState() {
@@ -606,7 +623,10 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       autoHidePairing = false
       inlinePairingView = nil
     }
-    if !peers.isEmpty { closeOnboarding() }
+    if !peers.isEmpty {
+      onboardingWindow?.close()
+      onboardingWindow = nil
+    }
   }
   func tick() {
     if counter % 6 == 0 {
@@ -709,10 +729,6 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       onCopyNode: { [weak self] in self?.copyNode() },
       onRequestAccess: { [weak self] rect in self?.liftPermission(.accessibility, from: rect) },
       onRequestScreen: { [weak self] rect in self?.liftPermission(.screenRecording, from: rect) },
-      onOpenOnboarding: { [weak self] in
-        self?.popover.performClose(nil)
-        self?.showOnboarding()
-      },
       onConfigure: { [weak self] in
         self?.popover.performClose(nil)
         self?.configure()
@@ -774,7 +790,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       biometricLabel: bio.available ? bio.label : "Touch ID",
       biometricStatus: popoverBiometricStatus,
       pendingPairPeer: pendingPairPeer,
-      pendingPairFingerprint: pendingPairFingerprint
+      pendingPairFingerprint: pendingPairFingerprint,
+      liftedPermission: permissionGuide.activeKind
     )
     popoverVC.update(state, autoShowQR: autoShowQR)
   }
@@ -844,10 +861,16 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
       matching: [.leftMouseDown, .rightMouseDown]
     ) { [weak self] _ in
       guard let self, self.popover.isShown else { return }
+      // Keep the dropdown pinned open while a setup card is lifted out to System Settings!
+      if self.permissionGuide.isActive { return }
       self.popover.performClose(nil)
     }
     localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
       if event.keyCode == 53, let self, self.popover.isShown {
+        if self.permissionGuide.isActive {
+          self.permissionGuide.glideBackAndClose(granted: false)
+          return nil
+        }
         self.popover.performClose(nil)
         return nil
       }
@@ -1005,16 +1028,30 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     refresh()
   }
   func liftPermission(_ kind: PermissionKind, from sourceRect: NSRect?) {
-    let rect = sourceRect ?? popover.contentViewController?.view.window?.frame
-    popover.performClose(nil)
+    // Keep the dropdown pinned open while guiding the user in System Settings!
+    popover.behavior = .applicationDefined
+    let rect = sourceRect ?? popoverVC.screenRectForSetupCard(kind)
+
     if kind == .accessibility {
       _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": false] as CFDictionary)
     } else {
       _ = CGRequestScreenCaptureAccess()
     }
-    onboarding.guide.onGranted = { [weak self] _ in self?.syncPopoverModel() }
-    onboarding.guide.onReturn = { [weak self] _ in self?.syncPopoverModel() }
-    onboarding.guide.show(kind: kind, from: rect)
+
+    permissionGuide.onGranted = { [weak self] grantedKind in
+      guard let self else { return }
+      self.popover.behavior = .transient
+      self.updateStatusIcon()
+      self.popoverVC.celebratePermissionGranted(grantedKind)
+      self.syncPopoverModel()
+    }
+    permissionGuide.onReturn = { [weak self] _ in
+      guard let self else { return }
+      self.popover.behavior = .transient
+      self.syncPopoverModel()
+    }
+    permissionGuide.show(kind: kind, from: rect)
+    syncPopoverModel()
   }
   @objc func access() {
     liftPermission(.accessibility, from: nil)
@@ -1099,26 +1136,17 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDeleg
     }
   }
   func maybeShowOnboarding() {
-    guard !headless, !isTestMenu, !onboardingShown else { return }
-    guard host.running else { return }
+    // Setup steps now surface via the Papi menu-bar badge + inline macOS setup cards inside the dropdown.
     onboardingShown = true
-    guard pairedPeers().isEmpty || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() else {
-      return
-    }
-    showOnboarding()
   }
   func showOnboarding() {
-    onboarding.onComplete = { [weak self] in
-      guard let self else { return }
-      self.syncPopoverModel()
-      if self.pairedPeers().isEmpty, let button = self.item?.button, !self.popover.isShown {
-        self.togglePopover(button)
-      }
+    if !popover.isShown, let button = item?.button {
+      togglePopover(button)
     }
-    onboarding.show()
   }
   func closeOnboarding() {
-    onboarding.close()
+    permissionGuide.closeImmediate()
+    popover.behavior = .transient
     guard let panel = onboardingWindow else { return }
     onboardingWindow = nil
     panel.close()

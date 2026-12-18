@@ -1,26 +1,26 @@
 import AppKit
 
-// MARK: - SudoLoco Brand Tokens (matching crates/app/src/theme.rs & marks.rs)
+// MARK: - SudoLoco Brand Tokens
 
-private enum Brand {
+enum SudoBrand {
   static let obsidian = NSColor(srgbRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0)
-  static let obsidianTint = NSColor(srgbRed: 0.078, green: 0.075, blue: 0.071, alpha: 0.84)
-  static let cardFill = NSColor(srgbRed: 0.125, green: 0.122, blue: 0.133, alpha: 0.90)
+  static let obsidianTint = NSColor(srgbRed: 0.082, green: 0.078, blue: 0.075, alpha: 0.90)
+  static let cardFill = NSColor(srgbRed: 0.130, green: 0.127, blue: 0.138, alpha: 0.92)
   static let cardRim = NSColor(srgbRed: 0.961, green: 0.929, blue: 0.855, alpha: 0.12)
-  static let cardActiveRim = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.68)
+  static let cardActiveRim = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.72)
   static let ivory = NSColor(srgbRed: 0.961, green: 0.929, blue: 0.855, alpha: 1.0)
   static let ivoryMuted = NSColor(srgbRed: 0.722, green: 0.698, blue: 0.651, alpha: 1.0)
   static let ivoryFaint = NSColor(srgbRed: 0.522, green: 0.502, blue: 0.467, alpha: 1.0)
   static let gold = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0)
-  static let goldWash = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.15)
+  static let goldWash = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.16)
   static let espressoInk = NSColor(srgbRed: 0.110, green: 0.082, blue: 0.031, alpha: 1.0)
-  static let grantedFill = NSColor(srgbRed: 0.071, green: 0.243, blue: 0.188, alpha: 0.82)
-  static let grantedBorder = NSColor(srgbRed: 0.333, green: 0.859, blue: 0.596, alpha: 0.48)
+  static let grantedFill = NSColor(srgbRed: 0.071, green: 0.243, blue: 0.188, alpha: 0.88)
+  static let grantedBorder = NSColor(srgbRed: 0.333, green: 0.859, blue: 0.596, alpha: 0.55)
   static let grantedInk = NSColor(srgbRed: 0.333, green: 0.859, blue: 0.596, alpha: 1.0)
-  static let slotFill = NSColor(srgbRed: 0.035, green: 0.035, blue: 0.039, alpha: 0.48)
-  static let slotDash = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.44)
-  static let slotInk = NSColor(srgbRed: 0.604, green: 0.580, blue: 0.533, alpha: 1.0)
-  static let settingsRowFill = NSColor(srgbRed: 0.155, green: 0.153, blue: 0.162, alpha: 0.94)
+  static let slotFill = NSColor(srgbRed: 0.035, green: 0.035, blue: 0.039, alpha: 0.52)
+  static let slotDash = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.48)
+  static let slotInk = NSColor(srgbRed: 0.635, green: 0.608, blue: 0.557, alpha: 1.0)
+  static let settingsRowFill = NSColor(srgbRed: 0.160, green: 0.158, blue: 0.168, alpha: 0.95)
 }
 
 enum PermissionKind: Equatable {
@@ -36,8 +36,8 @@ enum PermissionKind: Equatable {
 
   var cardSubtitle: String {
     switch self {
-    case .accessibility: return "Mirrors Mac alerts to your phone so you never miss a prompt."
-    case .screenRecording: return "Streams a private peer-to-peer view of your screen on demand."
+    case .accessibility: return "Mirror Mac alerts to your phone."
+    case .screenRecording: return "Encrypted screen glance on demand."
     }
   }
 
@@ -74,7 +74,7 @@ enum PermissionKind: Equatable {
   }
 }
 
-// MARK: - Non-Activating Borderless Panel & First-Mouse Controls
+// MARK: - Non-Activating Borderless Panel (Above Popover & System Settings)
 
 private final class FloatingCardPanel: NSPanel {
   override var canBecomeKey: Bool { false }
@@ -85,7 +85,7 @@ private final class FirstMouseButton: NSButton {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// Bouncing SudoLoco gold upward arrow sitting above the draggable Settings row.
+/// Bouncing SudoLoco gold upward arrow above the draggable System Settings row.
 private final class BounceArrowView: NSView {
   private var phase: CGFloat = 0
   private var timer: Timer?
@@ -94,8 +94,8 @@ private final class BounceArrowView: NSView {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      widthAnchor.constraint(equalToConstant: 26),
-      heightAnchor.constraint(equalToConstant: 26),
+      widthAnchor.constraint(equalToConstant: 24),
+      heightAnchor.constraint(equalToConstant: 24),
     ])
   }
   required init?(coder: NSCoder) { fatalError() }
@@ -107,7 +107,7 @@ private final class BounceArrowView: NSView {
     if window != nil {
       timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
         guard let self else { return }
-        self.phase = (self.phase + 0.065).truncatingRemainder(dividingBy: .pi * 2)
+        self.phase = (self.phase + 0.07).truncatingRemainder(dividingBy: .pi * 2)
         self.needsDisplay = true
       }
     }
@@ -115,26 +115,25 @@ private final class BounceArrowView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     super.draw(dirtyRect)
-    let bob = sin(phase) * 2.4
+    let bob = sin(phase) * 2.2
     let cx = bounds.midX
     let cy = bounds.midY + bob
 
-    // Crisp upward arrow (gold fill + warm ivory hairline stroke)
     let p = NSBezierPath()
-    p.move(to: NSPoint(x: cx, y: cy + 10))
-    p.line(to: NSPoint(x: cx + 9, y: cy + 1))
-    p.line(to: NSPoint(x: cx + 4, y: cy + 1))
-    p.line(to: NSPoint(x: cx + 4, y: cy - 8))
-    p.line(to: NSPoint(x: cx - 4, y: cy - 8))
-    p.line(to: NSPoint(x: cx - 4, y: cy + 1))
-    p.line(to: NSPoint(x: cx - 9, y: cy + 1))
+    p.move(to: NSPoint(x: cx, y: cy + 9.5))
+    p.line(to: NSPoint(x: cx + 8.5, y: cy + 1))
+    p.line(to: NSPoint(x: cx + 3.8, y: cy + 1))
+    p.line(to: NSPoint(x: cx + 3.8, y: cy - 7.5))
+    p.line(to: NSPoint(x: cx - 3.8, y: cy - 7.5))
+    p.line(to: NSPoint(x: cx - 3.8, y: cy + 1))
+    p.line(to: NSPoint(x: cx - 8.5, y: cy + 1))
     p.close()
     p.lineJoinStyle = .round
 
-    Brand.gold.setFill()
+    SudoBrand.gold.setFill()
     p.fill()
-    Brand.ivory.withAlphaComponent(0.9).setStroke()
-    p.lineWidth = 1.2
+    SudoBrand.ivory.withAlphaComponent(0.9).setStroke()
+    p.lineWidth = 1.1
     p.stroke()
   }
 }
@@ -152,24 +151,24 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
     translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layer?.cornerRadius = 10
-    layer?.backgroundColor = Brand.settingsRowFill.cgColor
+    layer?.backgroundColor = SudoBrand.settingsRowFill.cgColor
     layer?.borderWidth = 1
-    layer?.borderColor = Brand.cardRim.cgColor
+    layer?.borderColor = SudoBrand.cardRim.cgColor
 
     iconView.translatesAutoresizingMaskIntoConstraints = false
     iconView.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
     iconView.imageScaling = .scaleProportionallyUpOrDown
 
     nameLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
-    nameLabel.textColor = Brand.ivory
+    nameLabel.textColor = SudoBrand.ivory
 
     hintLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-    hintLabel.textColor = Brand.gold
+    hintLabel.textColor = SudoBrand.gold
 
     let grip = NSImageView()
     grip.translatesAutoresizingMaskIntoConstraints = false
     grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag")
-    grip.contentTintColor = Brand.ivoryFaint
+    grip.contentTintColor = SudoBrand.ivoryFaint
 
     let row = NSStackView(views: [iconView, nameLabel, NSView(), hintLabel, grip])
     row.orientation = .horizontal
@@ -231,23 +230,22 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
   }
 }
 
-// MARK: - Floating Lift-Off Card Controller (Tracks System Settings Live)
+// MARK: - Floating Lift-Off Card Controller (Lifts from Dropdown -> Docks Under System Settings)
 
 final class PermissionGuideController {
   private var panel: FloatingCardPanel?
   private var glassView: NSVisualEffectView?
   private var instructionLabel: NSTextField?
   private var arrowView: BounceArrowView?
-  private var dragRow: DraggableSettingsRow?
-  private var backButton: FirstMouseButton?
   private var trackTimer: Timer?
-  private var currentKind: PermissionKind?
+  private(set) var activeKind: PermissionKind?
   private var originRect: NSRect = .zero
   private var isAnimating = false
   private var isDragging = false
   private var pollTick = 0
   private var grantedHandled = false
 
+  var isActive: Bool { panel != nil }
   var onGranted: ((PermissionKind) -> Void)?
   var onReturn: ((PermissionKind) -> Void)?
 
@@ -307,18 +305,18 @@ final class PermissionGuideController {
 
   func show(kind: PermissionKind, from sourceRect: NSRect?) {
     closeImmediate()
-    currentKind = kind
+    activeKind = kind
     grantedHandled = false
     pollTick = 0
 
     let fallbackScreen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
     let startRect =
-      sourceRect
+      (sourceRect.flatMap { $0.width >= 100 && $0.height >= 40 ? $0 : nil })
       ?? NSRect(
-        x: fallbackScreen.midX - 220, y: fallbackScreen.midY - 54, width: 440, height: 108)
+        x: fallbackScreen.maxX - 340, y: fallbackScreen.maxY - 240, width: 300, height: 84)
     originRect = startRect
 
-    // Open System Settings straight to the exact Privacy pane (zero osascript / Automation needed)
+    // Open System Settings straight to the exact Privacy pane
     NSWorkspace.shared.open(kind.settingsURL)
 
     let p = FloatingCardPanel(
@@ -329,7 +327,8 @@ final class PermissionGuideController {
     p.backgroundColor = .clear
     p.hasShadow = true
     p.isFloatingPanel = true
-    p.level = .floating
+    // Sit ABOVE both NSPopover (.popUpMenu = 101) and System Settings so the card visibly lifts out
+    p.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
     p.hidesOnDeactivate = false
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     p.appearance = NSAppearance(named: .darkAqua)
@@ -342,9 +341,9 @@ final class PermissionGuideController {
     glass.wantsLayer = true
     glass.layer?.cornerRadius = 16
     glass.layer?.masksToBounds = true
-    glass.layer?.backgroundColor = Brand.obsidianTint.cgColor
-    glass.layer?.borderWidth = 1.2
-    glass.layer?.borderColor = Brand.cardActiveRim.cgColor
+    glass.layer?.backgroundColor = SudoBrand.obsidianTint.cgColor
+    glass.layer?.borderWidth = 1.25
+    glass.layer?.borderColor = SudoBrand.cardActiveRim.cgColor
     glassView = glass
 
     let arrow = BounceArrowView()
@@ -366,20 +365,18 @@ final class PermissionGuideController {
     back.layer?.cornerRadius = 15
     back.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.10).cgColor
     back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")
-    back.contentTintColor = Brand.ivoryMuted
+    back.contentTintColor = SudoBrand.ivoryMuted
     back.toolTip = "Return card to SudoLoco"
     back.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       back.widthAnchor.constraint(equalToConstant: 30),
       back.heightAnchor.constraint(equalToConstant: 30),
     ])
-    backButton = back
 
     let row = DraggableSettingsRow()
     row.onDragStateChanged = { [weak self] dragging in
       self?.isDragging = dragging
     }
-    dragRow = row
 
     let bottomRow = NSStackView(views: [back, row])
     bottomRow.orientation = .horizontal
@@ -407,17 +404,17 @@ final class PermissionGuideController {
     panel = p
 
     // Wait briefly for System Settings window to appear, then gracefully glide beneath its list.
-    waitForSettingsAndGlide(attemptsRemaining: 30)
+    waitForSettingsAndGlide(attemptsRemaining: 36)
   }
 
   private static func makeInstruction(for kind: PermissionKind) -> NSAttributedString {
     let base: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 13, weight: .regular),
-      .foregroundColor: Brand.ivoryMuted,
+      .foregroundColor: SudoBrand.ivoryMuted,
     ]
     let bold: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-      .foregroundColor: Brand.ivory,
+      .foregroundColor: SudoBrand.ivory,
     ]
     let str = NSMutableAttributedString(string: "Drag ", attributes: base)
     str.append(NSAttributedString(string: "SudoLoco", attributes: bold))
@@ -448,7 +445,7 @@ final class PermissionGuideController {
     isAnimating = true
     NSAnimationContext.runAnimationGroup(
       { ctx in
-        ctx.duration = 0.44
+        ctx.duration = 0.45
         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
         p.animator().setFrame(target, display: true)
         p.animator().alphaValue = 1.0
@@ -462,10 +459,9 @@ final class PermissionGuideController {
   private func startLiveTracking() {
     trackTimer?.invalidate()
     trackTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-      guard let self, let p = self.panel, let kind = self.currentKind else { return }
+      guard let self, let p = self.panel, let kind = self.activeKind else { return }
       self.pollTick += 1
 
-      // Track System Settings window live at 30fps (paused while animating or mid-drag)
       if !self.isAnimating && !self.isDragging, let sf = Self.systemSettingsFrame() {
         let next = Self.dockedRect(for: sf)
         if abs(next.origin.x - p.frame.origin.x) > 0.5
@@ -476,7 +472,6 @@ final class PermissionGuideController {
         }
       }
 
-      // Check permission grant every ~0.5s
       if self.pollTick % 15 == 0 && !self.grantedHandled && kind.isGranted {
         self.handleGranted(kind: kind)
       }
@@ -488,30 +483,29 @@ final class PermissionGuideController {
     trackTimer?.invalidate()
     trackTimer = nil
 
-    glassView?.layer?.borderColor = Brand.grantedBorder.cgColor
-    glassView?.layer?.backgroundColor = Brand.grantedFill.cgColor
+    glassView?.layer?.borderColor = SudoBrand.grantedBorder.cgColor
+    glassView?.layer?.backgroundColor = SudoBrand.grantedFill.cgColor
     arrowView?.isHidden = true
     instructionLabel?.attributedStringValue = NSAttributedString(
-      string: "✓  Unlocked — you’re good to go.",
+      string: "✓  Unlocked — Papi’s in!",
       attributes: [
         .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
-        .foregroundColor: Brand.grantedInk,
+        .foregroundColor: SudoBrand.grantedInk,
       ])
-    onGranted?(kind)
 
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.78) { [weak self] in
-      self?.glideBackAndClose(notifyReturn: false)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+      self?.glideBackAndClose(granted: true)
     }
   }
 
   @objc private func backClicked() {
-    glideBackAndClose(notifyReturn: true)
+    glideBackAndClose(granted: false)
   }
 
-  func glideBackAndClose(notifyReturn: Bool) {
+  func glideBackAndClose(granted: Bool) {
     trackTimer?.invalidate()
     trackTimer = nil
-    guard let p = panel, let kind = currentKind else {
+    guard let p = panel, let kind = activeKind else {
       closeImmediate()
       return
     }
@@ -525,7 +519,11 @@ final class PermissionGuideController {
       },
       completionHandler: { [weak self] in
         self?.closeImmediate()
-        if notifyReturn { self?.onReturn?(kind) }
+        if granted {
+          self?.onGranted?(kind)
+        } else {
+          self?.onReturn?(kind)
+        }
       })
   }
 
@@ -536,424 +534,6 @@ final class PermissionGuideController {
     panel = nil
     isAnimating = false
     isDragging = false
-    currentKind = nil
-  }
-}
-
-// MARK: - Dashed Lift-Off Placeholder Slot View
-
-private final class DashedSlotView: NSView {
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layer?.cornerRadius = 20
-    layer?.backgroundColor = Brand.slotFill.cgColor
-
-    let primary = NSTextField(labelWithString: "COMPLETE IN SYSTEM SETTINGS")
-    primary.font = .systemFont(ofSize: 11.5, weight: .semibold)
-    primary.textColor = Brand.slotInk
-    primary.alignment = .center
-
-    let secondary = NSTextField(
-      labelWithString: "Drop SudoLoco in the list — this slot will snap back.")
-    secondary.font = .systemFont(ofSize: 10.5, weight: .regular)
-    secondary.textColor = Brand.ivoryFaint
-    secondary.alignment = .center
-
-    let stack = NSStackView(views: [primary, secondary])
-    stack.orientation = .vertical
-    stack.alignment = .centerX
-    stack.spacing = 3
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
-
-    NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 82),
-      stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-    ])
-  }
-  required init?(coder: NSCoder) { fatalError() }
-
-  override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
-    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 20, yRadius: 20)
-    Brand.slotDash.setStroke()
-    path.lineWidth = 1.4
-    path.setLineDash([5, 4], count: 2, phase: 0)
-    path.stroke()
-  }
-}
-
-// MARK: - Onboarding Permission Card Row
-
-private final class OnboardingPermissionRow: NSView {
-  let kind: PermissionKind
-  private let cardContainer = NSView()
-  private let slotView = DashedSlotView()
-  private let allowButton = NSButton(title: "Allow", target: nil, action: nil)
-  private let doneBadge = NSView()
-  var onAllow: ((PermissionKind, NSRect) -> Void)?
-
-  init(kind: PermissionKind) {
-    self.kind = kind
-    super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
-
-    cardContainer.translatesAutoresizingMaskIntoConstraints = false
-    cardContainer.wantsLayer = true
-    cardContainer.layer?.cornerRadius = 20
-    cardContainer.layer?.backgroundColor = Brand.cardFill.cgColor
-    cardContainer.layer?.borderWidth = 1
-    cardContainer.layer?.borderColor = Brand.cardRim.cgColor
-
-    let iconBox = NSView()
-    iconBox.translatesAutoresizingMaskIntoConstraints = false
-    iconBox.wantsLayer = true
-    iconBox.layer?.cornerRadius = 12
-    iconBox.layer?.backgroundColor = Brand.goldWash.cgColor
-    iconBox.layer?.borderWidth = 1
-    iconBox.layer?.borderColor = Brand.gold.withAlphaComponent(0.32).cgColor
-    NSLayoutConstraint.activate([
-      iconBox.widthAnchor.constraint(equalToConstant: 44),
-      iconBox.heightAnchor.constraint(equalToConstant: 44),
-    ])
-
-    let glyph = NSImageView()
-    glyph.translatesAutoresizingMaskIntoConstraints = false
-    let cfg = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium)
-    glyph.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: kind.cardTitle)?
-      .withSymbolConfiguration(cfg)
-    glyph.contentTintColor = Brand.gold
-    iconBox.addSubview(glyph)
-    NSLayoutConstraint.activate([
-      glyph.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-      glyph.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-    ])
-
-    let title = NSTextField(labelWithString: kind.cardTitle)
-    title.font = .systemFont(ofSize: 15, weight: .semibold)
-    title.textColor = Brand.ivory
-
-    let subtitle = NSTextField(labelWithString: kind.cardSubtitle)
-    subtitle.font = .systemFont(ofSize: 12, weight: .regular)
-    subtitle.textColor = Brand.ivoryMuted
-    subtitle.lineBreakMode = .byTruncatingTail
-
-    let textStack = NSStackView(views: [title, subtitle])
-    textStack.orientation = .vertical
-    textStack.alignment = .leading
-    textStack.spacing = 2
-
-    allowButton.isBordered = false
-    allowButton.wantsLayer = true
-    allowButton.layer?.cornerRadius = 14
-    allowButton.layer?.backgroundColor = Brand.gold.cgColor
-    allowButton.attributedTitle = NSAttributedString(
-      string: "Allow",
-      attributes: [
-        .foregroundColor: Brand.espressoInk,
-        .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-      ])
-    allowButton.translatesAutoresizingMaskIntoConstraints = false
-    allowButton.target = self
-    allowButton.action = #selector(allowClicked)
-    NSLayoutConstraint.activate([
-      allowButton.widthAnchor.constraint(equalToConstant: 74),
-      allowButton.heightAnchor.constraint(equalToConstant: 28),
-    ])
-
-    doneBadge.translatesAutoresizingMaskIntoConstraints = false
-    doneBadge.wantsLayer = true
-    doneBadge.layer?.cornerRadius = 13
-    doneBadge.layer?.backgroundColor = Brand.grantedFill.cgColor
-    doneBadge.layer?.borderWidth = 1
-    doneBadge.layer?.borderColor = Brand.grantedBorder.cgColor
-    let doneText = NSTextField(labelWithString: "Done ✓")
-    doneText.font = .systemFont(ofSize: 12.5, weight: .semibold)
-    doneText.textColor = Brand.grantedInk
-    doneText.translatesAutoresizingMaskIntoConstraints = false
-    doneBadge.addSubview(doneText)
-    NSLayoutConstraint.activate([
-      doneBadge.heightAnchor.constraint(equalToConstant: 26),
-      doneText.leadingAnchor.constraint(equalTo: doneBadge.leadingAnchor, constant: 11),
-      doneText.trailingAnchor.constraint(equalTo: doneBadge.trailingAnchor, constant: -11),
-      doneText.centerYAnchor.constraint(equalTo: doneBadge.centerYAnchor),
-    ])
-
-    let row = NSStackView(views: [iconBox, textStack, NSView(), allowButton, doneBadge])
-    row.orientation = .horizontal
-    row.alignment = .centerY
-    row.spacing = 14
-    row.translatesAutoresizingMaskIntoConstraints = false
-    cardContainer.addSubview(row)
-
-    addSubview(slotView)
-    addSubview(cardContainer)
-
-    NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 82),
-      cardContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-      cardContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-      cardContainer.topAnchor.constraint(equalTo: topAnchor),
-      cardContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-      slotView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      slotView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      slotView.topAnchor.constraint(equalTo: topAnchor),
-      slotView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      row.leadingAnchor.constraint(equalTo: cardContainer.leadingAnchor, constant: 16),
-      row.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -16),
-      row.centerYAnchor.constraint(equalTo: cardContainer.centerYAnchor),
-    ])
-
-    slotView.isHidden = true
-    refresh(lifted: false)
-  }
-  required init?(coder: NSCoder) { fatalError() }
-
-  func refresh(lifted: Bool) {
-    let granted = kind.isGranted
-    slotView.isHidden = !lifted
-    cardContainer.isHidden = lifted
-    allowButton.isHidden = granted
-    doneBadge.isHidden = !granted
-  }
-
-  @objc private func allowClicked() {
-    guard let win = window else { return }
-    let inWin = convert(bounds, to: nil)
-    let screenRect = win.convertToScreen(inWin)
-    onAllow?(kind, screenRect)
-  }
-}
-
-// MARK: - Main "SudoLoco works with macOS" Onboarding Window
-
-final class OnboardingWindowController: NSObject, NSWindowDelegate {
-  private var window: NSPanel?
-  private var subtitleLabel: NSTextField?
-  private var continueButton: NSButton?
-  private var accessRow: OnboardingPermissionRow?
-  private var screenRow: OnboardingPermissionRow?
-  private var liftedKind: PermissionKind?
-  private var refreshTimer: Timer?
-
-  let guide = PermissionGuideController()
-  var onComplete: (() -> Void)?
-
-  var isVisible: Bool { window?.isVisible == true }
-
-  func show() {
-    if let existing = window {
-      refreshUI()
-      existing.makeKeyAndOrderFront(nil)
-      NSApp.activate(ignoringOtherApps: true)
-      return
-    }
-
-    let width: CGFloat = 540
-    let height: CGFloat = 468
-    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-    let frame = NSRect(
-      x: screen.midX - width / 2, y: screen.midY - height / 2 + 20, width: width, height: height)
-
-    let p = NSPanel(
-      contentRect: frame,
-      styleMask: [.titled, .closable, .fullSizeContentView],
-      backing: .buffered, defer: false)
-    p.title = ""
-    p.titlebarAppearsTransparent = true
-    p.isMovableByWindowBackground = true
-    p.isReleasedWhenClosed = false
-    p.appearance = NSAppearance(named: .darkAqua)
-    p.delegate = self
-
-    let glass = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
-    glass.material = .hudWindow
-    glass.blendingMode = .behindWindow
-    glass.state = .active
-    glass.wantsLayer = true
-    glass.layer?.backgroundColor = Brand.obsidianTint.cgColor
-
-    // Hero Papi Sombrero app icon badge
-    let heroBadge = NSView()
-    heroBadge.translatesAutoresizingMaskIntoConstraints = false
-    heroBadge.wantsLayer = true
-    heroBadge.layer?.cornerRadius = 18
-    heroBadge.layer?.backgroundColor = Brand.obsidian.cgColor
-    heroBadge.layer?.borderWidth = 1.2
-    heroBadge.layer?.borderColor = Brand.gold.withAlphaComponent(0.45).cgColor
-    NSLayoutConstraint.activate([
-      heroBadge.widthAnchor.constraint(equalToConstant: 66),
-      heroBadge.heightAnchor.constraint(equalToConstant: 66),
-    ])
-
-    let heroIcon = NSImageView()
-    heroIcon.translatesAutoresizingMaskIntoConstraints = false
-    heroIcon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-    heroIcon.imageScaling = .scaleProportionallyUpOrDown
-    heroBadge.addSubview(heroIcon)
-    NSLayoutConstraint.activate([
-      heroIcon.widthAnchor.constraint(equalToConstant: 56),
-      heroIcon.heightAnchor.constraint(equalToConstant: 56),
-      heroIcon.centerXAnchor.constraint(equalTo: heroBadge.centerXAnchor),
-      heroIcon.centerYAnchor.constraint(equalTo: heroBadge.centerYAnchor),
-    ])
-
-    let headline = NSTextField(labelWithString: "SudoLoco works with macOS")
-    headline.font = .systemFont(ofSize: 25, weight: .bold)
-    headline.textColor = Brand.ivory
-    headline.alignment = .center
-
-    let subtitle = NSTextField(
-      wrappingLabelWithString:
-        "Grant two quick permissions to put this Mac in your pocket. Everything stays direct and encrypted."
-    )
-    subtitle.font = .systemFont(ofSize: 13, weight: .regular)
-    subtitle.textColor = Brand.ivoryMuted
-    subtitle.alignment = .center
-    subtitle.preferredMaxLayoutWidth = 420
-    subtitleLabel = subtitle
-
-    let accRow = OnboardingPermissionRow(kind: .accessibility)
-    accRow.onAllow = { [weak self] kind, rect in self?.liftCard(kind: kind, from: rect) }
-    accessRow = accRow
-
-    let scrRow = OnboardingPermissionRow(kind: .screenRecording)
-    scrRow.onAllow = { [weak self] kind, rect in self?.liftCard(kind: kind, from: rect) }
-    screenRow = scrRow
-
-    let cardsStack = NSStackView(views: [accRow, scrRow])
-    cardsStack.orientation = .vertical
-    cardsStack.spacing = 14
-    cardsStack.translatesAutoresizingMaskIntoConstraints = false
-
-    let cont = NSButton(title: "Continue", target: self, action: #selector(continueClicked))
-    cont.isBordered = false
-    cont.wantsLayer = true
-    cont.layer?.cornerRadius = 15
-    cont.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      cont.widthAnchor.constraint(equalToConstant: 108),
-      cont.heightAnchor.constraint(equalToConstant: 32),
-    ])
-    continueButton = cont
-
-    let footerRow = NSStackView(views: [NSView(), cont])
-    footerRow.orientation = .horizontal
-    footerRow.alignment = .centerY
-    footerRow.translatesAutoresizingMaskIntoConstraints = false
-
-    let root = NSStackView(views: [heroBadge, headline, subtitle, cardsStack, NSView(), footerRow])
-    root.orientation = .vertical
-    root.alignment = .centerX
-    root.spacing = 10
-    root.setCustomSpacing(16, after: heroBadge)
-    root.setCustomSpacing(6, after: headline)
-    root.setCustomSpacing(26, after: subtitle)
-    root.translatesAutoresizingMaskIntoConstraints = false
-    glass.addSubview(root)
-
-    NSLayoutConstraint.activate([
-      root.topAnchor.constraint(equalTo: glass.topAnchor, constant: 42),
-      root.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -22),
-      root.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 44),
-      root.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -44),
-      cardsStack.widthAnchor.constraint(equalTo: root.widthAnchor),
-      accRow.widthAnchor.constraint(equalTo: cardsStack.widthAnchor),
-      scrRow.widthAnchor.constraint(equalTo: cardsStack.widthAnchor),
-      footerRow.widthAnchor.constraint(equalTo: root.widthAnchor),
-    ])
-
-    guide.onGranted = { [weak self] _ in
-      self?.liftedKind = nil
-      self?.refreshUI()
-      self?.window?.makeKeyAndOrderFront(nil)
-      NSApp.activate(ignoringOtherApps: true)
-    }
-    guide.onReturn = { [weak self] _ in
-      self?.liftedKind = nil
-      self?.refreshUI()
-      self?.window?.makeKeyAndOrderFront(nil)
-      NSApp.activate(ignoringOtherApps: true)
-    }
-
-    p.contentView = glass
-    p.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
-    window = p
-    refreshUI()
-
-    refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-      self?.refreshUI()
-    }
-  }
-
-  func liftCard(kind: PermissionKind, from sourceRect: NSRect?) {
-    if kind == .accessibility {
-      _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": false] as CFDictionary)
-    } else {
-      _ = CGRequestScreenCaptureAccess()
-    }
-    liftedKind = kind
-    refreshUI()
-    guide.show(kind: kind, from: sourceRect)
-  }
-
-  func close() {
-    refreshTimer?.invalidate()
-    refreshTimer = nil
-    guide.closeImmediate()
-    window?.close()
-    window = nil
-    liftedKind = nil
-  }
-
-  func windowWillClose(_ notification: Notification) {
-    refreshTimer?.invalidate()
-    refreshTimer = nil
-    guide.closeImmediate()
-    liftedKind = nil
-    window = nil
-  }
-
-  private func refreshUI() {
-    accessRow?.refresh(lifted: liftedKind == .accessibility)
-    screenRow?.refresh(lifted: liftedKind == .screenRecording)
-
-    let bothGranted = PermissionKind.accessibility.isGranted && PermissionKind.screenRecording.isGranted
-    subtitleLabel?.stringValue =
-      bothGranted
-      ? "House rules are set. Your Mac is ready to pair."
-      : "Grant two quick permissions to put this Mac in your pocket. Everything stays direct and encrypted."
-
-    if let cont = continueButton {
-      if bothGranted {
-        cont.layer?.backgroundColor = Brand.gold.cgColor
-        cont.layer?.borderWidth = 0
-        cont.attributedTitle = NSAttributedString(
-          string: "All Set",
-          attributes: [
-            .foregroundColor: Brand.espressoInk,
-            .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
-          ])
-      } else {
-        cont.layer?.backgroundColor = Brand.cardFill.cgColor
-        cont.layer?.borderWidth = 1
-        cont.layer?.borderColor = Brand.cardRim.cgColor
-        cont.attributedTitle = NSAttributedString(
-          string: "Continue",
-          attributes: [
-            .foregroundColor: Brand.ivoryMuted,
-            .font: NSFont.systemFont(ofSize: 13.5, weight: .medium),
-          ])
-      }
-    }
-  }
-
-  @objc private func continueClicked() {
-    close()
-    onComplete?()
+    activeKind = nil
   }
 }

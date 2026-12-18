@@ -23,6 +23,7 @@ struct PopoverState {
   var biometricStatus = ""
   var pendingPairPeer = ""
   var pendingPairFingerprint = ""
+  var liftedPermission: PermissionKind?
 }
 
 struct PopoverCallbacks {
@@ -37,7 +38,6 @@ struct PopoverCallbacks {
   var onCopyNode: (() -> Void)?
   var onRequestAccess: ((NSRect?) -> Void)?
   var onRequestScreen: ((NSRect?) -> Void)?
-  var onOpenOnboarding: (() -> Void)?
   var onConfigure: (() -> Void)?
   var onAuthenticateBiometric: (() -> Void)?
   var onDecidePairing: ((Bool) -> Void)?
@@ -292,6 +292,244 @@ private final class PopoverActionRow: NSView {
   }
 }
 
+/// Dashed placeholder shown inside the dropdown while a setup card is lifted out to System Settings.
+private final class DropdownDashedSlotView: NSView {
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+    layer?.cornerRadius = 12
+    layer?.backgroundColor = SudoBrand.slotFill.cgColor
+
+    let label = NSTextField(labelWithString: "COMPLETE IN SYSTEM SETTINGS")
+    label.font = .systemFont(ofSize: 10.5, weight: .semibold)
+    label.textColor = SudoBrand.slotInk
+    label.alignment = .center
+    label.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(label)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 62),
+      label.centerXAnchor.constraint(equalTo: centerXAnchor),
+      label.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
+    SudoBrand.slotDash.setStroke()
+    path.lineWidth = 1.3
+    path.setLineDash([5, 4], count: 2, phase: 0)
+    path.stroke()
+  }
+}
+
+/// macOS-style setup notification card living directly inside the dropdown:
+/// lifts off into System Settings on Allow, then turns green with an animated check and slides away.
+private final class SetupStepCard: NSView {
+  let kind: PermissionKind
+  private let cardBox = NSView()
+  private let slotView = DropdownDashedSlotView()
+  private let iconBox = NSView()
+  private let glyphView = NSImageView()
+  private let titleLabel = NSTextField(labelWithString: "")
+  private let subtitleLabel = NSTextField(labelWithString: "")
+  private let allowButton = NSButton(title: "Allow", target: nil, action: nil)
+  private let checkBadge = NSView()
+  private let checkGlyph = NSImageView()
+  private(set) var animatingOut = false
+  var onAllow: ((PermissionKind, NSRect) -> Void)?
+
+  init(kind: PermissionKind) {
+    self.kind = kind
+    super.init(frame: .zero)
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+
+    cardBox.translatesAutoresizingMaskIntoConstraints = false
+    cardBox.wantsLayer = true
+    cardBox.layer?.cornerRadius = 12
+    cardBox.layer?.backgroundColor = SudoBrand.cardFill.cgColor
+    cardBox.layer?.borderWidth = 1
+    cardBox.layer?.borderColor = SudoBrand.cardRim.cgColor
+
+    iconBox.translatesAutoresizingMaskIntoConstraints = false
+    iconBox.wantsLayer = true
+    iconBox.layer?.cornerRadius = 9
+    iconBox.layer?.backgroundColor = SudoBrand.goldWash.cgColor
+    iconBox.layer?.borderWidth = 1
+    iconBox.layer?.borderColor = SudoBrand.gold.withAlphaComponent(0.32).cgColor
+    NSLayoutConstraint.activate([
+      iconBox.widthAnchor.constraint(equalToConstant: 34),
+      iconBox.heightAnchor.constraint(equalToConstant: 34),
+    ])
+
+    glyphView.translatesAutoresizingMaskIntoConstraints = false
+    let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    glyphView.image = NSImage(
+      systemSymbolName: kind.symbolName, accessibilityDescription: kind.cardTitle)?
+      .withSymbolConfiguration(cfg)
+    glyphView.contentTintColor = SudoBrand.gold
+    iconBox.addSubview(glyphView)
+    NSLayoutConstraint.activate([
+      glyphView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
+      glyphView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+    ])
+
+    titleLabel.stringValue = kind.cardTitle
+    titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+    titleLabel.textColor = SudoBrand.ivory
+    titleLabel.lineBreakMode = .byTruncatingTail
+
+    subtitleLabel.stringValue = kind.cardSubtitle
+    subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+    subtitleLabel.textColor = SudoBrand.ivoryMuted
+    subtitleLabel.lineBreakMode = .byTruncatingTail
+
+    let textStack = NSStackView(views: [titleLabel, subtitleLabel])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 1
+
+    allowButton.isBordered = false
+    allowButton.wantsLayer = true
+    allowButton.layer?.cornerRadius = 12
+    allowButton.layer?.backgroundColor = SudoBrand.gold.cgColor
+    allowButton.attributedTitle = NSAttributedString(
+      string: "Allow",
+      attributes: [
+        .foregroundColor: SudoBrand.espressoInk,
+        .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+      ])
+    allowButton.translatesAutoresizingMaskIntoConstraints = false
+    allowButton.target = self
+    allowButton.action = #selector(allowClicked)
+    NSLayoutConstraint.activate([
+      allowButton.widthAnchor.constraint(equalToConstant: 56),
+      allowButton.heightAnchor.constraint(equalToConstant: 24),
+    ])
+
+    checkBadge.translatesAutoresizingMaskIntoConstraints = false
+    checkBadge.wantsLayer = true
+    checkBadge.layer?.cornerRadius = 13
+    checkBadge.layer?.backgroundColor = SudoBrand.grantedInk.cgColor
+    checkBadge.isHidden = true
+    NSLayoutConstraint.activate([
+      checkBadge.widthAnchor.constraint(equalToConstant: 26),
+      checkBadge.heightAnchor.constraint(equalToConstant: 26),
+    ])
+
+    checkGlyph.translatesAutoresizingMaskIntoConstraints = false
+    let checkCfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+    checkGlyph.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Done")?
+      .withSymbolConfiguration(checkCfg)
+    checkGlyph.contentTintColor = SudoBrand.espressoInk
+    checkBadge.addSubview(checkGlyph)
+    NSLayoutConstraint.activate([
+      checkGlyph.centerXAnchor.constraint(equalTo: checkBadge.centerXAnchor),
+      checkGlyph.centerYAnchor.constraint(equalTo: checkBadge.centerYAnchor),
+    ])
+
+    let row = NSStackView(views: [iconBox, textStack, NSView(), allowButton, checkBadge])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 9
+    row.translatesAutoresizingMaskIntoConstraints = false
+    cardBox.addSubview(row)
+
+    addSubview(slotView)
+    addSubview(cardBox)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 62),
+      cardBox.leadingAnchor.constraint(equalTo: leadingAnchor),
+      cardBox.trailingAnchor.constraint(equalTo: trailingAnchor),
+      cardBox.topAnchor.constraint(equalTo: topAnchor),
+      cardBox.bottomAnchor.constraint(equalTo: bottomAnchor),
+      slotView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      slotView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      slotView.topAnchor.constraint(equalTo: topAnchor),
+      slotView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      row.leadingAnchor.constraint(equalTo: cardBox.leadingAnchor, constant: 10),
+      row.trailingAnchor.constraint(equalTo: cardBox.trailingAnchor, constant: -10),
+      row.centerYAnchor.constraint(equalTo: cardBox.centerYAnchor),
+    ])
+    slotView.isHidden = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func setLifted(_ lifted: Bool) {
+    guard !animatingOut else { return }
+    slotView.isHidden = !lifted
+    cardBox.isHidden = lifted
+  }
+
+  func playGrantedAndSlideAway(completion: @escaping () -> Void) {
+    guard !animatingOut else { return }
+    animatingOut = true
+    slotView.isHidden = true
+    cardBox.isHidden = false
+    allowButton.isHidden = true
+    checkBadge.isHidden = false
+
+    // Turn card felt-emerald green + update copy
+    cardBox.layer?.backgroundColor = SudoBrand.grantedFill.cgColor
+    cardBox.layer?.borderColor = SudoBrand.grantedBorder.cgColor
+    iconBox.layer?.backgroundColor = SudoBrand.grantedInk.withAlphaComponent(0.2).cgColor
+    iconBox.layer?.borderColor = SudoBrand.grantedBorder.cgColor
+    glyphView.contentTintColor = SudoBrand.grantedInk
+    subtitleLabel.stringValue = "Unlocked — you’re good to go."
+    subtitleLabel.textColor = SudoBrand.grantedInk
+
+    // Spring-bounce the checkmark badge
+    if let badgeLayer = checkBadge.layer {
+      let spring = CASpringAnimation(keyPath: "transform.scale")
+      spring.fromValue = 0.35
+      spring.toValue = 1.0
+      spring.damping = 10
+      spring.stiffness = 220
+      spring.duration = spring.settlingDuration
+      badgeLayer.add(spring, forKey: "checkPop")
+    }
+
+    // Hold briefly so user sees the green check, then slide smoothly to the right and fade out
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+      guard let self else { return }
+      NSAnimationContext.runAnimationGroup(
+        { ctx in
+          ctx.duration = 0.32
+          ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+          self.animator().alphaValue = 0.0
+          if let layer = self.layer {
+            let slide = CABasicAnimation(keyPath: "transform.translation.x")
+            slide.fromValue = 0
+            slide.toValue = 48
+            slide.duration = 0.32
+            slide.fillMode = .forwards
+            slide.isRemovedOnCompletion = false
+            layer.add(slide, forKey: "slideOut")
+          }
+        },
+        completionHandler: {
+          self.animatingOut = false
+          self.isHidden = true
+          self.alphaValue = 1.0
+          self.layer?.removeAnimation(forKey: "slideOut")
+          completion()
+        })
+    }
+  }
+
+  @objc private func allowClicked() {
+    guard let win = window else { return }
+    let inWin = convert(bounds, to: nil)
+    let screenRect = win.convertToScreen(inWin)
+    onAllow?(kind, screenRect)
+  }
+}
+
 final class PopoverViewController: NSViewController {
   var callbacks = PopoverCallbacks()
   private var state = PopoverState()
@@ -331,14 +569,15 @@ final class PopoverViewController: NSViewController {
   private let pairDenyButton = NSButton(title: "Deny", target: nil, action: nil)
   private var pairConfirmAnimating = false
 
+  // Inline macOS Setup Notification Cards (disappear with green check + slide away when granted)
+  private let accessSetupCard = SetupStepCard(kind: .accessibility)
+  private let screenSetupCard = SetupStepCard(kind: .screenRecording)
+
   // Controls card
   private let controlsCard = CardView()
   private let forwardSwitch = NSSwitch()
   private let screenshotPopup = NSPopUpButton()
   private let shellSwitch = NSSwitch()
-  private let permRow = NSStackView()
-  private let accessButton = NSButton(title: "Allow Accessibility…", target: nil, action: nil)
-  private let screenButton = NSButton(title: "Allow Screen Recording…", target: nil, action: nil)
 
   // Biometrics card (shown only on hardware with Touch ID / biometrics)
   private let biometricCard = CardView()
@@ -354,9 +593,6 @@ final class PopoverViewController: NSViewController {
   // Footer
   private let pairRow = PopoverActionRow(
     title: "Pair Phone via QR…", trailing: "", icon: Icons.playingCards())
-  private let setupGuideRow = PopoverActionRow(
-    title: "Setup & Permissions…", trailing: "",
-    icon: NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: "Permissions"))
   private let loginRow = PopoverActionRow(title: "Start at Login", trailing: "")
   private let refreshRow = PopoverActionRow(title: "Refresh", trailing: "⌘R")
   private let quitRow = PopoverActionRow(title: "Quit SudoLoco", trailing: "⌘Q")
@@ -384,6 +620,7 @@ final class PopoverViewController: NSViewController {
     buildHeader()
     rootStack.addArrangedSubview(HairlineView())
     buildDevicesCard()
+    buildSetupNotificationCards()
     buildPairConfirmCard()
     buildQRCard()
     buildControlsCard()
@@ -506,6 +743,15 @@ final class PopoverViewController: NSViewController {
     ])
 
     rootStack.addArrangedSubview(devicesCard)
+  }
+
+  private func buildSetupNotificationCards() {
+    accessSetupCard.onAllow = { [weak self] _, rect in self?.callbacks.onRequestAccess?(rect) }
+    screenSetupCard.onAllow = { [weak self] _, rect in self?.callbacks.onRequestScreen?(rect) }
+    accessSetupCard.isHidden = true
+    screenSetupCard.isHidden = true
+    rootStack.addArrangedSubview(accessSetupCard)
+    rootStack.addArrangedSubview(screenSetupCard)
   }
 
   private func buildPairConfirmCard() {
@@ -673,29 +919,13 @@ final class PopoverViewController: NSViewController {
     shellSwitch.target = self
     shellSwitch.action = #selector(shellChanged)
 
-    accessButton.bezelStyle = .rounded
-    accessButton.controlSize = .small
-    accessButton.target = self
-    accessButton.action = #selector(accessClicked)
-
-    screenButton.bezelStyle = .rounded
-    screenButton.controlSize = .small
-    screenButton.target = self
-    screenButton.action = #selector(screenClicked)
-
-    permRow.orientation = .vertical
-    permRow.alignment = .leading
-    permRow.spacing = 6
-    permRow.addArrangedSubview(accessButton)
-    permRow.addArrangedSubview(screenButton)
-
     let r1 = makeControlRow(label: "Forward Notifications", control: forwardSwitch)
     let r2 = makeControlRow(label: "Live Peek", control: screenshotPopup)
     let r3 = makeControlRow(label: "Quick Shell", control: shellSwitch)
     let sep1 = HairlineView()
     let sep2 = HairlineView()
 
-    let stack = NSStackView(views: [r1, sep1, r2, sep2, r3, permRow])
+    let stack = NSStackView(views: [r1, sep1, r2, sep2, r3])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 8
@@ -832,12 +1062,11 @@ final class PopoverViewController: NSViewController {
         self.render()
       }
     }
-    setupGuideRow.onClick = { [weak self] in self?.callbacks.onOpenOnboarding?() }
     loginRow.onClick = { [weak self] in self?.callbacks.onToggleLogin?() }
     refreshRow.onClick = { [weak self] in self?.callbacks.onRefresh?() }
     quitRow.onClick = { [weak self] in self?.callbacks.onQuit?() }
 
-    let footerStack = NSStackView(views: [versionRow, pairRow, setupGuideRow, loginRow, refreshRow, quitRow])
+    let footerStack = NSStackView(views: [versionRow, pairRow, loginRow, refreshRow, quitRow])
     footerStack.orientation = .vertical
     footerStack.alignment = .leading
     footerStack.spacing = 2
@@ -962,6 +1191,18 @@ final class PopoverViewController: NSViewController {
       shareQRButton.isEnabled = state.qrImage != nil
     }
 
+    // Setup Notification Cards (auto-hide once granted, or play green check + slide-away)
+    if !accessSetupCard.animatingOut {
+      let showAccess = state.running && !state.axTrusted
+      accessSetupCard.isHidden = !showAccess
+      accessSetupCard.setLifted(state.liftedPermission == .accessibility)
+    }
+    if !screenSetupCard.animatingOut {
+      let showScreen = state.running && !state.screenTrusted
+      screenSetupCard.isHidden = !showScreen
+      screenSetupCard.setLifted(state.liftedPermission == .screenRecording)
+    }
+
     // Controls
     forwardSwitch.state = state.forwarding ? .on : .off
     switch state.screenshotMode {
@@ -970,9 +1211,6 @@ final class PopoverViewController: NSViewController {
     default: screenshotPopup.selectItem(at: 0)
     }
     shellSwitch.state = state.allowShell ? .on : .off
-    accessButton.isHidden = state.axTrusted
-    screenButton.isHidden = state.screenTrusted
-    permRow.isHidden = state.axTrusted && state.screenTrusted
 
     // Footer
     pairRow.isHidden = !state.running
@@ -1014,14 +1252,19 @@ final class PopoverViewController: NSViewController {
   @objc private func copyQRClicked() { callbacks.onCopyQR?() }
   @objc private func shareQRClicked() { callbacks.onShareQR?(shareQRButton) }
   @objc private func rotateQRClicked() { callbacks.onEnsureQR?(true) }
-  private func controlsCardScreenRect() -> NSRect? {
-    guard let win = view.window else { return nil }
-    let target = controlsCard.isHidden ? view : controlsCard
-    let inWin = target.convert(target.bounds, to: nil)
-    return win.convertToScreen(inWin)
+  func celebratePermissionGranted(_ kind: PermissionKind) {
+    let card = (kind == .accessibility) ? accessSetupCard : screenSetupCard
+    guard !card.isHidden else { return }
+    card.playGrantedAndSlideAway { [weak self] in
+      self?.render()
+    }
   }
-  @objc private func accessClicked() { callbacks.onRequestAccess?(controlsCardScreenRect()) }
-  @objc private func screenClicked() { callbacks.onRequestScreen?(controlsCardScreenRect()) }
+  func screenRectForSetupCard(_ kind: PermissionKind) -> NSRect? {
+    let card = (kind == .accessibility) ? accessSetupCard : screenSetupCard
+    guard let win = view.window else { return nil }
+    let target = card.isHidden ? (controlsCard.isHidden ? view : controlsCard) : card
+    return win.convertToScreen(target.convert(target.bounds, to: nil))
+  }
   @objc private func configureClicked() { callbacks.onConfigure?() }
   @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
   @objc private func pairApproveClicked() { animatePairingDecision(approved: true) }
