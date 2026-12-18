@@ -87,7 +87,7 @@ else
     export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 fi
 
-artifact="$root/target/wasm32-unknown-unknown/$profile/sudoloco_app.wasm"
+artifact="${CARGO_TARGET_DIR:-$root/target}/wasm32-unknown-unknown/$profile/sudoloco_app.wasm"
 
 echo "building $package for wasm32-unknown-unknown ($profile)…"
 if [[ ${SUDOLOCO_DESIGN_LAB:-0} == 1 ]]; then build+=(--features design-lab); fi

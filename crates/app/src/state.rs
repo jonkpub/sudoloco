@@ -1192,11 +1192,11 @@ impl App {
         for host in s.hosts.iter().skip(1) {
             crate::net_wasm::watch_host(host.node_id.clone(), handle.clone());
         }
-        if let Some(h) = s.hosts.first() {
-            s.host = PairedHost { hostname: h.hostname.clone(), node_id: h.node_id.clone() };
+        if let Some((node_id, hostname)) = s.hosts.first().map(|h| (h.node_id.clone(), h.hostname.clone())) {
+            s.host = PairedHost { hostname: hostname.clone(), node_id: node_id.clone() };
             s.passkey_enrolled = true;
-            s.seed_welcome_feed(&h.node_id.clone(), &h.hostname.clone());
-            s.net = Some(crate::net_wasm::connect(&h.node_id, handle));
+            s.seed_welcome_feed(&node_id, &hostname);
+            s.net = Some(crate::net_wasm::connect(&node_id, handle));
         }
         let _ = s.restore_policy_draft();
         if crate::bridge::resume_setup() {
@@ -1948,7 +1948,13 @@ impl App {
     /// after pairing so the feed is immediately helpful rather than empty.
     pub fn seed_welcome_feed(&mut self, node: &str, hostname: &str) {
         let prefix: String = node.chars().take(12).collect();
-        let now = unix_now();
+        #[cfg(target_arch = "wasm32")]
+        let now = (js_sys::Date::now() / 1000.0) as u64;
+        #[cfg(not(target_arch = "wasm32"))]
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let cards = [
             (
                 format!("welcome-intro-{prefix}"),
