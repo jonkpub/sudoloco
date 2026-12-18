@@ -282,21 +282,23 @@ enum Icons {
     filter.setValue("M", forKey: "inputCorrectionLevel")
     guard let raw = filter.outputImage else { return nil }
 
-    let n = Int(raw.extent.width)
-    guard n > 14 else { return nil }
+    let rawN = Int(raw.extent.width)
+    guard rawN > 16 else { return nil }
     guard let cgRaw = CIContext().createCGImage(raw, from: raw.extent) else { return nil }
 
-    // Extract 1-bit module grid (row 0 = top)
-    var bitmap = [UInt8](repeating: 255, count: n * n)
+    // Extract 1-bit module grid. CIQRCodeGenerator includes a 1-module white quiet zone
+    // on all 4 sides, so strip that 1-module border to get the exact m x m QR matrix.
+    var rawBitmap = [UInt8](repeating: 255, count: rawN * rawN)
     guard let grayCtx = CGContext(
-      data: &bitmap, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+      data: &rawBitmap, width: rawN, height: rawN, bitsPerComponent: 8, bytesPerRow: rawN,
       space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
     else { return nil }
-    grayCtx.draw(cgRaw, in: CGRect(x: 0, y: 0, width: n, height: n))
+    grayCtx.draw(cgRaw, in: CGRect(x: 0, y: 0, width: rawN, height: rawN))
 
+    let n = rawN - 2
     func isDark(_ col: Int, _ row: Int) -> Bool {
       guard col >= 0, col < n, row >= 0, row < n else { return false }
-      return bitmap[row * n + col] < 128
+      return rawBitmap[(row + 1) * rawN + (col + 1)] < 128
     }
     func inFinder(_ col: Int, _ row: Int) -> Bool {
       (col < 7 && row < 7) || (col >= n - 7 && row < 7) || (col < 7 && row >= n - 7)
@@ -311,20 +313,20 @@ enum Icons {
 
       let obsidian = NSColor(calibratedRed: 0.055, green: 0.051, blue: 0.047, alpha: 1.0)
       let ivory = NSColor(calibratedRed: 1.0, green: 0.984, blue: 0.949, alpha: 1.0)
-      let finderGold = NSColor(calibratedRed: 0.72, green: 0.49, blue: 0.08, alpha: 1.0)
+      let finderDarkGold = NSColor(calibratedRed: 0.42, green: 0.27, blue: 0.03, alpha: 1.0)
       let medalGold = NSColor(calibratedRed: 0.875, green: 0.690, blue: 0.259, alpha: 1.0)
 
-      // High-contrast warm SudoLoco ivory background (scans 10x faster on iOS Safari jsQR)
+      // High-contrast warm SudoLoco ivory background (scans instantaneously on iOS Safari jsQR)
       ivory.setFill()
       NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
 
-      let quiet: CGFloat = 1.6
+      let quiet: CGFloat = 2.0
       let cell = rect.width / (CGFloat(n) + quiet * 2)
       let origin = quiet * cell
 
       // Center medallion exclusion radius (in module coordinates)
       let center = CGFloat(n) / 2.0
-      let clearRadius = CGFloat(n) * 0.105
+      let clearRadius = CGFloat(n) * 0.095
 
       func activeData(_ col: Int, _ row: Int) -> Bool {
         if inFinder(col, row) || !isDark(col, row) { return false }
@@ -336,9 +338,9 @@ enum Icons {
       // Draw chunky connected obsidian blocks: merge edges into adjacent neighbors
       // and round only exposed outer corners (no polka-dot gaps).
       obsidian.setFill()
-      let rad = cell * 0.34
+      let rad = cell * 0.32
       let half = cell * 0.5
-      let eps: CGFloat = 0.25
+      let eps: CGFloat = 0.2
       for row in 0..<n {
         for col in 0..<n {
           if !activeData(col, row) { continue }
@@ -364,7 +366,7 @@ enum Icons {
       }
       ctx.fillPath()
 
-      // Draw 3 chunky SudoLoco rounded finder eyes (obsidian outer ring + rich gold inner square)
+      // Draw 3 chunky SudoLoco rounded finder eyes aligned 1:1 with the stripped n x n grid
       let finders = [(0, 0), (n - 7, 0), (0, n - 7)]
       for (fc, fr) in finders {
         let fx = origin + CGFloat(fc) * cell
@@ -372,22 +374,22 @@ enum Icons {
         let outerRect = CGRect(x: fx, y: fy, width: 7 * cell, height: 7 * cell)
         let ringRect = outerRect.insetBy(dx: cell * 0.5, dy: cell * 0.5)
         let ringPath = CGPath(
-          roundedRect: ringRect, cornerWidth: cell * 1.5, cornerHeight: cell * 1.5, transform: nil)
+          roundedRect: ringRect, cornerWidth: cell * 1.4, cornerHeight: cell * 1.4, transform: nil)
         ctx.setStrokeColor(obsidian.cgColor)
-        ctx.setLineWidth(cell * 1.05)
+        ctx.setLineWidth(cell * 1.0)
         ctx.addPath(ringPath)
         ctx.strokePath()
 
         let innerRect = CGRect(x: fx + 2 * cell, y: fy + 2 * cell, width: 3 * cell, height: 3 * cell)
         let innerPath = CGPath(
-          roundedRect: innerRect, cornerWidth: cell * 0.72, cornerHeight: cell * 0.72, transform: nil)
-        ctx.setFillColor(finderGold.cgColor)
+          roundedRect: innerRect, cornerWidth: cell * 0.65, cornerHeight: cell * 0.65, transform: nil)
+        ctx.setFillColor(finderDarkGold.cgColor)
         ctx.addPath(innerPath)
         ctx.fillPath()
       }
 
-      // Centered dark circular medallion (~20% diameter = ~3.1% area) with gold border
-      let diameter = rect.width * 0.205
+      // Centered dark circular medallion (~19% diameter = ~2.8% area) with gold border
+      let diameter = rect.width * 0.19
       let badgeRect = NSRect(
         x: (rect.width - diameter) / 2, y: (rect.height - diameter) / 2,
         width: diameter, height: diameter)
@@ -1125,7 +1127,20 @@ if args.contains("--self-test") {
   precondition(Banners.classify(["AXNotificationCenterAlert"]))
   precondition(!Banners.classify(["AXHostingView", "widget", "banner"]))
   precondition(!Banners.classify(["AXUnknown"]))
-  print("Settings and banner checks passed")
+  // Verify every rotating styled QR emblem decodes cleanly via CoreImage CIDetector.
+  let samplePayload =
+    "https://sudoloco-hub.newbpwn.workers.dev/#/pair?node=d933261cbedc0123456789abcdef0123456789abcdef0123456789abcdef0123&pub=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&rp=sudoloco-hub.newbpwn.workers.dev"
+  let qrDetector = CIDetector(
+    ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])!
+  for idx in 0..<4 {
+    guard let img = Icons.qrImage(samplePayload),
+      let tiff = img.tiffRepresentation,
+      let ci = CIImage(data: tiff)
+    else { fatalError("Failed to render QR badge \(idx)") }
+    let features = qrDetector.features(in: ci).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+    precondition(features == [samplePayload], "QR badge \(idx) failed to decode: \(features)")
+  }
+  print("Settings, banner, and 4/4 styled QR scan checks passed")
   exit(0)
 }
 do {
