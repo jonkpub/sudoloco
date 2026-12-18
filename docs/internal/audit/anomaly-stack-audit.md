@@ -1,3 +1,7 @@
+> **Status:** Point-in-time audit snapshot (superseded by live register in [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md)).
+>
+> **2026-12-18 Reconciliation (commit `11cae31`):** Historical tables below preserve pre-rebrand crate names (`sudo-touch-*`, now `sudoloco-*` / `loco`) and pre-extraction `site/` references as recorded on 2026-12-17. **Fixed since this snapshot:** `worker/mesh/volumes/package-lock.json` added; real confined `psychoscript@0.20.0` VM evaluation wired into `worker/mesh/src/policy.mjs`; the 3 `rustc` compiler warnings cleared; `user-scalable=no` removed from `crates/app/web/index.html`; Rune headless reduced-motion and Tab/Return keyboard tests added; `site/` extracted out of this repo; `scripts/check-anomaly-pins.py` and `wasm-pwa-build` wired into CI. **Still open at `11cae31`:** `crates/app/web/bridge.js:1432-1439` exports `reviewHistory`/`reviewProgress`/`reviewBudget`/`reviewTopology` (and aliases), but Rust `crates/app/src/bridge.rs` still never binds or calls them; `psychoscript` remains split across `0.5.1` (Rust) vs `0.20.0` (JS); Playwright PWA smoke and `wasm-bindgen-test` remain omitted from CI; and 11 clippy warnings remain active. See [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md).
+
 # Anomaly tech-stack audit
 
 - **Date:** 2026-12-17

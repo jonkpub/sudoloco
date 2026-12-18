@@ -1,23 +1,27 @@
-# Phone acceptance checklist
+# Phone Acceptance Checklist
 
-Release requirement: verify pairing, reconnects, approvals and background notifications across separate networks with Tailscale and other VPNs disabled. The private test route is temporary.
-Use a separate v2 host or VM with a working fallback login. Keep the existing production sudo integration running unchanged. Never share QR codes, pairing URLs, device seeds, tokens or screenshots of secrets.
+> **Maturity: 🟡 In Progress — Physical Hardware Gate**
+> **1 of 14 checks fully verified**, **2 partially verified** (Pairing and Push), and **11 pending** on physical iOS hardware. Virtual-authenticator browser smoke tests do not satisfy this checklist.
 
-| Check | Expected result | Device result |
-| --- | --- | --- |
-| HTTPS and launch | Safari trusts the certificate. Home Screen launch shows setup without sample approvals. | Verified on physical iPhone 15 over public Cloudflare Workers HTTPS (`sudo-touch-hub.newbpwn.workers.dev`, `sudoloco-9be1f4042554ec66`, no Design Lab banner) |
-| Pairing | Scan or paste a new host code, compare identity and register a passkey. The host shows the device with passkey enrollment. | Verified on physical iPhone 15: live camera QR scan, Face ID passkey creation, native macOS host confirmation dialog, and live iroh relay connection (`• sudoLoco Mac Test`, `Remote sudo disarmed`, `Passkeys` enrolled on host) |
-| Reopen | Fully close and reopen the app. The same host reconnects without another registration. | Pending |
-| Multiple devices | Pair a second host. Check simultaneous requests and confirm Review opens the matching device. Disconnect one and verify the other stays live. | Pending |
-| Activity | Forward a harmless alert, background the app and reopen. Check that the source and decision appear once without manual host selection. | Pending |
-| Screen insets | Check the bottom edge, pairing controls and tab bar in landscape and portrait with the keyboard open and closed. | Pending |
-| Approval | On the isolated host request a harmless privileged operation. Verify the exact command. Cancel the first passkey prompt and retry. Only a confirmed assertion approves. | Pending |
-| Denial | Deny a separate request with a short note. The terminal receives the note and falls back to local authentication. | Pending |
-| Push | With the Worker configured, lock the phone, request approval, check the neutral notification, then check that the badge clears. | Verified live subscription and blind Web Push delivery (`POST /api/push/wake` -> `{"sent":1,"removed":0,"failed":0}` HTTP 200 to Apple Web Push) on physical iPhone 15 via deployed `sudo-touch-hub`; lock-screen badge-clear check on real approval pending |
-| Activity | Confirm the live notification and signed audit entries on the correct host. | Pending |
-| Live Peek | Verify a harmless window, then stop. Check that blocked windows stay hidden. | Pending |
-| Shell | Check the selected workstation with a read-only command. Confirm the user is unprivileged. | Pending |
-| Vault | With the optional plugin, check a dummy field, lock, reopen and verify the field is gone. | Pending |
-| Offline | On a direct-only test host, disconnect the phone and confirm local fallback. | Pending |
+**Release requirement:** Verify pairing, reconnects, approvals, and background notifications across separate networks with Tailscale and other VPNs disabled. Use an isolated test host or VM with a working fallback login, and keep any production `sudo` integration unchanged. Never share QR codes, pairing URLs, device seeds, tokens, or screenshots containing secrets.
 
-Stop on a certificate warning, unexpected host, unrelated prompt or failed fallback. Record the device model, OS version and failed step without sensitive data.
+See [HACKING.md](../HACKING.md) for local test commands, [TASKS-PWA.md](TASKS-PWA.md) for preview-origin checks, and [IMPROVEMENTS.md](IMPROVEMENTS.md) for active blockers referenced below.
+
+| Check | Expected Result | Physical Device Result |
+| :--- | :--- | :--- |
+| **HTTPS & launch** | Safari trusts the certificate. Home Screen standalone launch shows setup without sample approvals or Design Lab banner. | **Verified** on physical iPhone 15 over public Cloudflare Workers HTTPS (`https://<hub>.workers.dev`, `sudoloco-hub`, no Design Lab banner). |
+| **Pairing** | Scan or paste a new host code, compare the confirmation fingerprint/identity, and register a passkey. The host lists the device with passkey enrolled. | **Partial** on physical iPhone 15: live camera QR scan, Face ID passkey creation, native host confirmation, and live `iroh` relay connection verified (`Remote sudo disarmed`, passkey enrolled on host). Full Step 3 fingerprint comparison remains **open** until `crates/app/src/net_wasm.rs` renders `pairing_fingerprint` (tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)). |
+| **Reopen** | Fully close and reopen the standalone app. The same host reconnects without another registration. | **Pending** |
+| **Multiple devices** | Pair a second host. Confirm simultaneous requests open the matching device on Review, and disconnecting one leaves the other live. | **Pending** |
+| **Forwarded alerts** | Forward a harmless alert, background the app, and reopen. Source and decision appear once without manual host selection. | **Pending** |
+| **Screen insets** | Check bottom safe area, pairing controls, and tab bar in portrait and landscape with the keyboard open and closed. | **Pending** |
+| **Approval** | Request a harmless privileged operation on the isolated host. Verify the exact command, cancel the first passkey prompt, and retry; only a confirmed assertion approves. | **Pending** |
+| **Denial** | Deny a separate request with a short note. The terminal receives the note and falls back to local authentication. | **Pending** |
+| **Push** | With `sudoloco-hub` configured, lock the phone, request approval, verify the neutral blind wake banner, then confirm the app badge clears after handling. | **Partial** on physical iPhone 15: live subscription and blind Web Push delivery verified (`POST /api/push/wake` → `{"sent":1,"removed":0,"failed":0}`, HTTP 200 to Apple Web Push via deployed `sudoloco-hub`). Lock-screen wake and badge-clear check on a real approval remain **Pending**. |
+| **Signed audit log** | Confirm live notification and tamper-evident signed audit entries appear on the matching host. | **Pending** |
+| **Live Peek** | Stream a harmless window, then stop. Confirm blocklisted windows stay hidden. | **Pending** |
+| **Shell** | Run a read-only command on the selected workstation and confirm the session runs unprivileged. | **Pending** |
+| **Vault** | With the optional `--features deadbolt-plugin` bridge enabled, read a dummy field, lock, reopen, and confirm the field is gone. | **Pending** |
+| **Offline fallback** | On a direct-only test host, disconnect the phone and confirm `sudo` falls back cleanly to local authentication. | **Pending** |
+
+Stop immediately on any certificate warning, unexpected host identity, unrelated prompt, or failed local fallback. Record the device model, OS version, and failing step without sensitive data.

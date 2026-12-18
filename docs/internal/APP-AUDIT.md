@@ -1,3 +1,7 @@
+> **Status:** Design Plan — Partially Implemented (audited 2026-12-18 at commit `11cae31`). See [ARCHITECTURE.md](../../ARCHITECTURE.md) for what is built today and [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md) for open gaps.
+>
+> **Reconciliation note (2026-12-18):** The standalone marketing website (`site/`) has been extracted out of this repository; items **A02** and **W01–W06** below are **retired post-extraction** and kept only as historical audit provenance. In the active codebase, **S03**, **S05**, and **S06** remain **unimplemented** in the PWA UI (with `UNKERNEL_ENVIRONMENTS` / `UNKERNEL_SANDBOX_URL` unbound in `worker/cloudflare.config.ts`), and **A03** per-device Hub Worker auth remains open. See [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md) for proof-sourced blockers.
+
 # SudoLoco work assignments · 16 December 2026
 
 [Assignment CSV](APP-AUDIT.csv) · [Device access and policy plan](ACCESS-POLICY-PLAN.md) · [Environment and sharing plan](ENVIRONMENT-PLAN.md)
@@ -6,9 +10,10 @@ The original audit finding is preserved on every task. Checkboxes indicate accep
 
 | Status | Count | IDs |
 |---|---:|---|
-| Verified | 12 | A02 W01 W02 W03 W04 W05 W06 N01 N03 N05 R02 R05 |
+| Verified (active) | 5 | N01 N03 N05 R02 R05 |
+| Retired post-`site/` extraction (formerly Verified) | 7 | A02 W01 W02 W03 W04 W05 W06 |
 | Implemented, needs integration test | 8 | A01 R01 S01 S02 N02 S04 R03 N04 |
-| Partial | 5 | A03 S03 S05 S06 S07 |
+| Partial / Unimplemented in PWA UI | 5 | A03 S03 S05 S06 S07 |
 | Needs device or host | 3 | A04 N06 R04 |
 
 ## Next handoffs
@@ -33,8 +38,8 @@ The evidence labels describe the original discovery method. Observed means a bro
   **Acceptance** — Cancel the prompt, take the host offline and suppress PairAck in separate tests. Each exits the busy state with a recovery action. Retain a valid unused QR and request a new one if consumption is uncertain.  
   **Trace** — crates/app/src/net_wasm.rs 1117–1154
 
-- [x] **A02 · Resolve physical phone pairing in the demo**  
-  P1 · Verified · Site → Browser QA  
+- [x] **A02 · Resolve physical phone pairing in the demo** *(Retired post-`site/` extraction)*  
+  P1 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — The embedded-only option was chosen. The pairing prompt states this and links to the own-host guide. A separate phone does not connect to this guest.  
   **Original gap** — The embedded PWA uses an in-page relay. The initial enrollment path skips the companion offer. Scanning on a separate phone has no demonstrated route to this guest.  
   **Acceptance** — For an HTTPS preview, either establish an isolated, short-lived physical connection or label this flow embedded-only and link to real host setup. A second device must never silently bind to another guest.  
@@ -186,45 +191,47 @@ The evidence labels describe the original discovery method. Observed means a bro
   **Acceptance** — Switch between two windows on two devices without reload. Identify each source. Stale frames and control input never cross sessions.  
   **Trace** — crates/protocol/src/lib.rs CaptureMode, crates/app/src/state.rs open_live_peek, crates/app/web/bridge.js 205–214
 
-## Website and demo
+## Website and demo *(Retired post-`site/` extraction)*
 
-- [x] **W01 · Let keyboard users leave the desktop**  
-  P1 · Verified · Site → Browser QA  
+> All `W01–W06` items below targeted the extracted `site/` marketing demo and are retired from this repository; retained as historical audit provenance only.
+
+- [x] **W01 · Let keyboard users leave the desktop** *(Retired)*  
+  P1 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Chromium and WebKit verified tab order, Enter and pointer capture, Escape release and visible hint.  
   **Original observed** — Tab and Shift+Tab both remained in the focused guest during Chromium testing.  
   **Acceptance** — Offer explicit keyboard capture with a visible release hint. Escape releases focus and both Tab directions can reach surrounding controls.  
   **Trace** — site/workstation.js framebuffer key handlers near 711–723
 
-- [x] **W02 · Reduce downloads before demo intent**  
-  P1 · Verified · Site → Browser QA  
+- [x] **W02 · Reduce downloads before demo intent** *(Retired)*  
+  P1 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Mobile defers the guest until entry. Desktop prewarms Linux. Desktop took 7.33 and 10.38 seconds from paste to QR. Mobile took 44.28 seconds during concurrent recording. Repeat on idle mobile hardware.  
   **Original observed** — A fresh 390 × 844 Chromium visit requested about 104 MB of local response bodies within 15 seconds before demo interaction. The VM is configured for 768 MiB.  
   **Acceptance** — Defer the VM, phone WASM and OpenCode archive on constrained connections until intent. Keep the static skyline and prewarm during entry. Record bytes before activation and paste-to-QR timings separately.  
   **Trace** — site/preview.js phone.open, site/phone-app.js and site/guest-worker.js boot
 
-- [x] **W03 · Preserve the requested feature through setup**  
-  P2 · Verified · Site → Browser QA  
+- [x] **W03 · Preserve the requested feature through setup** *(Retired)*  
+  P2 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Feature arrows now open their named documentation chapters. All four checked in Chromium and WebKit.  
   **Original observed** — All four arrows call the same handler. Preview Peek opened generic setup.  
   **Acceptance** — Carry the requested destination through pairing and focus that feature, or rename each control to describe its actual destination. Cover all four shortcuts.  
   **Trace** — site/public/index.html feature buttons and site/preview.js 32–39
 
-- [x] **W04 · Restore mobile menu focus and enlarge the trigger**  
-  P2 · Verified · Site → Browser QA  
+- [x] **W04 · Restore mobile menu focus and enlarge the trigger** *(Retired)*  
+  P2 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Mobile toggle measured 44 × 50.5 CSS pixels. Escape restored focus in both engines.  
   **Original observed** — Escape returned focus to the body. The measured menu trigger was about 20 CSS pixels wide.  
   **Acceptance** — Provide a 44 × 44 hit area and restore focus to the trigger after Escape. Check keyboard, touch and screen reader behavior.  
   **Trace** — site/public/home.js 1–11 and home.css
 
-- [x] **W05 · Fix setup and obsolete scene links**  
-  P2 · Verified · Site → Browser QA  
+- [x] **W05 · Fix setup and obsolete scene links** *(Retired)*  
+  P2 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Verified the direct launch URL and removed retired scene routes. Updated desktop and physical pairing instructions.  
   **Original gap** — Run the workstation uses ?app=1 while direct launch checks ?direct=1. Docs reference retired scene links and illustrative workflows.  
   **Acceptance** — Test the workstation link plus every Quick Shell and Approvals link from docs. Each should open the named flow or accurately describe the remaining steps.  
   **Trace** — site/public/setup.html, site/public/docs.html and site/night-shift.js bypass
 
-- [x] **W06 · Offer real feature exploration after pairing**  
-  P2 · Verified · Site → Browser QA  
+- [x] **W06 · Offer real feature exploration after pairing** *(Retired)*  
+  P2 · Retired (`site/` extracted; formerly Verified) · Site → Browser QA  
   **Progress** — Explore the app explains Activity and Audit and links to real-host instructions for Live Peek and Quick Shell. Escape preserves the scene.  
   **Original gap** — The embedded enrollment branch hides the older feature tour. Back to X is clearer than how to try Peek and Shell.  
   **Acceptance** — After linking, offer accessible actions for supported PWA features and a clear return to the story. Where guest support is missing, explain the limitation without showing fabricated output.  

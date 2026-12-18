@@ -1,3 +1,7 @@
+> **Status:** Design Plan — Partially Implemented (audited 2026-12-18 at commit `11cae31`). See [ARCHITECTURE.md](../../ARCHITECTURE.md) for what is built today and [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md) for open gaps.
+>
+> **Implementation note:** Host-side selective revocation via `/var/lib/sudoloco/revoke.sock` (`crates/daemon/src/admin.rs`) and host-confirmed PsychoScript policy updates (`crates/daemon/src/lib.rs`) are implemented. Per-device Hub Worker credentials and push-subscription revocation (`A03` Worker scope) remain unimplemented; see [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md).
+
 # Device access and policy controls
 
 ## Revoke a direct pairing on the host
@@ -5,14 +9,14 @@
 Run these commands under the account that owns the running daemon and its data directory. Use the same daemon configuration for both. The standard system service usually runs as root. For a per-user daemon, omit `sudo`.
 
 ```sh
-sudo sudo-touchd status
+sudo loco status
 ```
 
 Match the intended device to the **full 64-character peer NodeID** listed under paired peers. Verify the ID independently of the device label. The host’s own NodeID and an abbreviated peer ID are invalid targets. Selective revocation ends direct access until the device pairs again. Run the following only when you intend that change, replacing the placeholder with that full peer ID.
 
 ```sh
-sudo sudo-touchd revoke '<full-peer-node-id>'
-sudo sudo-touchd status
+sudo loco revoke '<full-peer-node-id>'
+sudo loco status
 ```
 
 The running daemon accepts the operation over its private `revoke.sock`, verifies the host identity, writes the pairing list and invalidates direct access. Its connection handlers close the revoked device’s lanes. Local shell sessions receive a close request. The host also removes its transfer routes, Live Peek session, and vault unlock. Other paired devices stay registered. Verify the intended ID disappeared and the others remain. If confirmation times out, recheck the host before retrying. An operation already accepted by the host may have finished.

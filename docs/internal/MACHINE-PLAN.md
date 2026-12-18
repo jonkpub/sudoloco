@@ -1,10 +1,14 @@
+> **Status:** Design Plan — Partially Implemented (audited 2026-12-18 at commit `11cae31`). See [ARCHITECTURE.md](../../ARCHITECTURE.md) for what is built today and [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md) for open gaps.
+>
+> **Implementation note:** Local workerd/Unkernel machine grants and handbook publishing are implemented, but the **trusted Grokbot provider adapter** described below (isolated session, arbitrary-destination blocking, re-approval on mutation) is **unimplemented** — `scripts/mesh/grokbot.py` is currently a manual copy-paste JSON SHA-256 CLI proof helper only. See [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md).
+
 # SudoLoco machine services
 
 [Try the remote terminal, Files and Activity](../TASKS-PWA.md) · [Agent authorization](../../worker/mesh/PASSKEYS.md)
 
 Current proof covers a hosted Unkernel guest, mobile browser reattachment and one passkey-approved signed adapter operation. Next, verify on an installed iPhone, bind each machine service to a separate grant, and implement a trusted provider adapter. For an account like Grokbot, display the requested provider action, account, target and deadline in Activity. Keep the provider session inside its trusted adapter, reject arbitrary destinations, require new approval for changes and return only the authorized result. If provider authorization cannot be delegated, require direct user sign-in and leave the request blocked.
 
-Updated 2026-12-16. The [goal register](../progress/status.json) drives the mobile
+Originally written 2026-12-16; audited and reconciled 2026-12-18. The [goal register](../progress/status.json) drives the mobile
 handbook. [Remote test suite](../../worker/mesh/volumes/README.md) ·
 [Recorded results](../../worker/mesh/volumes/evidence.json) ·
 [Native transfer path](../../scripts/mesh/blob/README.md).
@@ -55,7 +59,7 @@ and guest root, so unrestricted agent execution stays disabled.
 ## Maintaining project state
 
 For every change to a milestone, update the corresponding entry in
-progress/status.json with the environment, observation, remaining boundary
+`docs/progress/status.json` with the environment, observation, remaining boundary
 and next acceptance test. Update the date. Keep failed tests visible.
 Use verified for a reproducible check, partial for unfinished integration,
 blocked for a concrete dependency and planned for work that has not started.
@@ -69,7 +73,7 @@ in the shared handbook.
 
 Publish from the checkout root with python3 scripts/publish-handbook.py.
 The script validates the record and copies only four static files. The Mac
-LaunchAgent co.sudolo.handbook serves the private copy on loopback port
+LaunchAgent `dev.sudoloco.handbook` serves the private copy on loopback port
 18446. Tailscale Serve proxies HTTPS port 8446. Use tailscale serve status
 to find the URL. Existing Serve routes must be preserved. The Mac must be
 awake, signed in and connected. This is a curated register. There is no

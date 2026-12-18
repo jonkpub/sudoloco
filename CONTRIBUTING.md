@@ -1,60 +1,61 @@
-# Contributing to sudoloco
+# Contributing to SudoLoco
 
-Keep pull requests focused, small, and verifiable. Every change must preserve the two-plane security boundary documented in [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
+SudoLoco is a security-critical system spanning privileged host PAM hooks, direct P2P `iroh` channels, a browser/PWA client, a macOS AppKit host, and Cloudflare Workers. Keep pull requests focused, small, and empirically verified.
 
-## Prerequisites
+For pinned toolchains, build commands, targeted test filters, CI parity, diagnostics, and release runbooks, see [HACKING.md](HACKING.md). For what the system enforces today, see [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and [docs/BRAND-VOCAB.md](docs/BRAND-VOCAB.md).
 
-- **Rust toolchain** (edition 2024) with the WASM target:
-  ```bash
-  rustup target add wasm32-unknown-unknown
-  ```
-- **`wasm-bindgen-cli`** pinned to match `Cargo.lock`:
-  ```bash
-  cargo install wasm-bindgen-cli --version 0.2.130 --locked
-  ```
-- **Node.js 22+** and the **Cloudflare `cf` CLI** (`npx cf --version`) for `worker/` typechecks, tests, and builds.
-- **Linux host tools** (optional at runtime for desktop integration): `systemd`, `pam`, `hyprctl`, and `grim`.
+## Core Rule: You Must Understand Your Code
 
-## Repository Layout
+You are responsible for every line in your pull request. Before opening a PR, make sure you can clearly explain:
 
-| Path | Package / Role | Description |
-| --- | --- | --- |
-| `crates/` | Rust workspace | Shared Rust crates built through the root workspace and `Cargo.lock`. |
-| `crates/protocol` | `sudoloco-protocol` | Canonical wire types, 3 `iroh` ALPN constants, `EncryptedEnvelope` (`AES-256-GCM`), and Ed25519 hash-chained `AuditRecord` verification. |
-| `crates/policy` | `sudoloco-policy` | `#![forbid(unsafe_code)]` PsychoScript (`0.5.1`) sandbox with resource caps, `ForbiddenAutoAllow` enforcement, and `vm-gate` snapshot suspend/resume. |
-| `crates/pam-helper` | `sudoloco-pam` | Minimal `pam_exec` client reading PAM env + `/proc` ancestor chain and querying `/run/sudoloco/pam.sock` (`0600`). |
-| `crates/daemon` | `sudoloco-daemon` (`loco` bin) | Root authority daemon owning `pam.sock`, `agent.sock`, `/var/lib/sudoloco/state.json`, WebAuthn verification, and the 3-ALPN `iroh` node. |
-| `crates/agent` | `sudoloco-agent` | Unprivileged desktop session agent for D-Bus notification monitoring, Hyprland/`grim` context capture, Live Peek streaming, and optional `--features deadbolt-plugin`. |
-| `crates/app` | `sudoloco-app` | Single-codebase **Rune** UI (`wasm32-unknown-unknown` PWA + native `headless_preview` binary) embedding `iroh` 1.7 WASM (`tls-ring`). |
-| `worker/` | `sudoloco-worker` (`sudoloco-hub`) | Control & history plane (`UserHubDO` SQLite hub, WebSocket Hibernation fanout, blind VAPID Web Push, `/api/sandbox/check`, environments coordinator; see `worker/README.md` and `worker/ENVIRONMENTS.md`). |
-| `worker/mesh/` | `sudoloco-mesh` technical preview | Separate Cloudflare Worker package for workflow orchestration (`CoordinatorDO`, `TaskDO`, `NodeRegistryDO`), digest/transfer test fixtures, passkey-gated agent requests, and optional executor/machine services under `volumes/`; see `worker/mesh/README.md`. |
-| `ios/` | `sudoloco-ios-preview` | Rust workspace member plus Swift/Objective-C preview bridge, XcodeGen `project.yml`, and `build-preview.sh`; sample-data simulator/device preview with no live iroh, vault, push, or passkey integration. |
-| `macos/` | SudoLoco macOS app | Swift menu-bar host (`SudoLoco.app`), packaging via `bundle.sh`, optional root system host (`system-host`, `dev.sudoloco.host.plist`, `install-system.sh`) and `pam_sudoloco.so` module; see `docs/MACOS.md`. |
-| `desktop-plugin/` | `dev.sudoloco.widget` | Optional Omarchy / Quickshell top-bar widget. |
-| `scripts/` | Build, CI & operator tooling | Shell/Python/Node entrypoints for setup, build, install, verification, macOS packaging, preview/media generation, mesh checks (`scripts/mesh/`), and handbook publication. |
-| `docs/` | Documentation | User/operator guides and checks (`MACOS.md`, `DEVICE-CHECK.md`, `MAC-PREVIEW-CHECK.md`, `TASKS-PWA.md`, `TODO.md`, `ICONS.md`), the progress handbook in `docs/progress/`, and internal planning/audits in `docs/internal/`. |
+- **Why** the change works and how it behaves on failure or timeout paths.
+- **Which trust boundary** it touches (`pam.sock`, 3-lane `iroh` ALPNs, Cloudflare Hub zero-knowledge boundary, or Mesh worker auth).
+- **What empirical verification** proved the fix against the real runtime rather than an assumption.
 
-## Verification
+Drive-by refactors outside your PR's scope, unexplained generated diffs, and blind golden/snapshot/ceiling updates to silence failing checks will be rejected.
 
-Before opening a pull request, run the full verification suite with debuginfo disabled so linking stays fast and predictable:
+## AI Assistance & Verification Policy
 
-```bash
-CARGO_PROFILE_DEV_DEBUG=0 ./scripts/verify.sh
-```
+AI coding assistants are welcome when used with engineering discipline:
 
-`./scripts/verify.sh` exports `CARGO_PROFILE_DEV_DEBUG=0` and validates:
+1. **Disclose substantive AI usage** in the PR description (tool and scope).
+2. **Review and verify every line yourself.** Never open a PR containing code, claims, or test results you have not read and run.
+3. **Separate simulated coverage from real-runtime and hardware proof.** State explicitly when a change was verified with virtual authenticators, pure-Node synchronous DO mocks, or headless previews versus real `workerd` or a physical iPhone / macOS / Linux host.
+4. **Follow the repository agent contract** in [AGENTS.md](AGENTS.md) and the nearest scoped `<subsystem>/AGENTS.md` guide (`crates/daemon/AGENTS.md`, `crates/app/AGENTS.md`, `macos/AGENTS.md`, `worker/AGENTS.md`).
 
-1. `cargo test --workspace`
-2. `cargo test -p sudoloco-agent --features deadbolt-plugin`
-3. `cargo clippy --workspace --all-targets -- -D warnings`
-4. `./scripts/build-web.sh` (`dist/web/` WASM + PWA bundle)
-5. `cargo run -p sudoloco-app --bin headless_preview` (headless PNG renders under `target/preview/`)
-6. Node PWA tests (`node --test scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs`) and mesh Python unittests (`cd scripts/mesh && python3 -m unittest`)
-7. `worker/` `npm run typecheck`, `npm test`, and `npx cf build`
-8. Dry-run checks for `setup.sh`, `install.sh`, and `uninstall.sh`
+## Issue-Before-PR Workflow
 
-## Security Boundaries & Vulnerability Reporting
+- **Open or comment on an issue first** for new features, wire/protocol changes, trust-boundary edits, or cross-crate refactors so scope and invariants are agreed before writing code.
+- **Direct PRs are welcome** for small bug fixes, regression tests, lint/hygiene cleanups, and documentation corrections that match live code.
+- **One change per PR.** Split unrelated cleanups into separate commits or PRs so security review stays straightforward.
+- **Match canonical naming** in [docs/BRAND-VOCAB.md](docs/BRAND-VOCAB.md) (`loco` binary, `sudoloco-*` crates, `SUDOLOCO_*` env vars, `/sudoloco/{auth,stream,vault}/1` ALPNs, `dev.sudoloco.*` IDs).
 
-- Never add approval, authentication, or vault endpoints (`/api/approve`, `/api/deny`, `/api/auth/*`, `/api/vault/*`) to `worker/`.
-- Never relax `crates/policy` auto-allow prohibitions or the `DEFAULT_STREAM_BLOCKLIST` secret-manager guard.
-- If you discover a security vulnerability, **do not** open a public GitHub issue with exploit details. Report it privately to the repository maintainer with reproduction steps, affected files, and expected vs. actual behavior (see [SECURITY.md](SECURITY.md)).
+## Commit Messages
+
+Use the format `<subsystem>: <lowercase imperative>`, for example:
+
+- `daemon: bound idle agent socket framing`
+- `worker: verify hub zero-auth routes`
+- `macos: guard test flags before persisting profile`
+- `docs: align hacking manual with ci parity`
+
+For non-trivial changes, include a short plain-prose body explaining **what changed**, **previous behavior**, and **new behavior**.
+
+## Repository Map
+
+| Path | Role | Technical Guide |
+| :--- | :--- | :--- |
+| `crates/` | Rust workspace (`sudoloco-protocol`, `sudoloco-policy`, `sudoloco-pam`, `sudoloco-daemon` [`loco`], `sudoloco-agent`, `sudoloco-app`) | [HACKING.md](HACKING.md), [crates/daemon/AGENTS.md](crates/daemon/AGENTS.md), [crates/app/AGENTS.md](crates/app/AGENTS.md) |
+| `worker/` | `sudoloco-hub` Cloudflare Worker + `worker/mesh/` preview coordinator & `volumes/` | [worker/AGENTS.md](worker/AGENTS.md), [worker/README.md](worker/README.md) |
+| `macos/` | Pure AppKit `SudoLoco.app` menu-bar host + experimental root PAM components | [macos/AGENTS.md](macos/AGENTS.md), [docs/MACOS.md](docs/MACOS.md) |
+| `desktop-plugin/` | Optional Linux Omarchy / Quickshell widget (`dev.sudoloco.widget`) | [desktop-plugin/dev.sudoloco.widget/README.md](desktop-plugin/dev.sudoloco.widget/README.md) |
+| `ios/` | Sample-data native iOS Rune UI preview harness | [ios/README.md](ios/README.md) |
+| `scripts/` | Build, verification, packaging, mesh, and handbook entrypoints | [scripts/README.md](scripts/README.md) |
+| `docs/` | Operator guides, brand dictionary, progress handbook, and improvement register | [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md), [docs/progress/README.md](docs/progress/README.md) |
+
+## Non-Negotiable Security & Privacy Boundaries
+
+- Never add approval, denial, authentication, or vault routes (`/api/approve`, `/api/deny`, `/api/auth/*`, `/api/vault/*`) or screenshot object-storage bindings to `worker/`.
+- Never relax `crates/policy` auto-allow prohibitions (`ForbiddenAutoAllow`) or secret-manager stream/context blocklists.
+- Never commit personal home paths, personal usernames, private Tailscale hostnames (`host.example.ts.net` only), personal Worker subdomains (`<hub>.workers.dev` only), live pairing invitations, tokens, or binary blobs >1 MB without explicit maintainer approval. Run the staged-diff privacy scan from [HACKING.md](HACKING.md) before pushing.
+- **Vulnerability reporting:** do not open a public GitHub issue with exploit details. Report vulnerabilities privately to the repository maintainer with reproduction steps, affected files, and expected vs. actual behavior (see [SECURITY.md](SECURITY.md)).

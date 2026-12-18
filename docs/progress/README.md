@@ -1,14 +1,32 @@
-# Project tracking
+# Progress Handbook (`docs/progress/`)
 
-The handbook reads `status.json`. The PRD register covers FR-001 through FR-040. Each entry records a priority, scope, status, evidence and next acceptance check. A verified experiment can support a partially implemented requirement. Only mark a requirement verified when its full stated behavior has been exercised.
+The local progress handbook reads [`status.json`](status.json) and is validated and published by [`scripts/publish-handbook.py`](../../scripts/publish-handbook.py).
 
-For every delivery, the implementer updates the applicable requirement, milestone and check. The verifier records the actual environment, result, failures and remaining test. The documentation owner appends a dated change and publishes the four allowlisted files to the private handbook. The publisher rejects missing IDs, invalid references, erased history and silent changes to progress. A visible browser refreshes within a minute and checks again when foregrounded. Code changes alone do not update the record.
+## Schema & Rules
 
-From the repository root, validate and publish an update with the actual result and relevant references.
+- **Allowlisted files:** `scripts/publish-handbook.py` checks that `status.json`, `style.css`, `site.js`, and `index.html` are regular non-symlink files before publishing.
+- **Requirements register:** `requirements` must list `FR-001` through `FR-040` in order (`P0` for `FR-001`..`FR-023`, `P1` for `FR-024`..`FR-034`, `P2` for `FR-035`..`FR-040`), with unique IDs across `requirements`, `checks`, and `milestones`.
+- **Entry fields & states:** every item in `requirements`, `checks`, and `milestones` must use `state` in `verified | partial | blocked | planned`, include non-empty `title`, `evidence`, and `accept`, and link only to existing `checks/<id>` entries. Only mark an item `verified` when its full stated behavior has been exercised against the real target runtime/device.
+- **Append-only history:** `changes` entries must carry timezone-aware ISO timestamps sorted newest-first and valid `refs` (`goals/<id>`, `checks/<id>`, `plan/<id>`). Publishing rejects missing previously published `changes` IDs or silent edits to `requirements`, `milestones`, or `checks` without a new change entry.
 
-```sh
+## Validate & Publish
+
+Run from the repository root:
+
+```bash
+# Schema check only (no writes)
 python3 scripts/publish-handbook.py --check
-python3 scripts/publish-handbook.py --title "$TITLE" --note "$RESULT" --ref checks/interactive --ref goals/FR-011
+
+# Append a dated change and publish atomically to ~/.local/share/sudoloco/handbook
+python3 scripts/publish-handbook.py \
+  --title "$TITLE" \
+  --note "$RESULT" \
+  --ref checks/<check-id> \
+  --ref goals/FR-011
 ```
 
-Open the Tailscale Serve handbook on HTTPS port 8446 and confirm the new entry, linked evidence and timestamp from the served page. Never add invitations, owner endpoints, personal identifiers, access tokens, actual private shell content or signed URLs to the shared record.
+If you serve `~/.local/share/sudoloco/handbook` locally or over a private tailnet proxy, confirm the new entry, linked evidence, and `publishedAt` timestamp on the served page.
+
+## Privacy Gate
+
+Never record live pairing invitations, owner endpoints, personal usernames or home paths, private Tailscale hostnames (`host.example.ts.net` only), personal Worker subdomains (`<hub>.workers.dev` only), access tokens, private shell transcripts, or signed URLs in `status.json`.

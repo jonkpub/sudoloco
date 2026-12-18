@@ -1,67 +1,65 @@
-# Scripts map
+# Scripts Map (`scripts/`)
 
-Small entrypoints and harnesses used to install, build, verify and preview
-SudoLoco. Existing paths are stable; this is a map, not a new layout. See
-[`scripts/mesh/README.md`](mesh/README.md) and
-[`scripts/mesh/blob/README.md`](mesh/blob/README.md) for the mesh preview and
-native blob preview details.
+Entrypoints and test harnesses used to build, install, verify, package, and preview SudoLoco. For toolchain prerequisites and CI vs. local verification parity, see [HACKING.md](../HACKING.md). For mesh and native blob details, see [`scripts/mesh/README.md`](mesh/README.md) and [`scripts/mesh/blob/README.md`](mesh/blob/README.md).
 
-## Production Install / Build
+## Production Install, Build & Packaging
 
 | Script | Purpose |
-| --- | --- |
-| `setup.sh` | Guided setup: prerequisite check, PWA build, VAPID key generation, optional Worker deploy, then `install.sh`. Supports `--dry-run`, `--skip-deploy`, `--with-deadbolt`. |
-| `install.sh` | Install Linux binaries, systemd units and PAM integration. Supports `--dry-run`, `--with-deadbolt`, `--prefix`, `--user`. |
-| `uninstall.sh` | Remove the Linux PAM hook, units and binaries. Supports `--dry-run`, `--purge`, `--prefix`, `--user`. |
-| `build-web.sh` | Build the Rune/iroh WASM PWA into `dist/web/` (`--dev`, `--opt`, `--out DIR`, `--serve`). |
-| `stage-mesh-phone.py` | Stage a `build-web.sh` release for the mesh Worker `/app/` route. |
-| `get-casket.sh` | Fetch the pinned released Casket runner into `target/tools/`. |
-| `casket-build.py` | Build locked desktop binaries offline in Casket; calls `casket-host.sh` inside the sandbox. |
-| `casket-host.sh` | Inner offline Cargo build step invoked by `casket-build.py`. |
-| `package-mac.sh` | Sign, self-test and package the macOS app as `.pkg`, `.zip` and `SHA256SUMS`. |
+| :--- | :--- |
+| `setup.sh` | Guided setup: checks Rust/wasm/Node/`cf` prerequisites, builds the PWA, generates P-256 VAPID + relay tokens in untracked `worker/.dev.vars`, optionally runs `cf deploy`, then calls `install.sh`. Flags: `--dry-run`, `--skip-deploy`, `--with-deadbolt`. |
+| `install.sh` | Builds Linux binaries via `casket-build.py`, installs `loco`, `sudoloco-agent`, `sudoloco-pam`, systemd units (`sudoloco.service`, `sudoloco-agent.service`), `/etc/sudoloco/env`, and `/etc/pam.d/sudo` hook. Flags: `--dry-run`, `--with-deadbolt`, `--prefix DIR`, `--user NAME`. |
+| `uninstall.sh` | Reverts `/etc/pam.d/sudo` (with timestamped backup), disables/removes systemd units and binaries. Flags: `--dry-run`, `--purge`, `--prefix DIR`, `--user NAME`. |
+| `build-web.sh` | Compiles `sudoloco-app` (`crates/app`) for `wasm32-unknown-unknown`, runs `wasm-bindgen` (`0.2.130`), copies the PWA shell into `dist/web/`, and injects content-hashed cache names + snippets into `sw.js`. Flags: `--dev`, `--opt`, `--out DIR`, `--serve`. Honors `CARGO_TARGET_DIR` and `SUDOLOCO_DESIGN_LAB=1`. |
+| `stage-mesh-phone.py` | Stages a `build-web.sh` release plus `worker/mesh/volumes/public/machine` into the mesh Worker's `/app/` assets directory with a separate `mesh-app-*` SW cache namespace. |
+| `get-casket.sh` | Downloads and SHA-256-verifies the pinned `casket` v0.1.0 runner into `target/tools/casket`. |
+| `casket-build.py` | Offline locked desktop build in Casket (`--bundle-only` on macOS); invokes `casket-host.sh` (Rust host binaries) and `macos/bundle.sh` on macOS. |
+| `casket-host.sh` | Inner offline Cargo build invoked inside Casket by `casket-build.py`. |
+| `package-mac.sh` | Signs the macOS bundle (ad-hoc by default; override with `SIGN_IDENTITY`), runs `SudoLoco --self-test`, and writes `SudoLoco.pkg`, `SudoLoco.zip`, and `SHA256SUMS`. |
 
 ## Verification & Test Harnesses
 
 | Script | Purpose |
-| --- | --- |
-| `verify.sh` | End-to-end local verification suite (Rust tests, clippy, WASM build, headless UI renders, Node tests, Worker checks, installer dry-runs). |
-| `check-anomaly-pins.py` | CI check for exact Anomaly `rune`/`psychoscript` revisions and the `wasm-bindgen` pin. |
-| `browser-bridge.test.mjs` | Node tests for `crates/app/web/bridge.js`. |
-| `push-frame.test.mjs` | Web Push `aes128gcm` frame encryption/decryption test. |
-| `notification-runtime.test.mjs` | Service worker notification runtime tests. |
-| `sandbox-results.test.mjs` | Worker sandbox result-handling tests. |
-| `audit-notifications.mjs` | Diagnostic notification audit using fake same-origin window clients; no network or real push delivery. |
-| `check-widget.sh` | Isolated desktop widget helper verification with a temporary identity and directory. |
-| `test-mac-host.py` | Exercise a disposable unprivileged macOS host profile. |
-| `test-mac-pam.c` | Unprivileged PAM module smoke-test source (no `sudo` or PAM policy changes). |
-| `app-lock-browser.cjs` | Playwright/Chromium virtual-authenticator check for App Lock modes. |
-| `pwa-mac-pair.cjs` | Playwright pairing check against a disposable local host and virtual authenticator. |
-| `pwa-smoke.cjs` | Playwright Chromium/WebKit online, reload and offline PWA smoke test. |
-| `mesh-review-test.mjs` | Loopback Worker fixture/helper shared by the mesh browser checks. |
-| `mesh-phone-check.mjs` | Loopback Worker check for phone pairing, PWA caching and task activity. |
-| `mesh-transfer-check.mjs` | Loopback Worker check for the approved artifact transfer/paste path. |
-| `publish-handbook.py` | Validate `docs/progress/status.json` (`--check`) and publish the local progress handbook. |
-| `mesh/test_mesh.py`, `mesh/test_cloud.py`, `mesh/test_grokbot.py`, `mesh/test_transfer.py` | Python unit tests for the mesh adapter, cloud helpers, Grokbot bridge and transfer CLI. Run `python3 -m unittest -v` in `scripts/mesh`. |
-| `mesh/checkphone.cjs` | Private single-enrollment Playwright proof for phone pairing against the preview coordinator (`SUDOLOCO_MESH_URL`, `SUDOLOCO_VOLUMES_URL`). |
-| `mesh/blob/test_ledger.py`, `mesh/blob/test_native.py` | Python tests for the single-use blob ledger and native transfer launcher. |
-| `mesh/blob/guest.mjs` | Disposable in-process Chromium guest used by the blob receiver test. |
+| :--- | :--- |
+| `verify.sh` | Local end-to-end verification script (Rust tests, `deadbolt-plugin`, clippy, WASM PWA build, `headless_preview`, Node PWA tests, `scripts/mesh` Python tests, gated `check-widget.sh`, `worker/` typecheck/tests/`cf build`, installer `--dry-run` checks). Note: clippy currently fails on active warnings and parity differs from CI — see [HACKING.md](../HACKING.md). |
+| `check-anomaly-pins.py` | Enforces exact single-rev `anomalyco/rune` and `anomalyco/psychoscript` pins plus `wasm-bindgen =0.2.130` in root `Cargo.toml`/`Cargo.lock`. |
+| `browser-bridge.test.mjs` | Node 24+ tests for `crates/app/web/bridge.js` (WebAuthn ES256/WebKit fallback, FQDN dot stripping, App Lock, QR scanner, Live Peek). |
+| `notification-runtime.test.mjs` | Node 24+ tests for `crates/app/web/sw.js` push wake, persistent badge store, and scoped window focus. |
+| `push-frame.test.mjs` | Node 24+ test verifying RFC 8291 `aes128gcm` Web Push frame encryption/decryption. |
+| `sandbox-results.test.mjs` | Node 24+ tests for Worker sandbox check result handling. |
+| `audit-notifications.mjs` | Offline diagnostic audit of `crates/app/web/sw.js` with fake same-origin window clients (no network). |
+| `check-widget.sh` | Isolated temporary-identity verification of `desktop-plugin/dev.sudoloco.widget/sudoloco-widget-helper.sh` (requires `target/debug/loco` and `jq`). |
+| `test-mac-host.py` | Exercises a disposable unprivileged macOS host profile (`--self-test`, `--configure`, `--headless`, QR rotation, toggles, `--test-menu`, synthetic agent IPC). |
+| `test-mac-pam.c` | Unprivileged C smoke-test harness for `pam_sudoloco.so` fallthrough behavior (no `sudo` or PAM modifications). |
+| `app-lock-browser.cjs` | Local Playwright/Chromium virtual-authenticator check for App Lock PRF & legacy fallback modes. |
+| `pwa-mac-pair.cjs` | Local Playwright pairing & Live Peek check against a disposable packaged macOS `SudoLoco` binary (`EXE=/abs/path/to/SudoLoco`). |
+| `pwa-smoke.cjs` | Local Playwright Chromium/WebKit online, reload, and offline PWA cache check against `serve-preview.cjs`. |
+| `publish-handbook.py` | Validates `docs/progress/status.json` (`--check`) and atomically publishes the 4 allowlisted files to `~/.local/share/sudoloco/handbook`. |
+| `mesh/test_mesh.py`, `mesh/test_cloud.py`, `mesh/test_grokbot.py`, `mesh/test_transfer.py` | Python `unittest` suites for the mesh CLI, Oracle/Azure adapters, Grok Bot helper, and transfer CLI (`cd scripts/mesh && python3 -m unittest`). |
+| `mesh/blob/test_ledger.py`, `mesh/blob/test_native.py` | Python `unittest` suites for the native `iroh-blobs` SQLite ledger and launcher (`python3 -m unittest discover -s scripts/mesh/blob -p 'test_*.py'`; not yet in CI). |
 
-## Local Preview / Dev
+## Local Preview & Dev Helpers
 
 | Script | Purpose |
-| --- | --- |
-| `serve-preview.cjs` | Serve one immutable `dist/web` build locally on loopback (default port 18765). |
-| `build-fingerprint.sh` | Development-only compile and fail-closed smoke check of the PAM fingerprint helper in `target/local-auth/`. |
-| `render-media.sh` | Generate showcase hero, demo GIF and launch MP4 from docs screenshots using `rsvg-convert` and `ffmpeg`. |
-| `mesh/mesh.py` | Mesh preview CLI: plan with a local agent adapter, submit as owner, or run one signed hash task on a node. |
-| `mesh/opencode_codex.py` | One-request loopback OpenCode provider backed by the signed-in Codex CLI (used by `mesh.py --agent opencode-codex`). |
-| `mesh/transfer.py` | Send or receive one approved public test artifact through the coordinator relay. |
-| `mesh/grokbot.py` | Manual Grok Bot chat bridge; pair with `mesh/GROKBOT.md`. |
-| `mesh/azure_job.py` | Opt-in temporary Azure Container Apps hash-node preview/run helper. |
-| `mesh/oracle_job.py` | Opt-in temporary Oracle E2 Micro hash-node preview/run helper. |
-| `mesh/pair-machine.py` | Loopback pairing preview behind a trusted Tailscale Serve proxy (`SUDOLOCO_MESH_URL`, `SUDOLOCO_VOLUMES_URL`). |
-| `mesh/install-pair.py` | Stage `pair-machine.py` and its macOS LaunchAgent for the local pairing preview. |
-| `mesh/blob/run.py` | Trusted local launcher for the single-use native iroh blob preview. |
-| `mesh/blob/review.py` | Request reviewer authorization for one exact local blob transfer. |
-| `mesh/blob/ledger.py` | SQLite single-use reservation/receipt library for the blob launcher. |
-| `mesh/blob/` Rust crate | `src/main.rs`, `src/policy.rs`, `src/policy.psy` and `Cargo.toml` for the native blob endpoints; build/test from that directory. |
+| :--- | :--- |
+| `serve-preview.cjs` | Serves one immutable `dist/web/` snapshot on loopback (`http://127.0.0.1:18765/` by default). Restart after rebuilding. |
+| `mac-test-host.sh` | Unprivileged macOS LaunchAgent (`dev.sudoloco.mac-test`) pairing test host (`start\|status\|qr\|stop`, disarmed, `~/.local/share/sudoloco-mac-test`). |
+| `build-fingerprint.sh` | Linux dev-only compile and fail-closed smoke check for `crates/pam-helper/fingerprint.c` into `target/local-auth/fingerprint`. |
+| `render-media.sh` | Generates `docs/images/showcase-hero.png`, `docs/images/demo-preview.gif`, and `docs/media/sudoloco-launch.mp4` using `rsvg-convert` and `ffmpeg`. |
+| `mesh/mesh.py` | Mesh preview CLI: plan with a local agent adapter, submit as owner, or run one signed SHA-256 task on a node. |
+| `mesh/opencode_codex.py` | Loopback OpenCode provider backed by the local Codex CLI (`mesh.py --agent opencode-codex`). |
+| `mesh/transfer.py` | Send or receive one approved public test artifact through the mesh coordinator relay. |
+| `mesh/grokbot.py` | Manual copy-paste Grok Bot JSON SHA-256 bridge (see `scripts/mesh/GROKBOT.md`). |
+| `mesh/azure_job.py`, `mesh/oracle_job.py` | Opt-in temporary Azure Container Apps / Oracle E2 Micro one-shot SHA-256 node previews. |
+| `mesh/pair-machine.py` | Loopback pairing preview intended behind a trusted Tailscale Serve proxy (`SUDOLOCO_MESH_URL`, `SUDOLOCO_VOLUMES_URL`). |
+| `mesh/blob/Cargo.toml`, `mesh/blob/run.py`, `mesh/blob/review.py`, `mesh/blob/ledger.py` | Standalone native `iroh-blobs` loopback transfer crate, trusted local launcher, reviewer prompt helper, and SQLite single-use ledger (`cd scripts/mesh/blob && cargo test`). |
+
+## Broken / Deprecated Scripts (Pending Cleanup After `site/` Extraction)
+
+These scripts still resolve dependencies from the removed `site/` directory and fail until re-homed or retired (tracked in [docs/IMPROVEMENTS.md](../docs/IMPROVEMENTS.md)):
+
+| Script | Status | Root Cause |
+| :--- | :--- | :--- |
+| `scripts/mesh-review-test.mjs` | **Broken** | Line 7 calls `createRequire(new URL("../site/package.json", ...))` for `playwright` and `qrcode`. Also blocks `scripts/mesh-phone-check.mjs` and `scripts/mesh-transfer-check.mjs`, which import it. |
+| `scripts/mesh/install-pair.py` | **Broken** | Lines 8–9 invoke `site/node_modules/.bin/esbuild` to bundle `invite-qr.cjs` for the local pairing LaunchAgent. |
+| `scripts/mesh/checkphone.cjs` | **Broken** | Line 12 calls `createRequire(resolve(__dirname, "../../site/package.json"))` for `playwright` and `qrcode`. |
+| `scripts/mesh/blob/guest.mjs` | **Broken** | Line 8 calls `createRequire(new URL("../../../site/package.json", ...))` for `playwright` (breaks `scripts/mesh/blob/run.py --guest-assets`). |

@@ -1,83 +1,161 @@
 # Security Architecture & Threat Model
 
-The daemon verifies sudo decisions locally. Trust the origin serving the PWA as executable software. A compromised application origin could read browser storage, access active sessions and misrepresent a prompt. Use a dedicated origin and protect the deployment account.
+SudoLoco verifies every `sudo` approval and vault unlock locally on the host
+daemon (`loco`). Trust boundaries across local IPC, direct `iroh` P2P,
+`sudoloco-hub`, and the experimental Mesh/Unkernel plane are detailed in
+[docs/trust-boundary.md](docs/trust-boundary.md).
 
-The browser stores a per-host iroh identity and passkey identifier in origin-local storage. The authenticator retains the private passkey. Clearing site data requires pairing again. Treat the browser profile as sensitive, especially because terminal and stream access depend on the device identity.
+## Operational Threat Model
 
-A QR code contains a single-use pairing secret. Generate one only when needed, keep it private, and rotate unused codes. Worker API requests use separate host and phone bearer credentials. The phone credential is shared across paired phones in a deployment. Losing a phone requires revoking its pairing and rotating relay credentials. Avoid sending sensitive commands to the optional third-party edge sandbox.
+- **PWA origin as executable software:** Trust the HTTPS origin serving the
+  Rune WASM PWA (`dist/web/`). A compromised origin could read browser
+  origin-local storage, use an active `/sudoloco/stream/1` session, and
+  misrepresent prompt UI before Face ID. Serve the PWA from a dedicated origin
+  and protect the deployment account.
+- **Browser profile sensitivity:** The browser stores a per-host `iroh` device
+  seed and WebAuthn credential identifier in origin-local storage; the hardware
+  authenticator retains the private passkey. Clearing site data requires
+  re-pairing. Treat the browser profile as sensitive because Live Peek and
+  Quick Shell depend on the device identity.
+- **Pairing tokens and relay credentials:** A QR code carries a single-use
+  32-byte pairing token (`crates/daemon/src/pairing.rs:203-208`). Generate one
+  only when needed, keep it private, and rotate unused codes. Worker API
+  requests use separate `SUDOLOCO_HOST_TOKEN` and `SUDOLOCO_PHONE_TOKEN`
+  credentials; `SUDOLOCO_PHONE_TOKEN` is shared across paired phones in an
+  account. Losing a phone requires both `loco revoke <node_id>` (terminates
+  direct `iroh` lanes immediately) and rotating relay credentials / retiring
+  push subscriptions separately (`crates/daemon/src/admin.rs:2-3`).
+- **Edge sandbox isolation:** Never submit sensitive commands or credentials to
+  `POST /api/sandbox/check` (`worker/src/sandbox.ts`) or to the non-ZK
+  experimental Mesh coordinator (`worker/mesh/`).
 
-## Trust Boundaries
+## Cryptographic Primitives
 
-1. **Cloudflare Control & History Plane (`worker/`) — Untrusted for Secrets & Approvals**
-   - Stores audit and notification data in client-encrypted `EncryptedEnvelope` payloads (`AES-256-GCM` with 256-bit key held exclusively by the host daemon and paired device).
-   - VAPID Web Push notifications are **blind wakes**: empty encrypted/contentless wake triggers containing no command text, host secrets, or tokens.
-   - May serve the PWA bootstrap, but code from this plane has no first-trust enrollment authority: a pairing bearer cannot release the E2EE key or grant capabilities without exact local fingerprint confirmation.
-2. **Host Root Daemon (`crates/daemon`) — Authority Root on Host**
-   - Owns `/run/sudoloco/pam.sock` (`0600`), advisory `/run/sudoloco/agent.sock` (`0660`), dedicated `/run/sudoloco/vault-agent.sock` (`0660`), and `/var/lib/sudoloco/state.json` (`0600`).
-   - Sole authority capable of answering `sudoloco-pam` (`{ approved: true }`).
-3. **Unprivileged Desktop Agent (`crates/agent`) — Untrusted Advisory Producer**
-   - Runs as the logged-in desktop user inside the graphical session so it can observe notifications (`org.freedesktop.Notifications`), Hyprland active windows, and Wayland frames.
-   - Communicates advisory traffic over `/run/sudoloco/agent.sock` using 4-byte little-endian `u32` length-prefixed JSON frames bounded to `8 MiB` (`MAX_FRAME_BYTES`) on **both** `crates/daemon/src/agent.rs` and `crates/agent/src/ipc.rs`. The daemon also verifies the installer's pinned desktop UID (`SO_PEERCRED`), caps active clients and aggregate frame bytes, and applies header/body deadlines before decoding untrusted frames.
-   - Uses `/run/sudoloco/vault-agent.sock` only for vault requests and replies; the daemon validates `SO_PEERCRED` against `SUDOLOCO_AGENT_UID`, admits one broker, and binds each reply slot to that connection.
-4. **Phone Browser PWA (`crates/app`) — Untrusted Bootstrap, Confirmed P2P Verifier**
-   - Runs `iroh` 1.7 WASM (`tls-ring`), Rune UI, and `sudoloco-policy` inside the origin sandbox, authenticating approvals with platform WebAuthn (Face ID / Touch ID / Passkey ES256).
-   - During first trust, its authenticated iroh NodeID and canonical P-256 passkey are fingerprinted together and must be compared and entered on the host's controlling terminal before enrollment.
+| Primitive | Purpose | Code Location |
+| :--- | :--- | :--- |
+| **Mutual TLS 1.3 (`iroh` 1.7 `tls-ring`)** | Authenticated direct P2P QUIC channels pinned by 64-hex Ed25519 `NodeID` across 3 isolated ALPNs | `crates/daemon/src/iroh_node.rs:299-335` |
+| **WebAuthn ES256 (P-256 / SHA-256)** | Local host verification of hardware passkey assertions (`UP` + `UV`, `rp_id_hash`, single-use 32-byte challenge, origin, enrolled `credential_id`) | `crates/daemon/src/webauthn.rs:157-202` |
+| **AES-256-GCM (`EncryptedEnvelope` v1)** | Host-generated random 32-byte symmetric key (`crates/daemon/src/state.rs:87-90`) with 12-byte random nonce sealing audit rows, notifications, and rules synced through `sudoloco-hub` | `crates/protocol/src/lib.rs:660-718` |
+| **Ed25519 + SHA-256 Hash Chain** | Tamper-evident `AuditRecord` chain (`seq`, `prev_hash`, `hash`, `host_sig`) and host-signed `SignedRulesUpdate` (`sudoloco/rules-update/v1`) | `crates/protocol/src/lib.rs:750-930` |
+| **SHA-256 Domain-Separated Fingerprint** | First-trust pairing identity binding lowercase `peer_node_id`, `credential_id`, and uncompressed P-256 `x \|\| y` bytes | `crates/protocol/src/lib.rs:723-739` |
+| **RFC 8292 VAPID + RFC 8291 `aes128gcm`** | Pure-WebCrypto blind Web Push wakeups (`{ type: "wake", kind, id }`) with endpoint host allowlist | `worker/src/webpush.ts:19-89` |
 
 ---
 
 ## Eight Verified Security Invariants
 
-| # | Invariant | Enforcement Location |
-| --- | --- | --- |
-| **1** | **No approval, auth, or vault routes exist in the Cloudflare Worker.** `/api/approve`, `/api/deny`, `/api/auth/*`, and `/api/vault/*` are permanently unimplemented (`404`). Unauthorized API calls receive 401. The sandbox endpoint also accepts explicit commands. | `worker/src/index.ts`, `worker/src/hub_do.ts` |
-| **2** | **3-Lane `iroh` Peer Pinning & Capabilities (`NodeID`).** Three dedicated ALPNs isolate traffic (`auth`: `/sudoloco/auth/1`, `stream`: `/sudoloco/stream/1`, `vault`: `/sudoloco/vault/1`). Paired peers store `PeerCapabilities` (`can_sudo`, `can_stream`, `can_vault`). Cross-lane requests (`VaultRpc` on Auth, verdicts on Stream) are rejected, and `/sudoloco/vault/1` requires an explicit single-use Face ID `VaultUnlock` session (5-minute TTL, sealed immediately on `VaultLock` or disconnect). Optional deny notes pass through `sanitize_deny_reason` (strips ANSI escapes/control chars, caps at 280 chars). | `crates/protocol/src/lib.rs`, `crates/daemon/src/iroh_node.rs`, `crates/daemon/src/decision.rs`, `crates/daemon/src/vm_gate.rs` |
-| **3** | **Unprivileged Agent Cannot Approve `sudo`.** `sudoloco-agent` has zero access to `/run/sudoloco/pam.sock` (`0600` root) and `AgentIpcMessage` contains no verdict variant. `agent.rs` ignores unexpected inbound variants. | `crates/protocol/src/lib.rs`, `crates/daemon/src/agent.rs`, `crates/agent/src/ipc.rs` |
-| **4** | **Sandboxed PsychoScript Cannot Bypass Face ID.** `crates/policy` compiles with `#![forbid(unsafe_code)]`, runs scripts under `150ms` timeout, `4 MiB` heap cap, and `32 KiB` output cap with zero FS/network globals, and structurally rejects `"allow"`, `"bypass"`, `"skip_auth"`, and `"auto_approve"` with `PolicyError::ForbiddenAutoAllow`. | `crates/policy/src/lib.rs`, `crates/daemon/src/decision.rs` |
-| **5** | **Strict Secret-Manager Blocklist Everywhere.** Both `ContextRequest` capture and **every frame** of a `StreamStart` Live Peek session enforce `screenshot_blocklist` (`deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`). `crates/agent/src/stream.rs` unions `DEFAULT_STREAM_BLOCKLIST` into every session, checks all currently visible windows across active/open workspaces in `FullDisplay`/`voxl` modes (failing closed if visible windows cannot be enumerated) and overlapping visible windows in `ActiveWindow` mode, and emits a generic `StreamBlocked` reason without leaking the blocked window title. | `crates/protocol/src/lib.rs`, `crates/agent/src/hyprland.rs`, `crates/agent/src/screenshot.rs`, `crates/agent/src/stream.rs` |
-| **6** | **Remote Input Opt-In (`allow_remote_input = false` by default).** Remote pointer/key events are dropped at the daemon (`crates/daemon/src/stream.rs`) AND dropped/refused again at the agent (`crates/agent/src/stream.rs`) unless `NotificationRules.allow_remote_input` is explicitly `true`; agent key/clipboard/pointer tools sanitize inputs without shell interpolation. | `crates/protocol/src/lib.rs`, `crates/daemon/src/stream.rs`, `crates/agent/src/stream.rs`, `crates/app/src/state.rs` |
-| **7** | **Offline Fail-Fast & P2P-Only Screenshots.** When disarmed, unpaired, or both P2P peers and push wake are unreachable, `loco` answers `pam_exec` immediately with `offline_fail_fast` instead of hanging 60 seconds. Screenshots travel strictly over the E2EE iroh P2P lane (`ContextFetch`/`ContextBlob`); `archive_screenshots_offline` defaults to `false`, and the Worker stores no screenshot blobs. | `crates/daemon/src/decision.rs`, `crates/daemon/src/screens.rs`, `crates/protocol/src/lib.rs` |
-| **8** | **Pairing Bearers Cannot Grant First Trust.** `PairComplete` requires a valid canonical P-256 passkey and computes a domain-separated fingerprint over its credential ID, public key, and the TLS-authenticated peer NodeID. The root host must confirm that exact fingerprint through `/dev/tty`; absent or rejected confirmation changes no state and releases no E2EE key. A successful persisted enrollment consumes the pairing token before `PairAck`. | `crates/protocol/src/lib.rs`, `crates/daemon/src/pairing.rs`, `crates/daemon/src/iroh_node.rs`, `crates/app/src/net_wasm.rs` |
+Every invariant below is anchored to live enforcement code and automated
+verification commands. Open gaps discovered during source verification are
+disclosed inline and consolidated in [Known Open Security Gaps](#known-open-security-gaps-tracked-in-docsimprovementsmd).
+
+| # | Invariant | Enforcing Code (`path:line`) | Automated Verification & CI Status |
+| :---: | :--- | :--- | :--- |
+| **1** | **No approval, auth, vault, or screenshot routes exist in `sudoloco-hub`.** `/api/approve`, `/api/deny`, `/api/auth/*`, `/api/vault/*`, and `/api/screenshots/*` permanently return `404`. Unauthenticated `/api/*` calls return `401`. No R2 bucket or screenshot table exists. | `worker/src/index.ts:42-87`, `worker/src/index.ts:137-380`, `worker/src/hub_do.ts:50-60`, `worker/cloudflare.config.ts:21-45` | `cd worker && npm test` (`worker/test/hub.test.ts` asserts `404` routes in `workerd`; CI job `worker`). |
+| **2** | **3-Lane `iroh` Peer Pinning, Capabilities, Vault TTL & Sanitized Notes.** Three ALPNs isolate traffic (`/sudoloco/auth/1`, `/sudoloco/stream/1`, `/sudoloco/vault/1`) by pinned `NodeID` and `PeerCapabilities` (`can_sudo`, `can_stream`, `can_terminal`, `can_vault`). Cross-lane requests are rejected. `/sudoloco/vault/1` requires a single-use WebAuthn `VaultUnlock` (300s TTL, sealed on `VaultLock`, disconnect, or `loco revoke`). Optional human feedback passes through `sanitize_deny_reason` (strips CSI/OSC escapes and control chars, caps at 280 chars). | `crates/protocol/src/lib.rs:14-41`, `:58-111`; `crates/daemon/src/iroh_node.rs:299-423`, `:488-497`, `:680-937`, `:1011-1055`; `crates/daemon/src/decision.rs:621-713`; `crates/daemon/src/vm_gate.rs:98-120` | `cargo test -p sudoloco-daemon lanes_isolate_verdicts_streams_and_vault_with_ttl`, `revoked_key_loses_live_lanes_and_cannot_reconnect_to_activity`, `apply_peer_verdict` (CI job `rust`). |
+| **3** | **Unprivileged Agent Cannot Approve `sudo`.** `/run/sudoloco/pam.sock` is `0600` root-only; `sudoloco-pam` hardcodes `/run/sudoloco/pam.sock`; `AgentIpcMessage` defines no verdict variant; `agent.sock` (`0660`) and single-client `vault-agent.sock` (`0660`) enforce `SO_PEERCRED` UID checks against `SUDOLOCO_AGENT_UID`, `8 MiB` per-frame caps (`MAX_FRAME_BYTES`), and ignore unexpected inbound variants. | `crates/daemon/src/pam.rs:21-22`; `crates/pam-helper/src/main.rs:26,67`; `crates/protocol/src/lib.rs:587-658`; `crates/daemon/src/agent.rs:38-53`, `:437-522`, `:551-605`; `crates/agent/src/ipc.rs:41` | `cargo test -p sudoloco-daemon pam_socket_has_mode_0600`, `agent_peer_uid_must_match_exactly`, `vault_requests_bypass_general_bus_and_bind_replies`; `cargo test -p sudoloco-pam` (CI job `rust`). |
+| **4** | **Sandboxed PsychoScript Cannot Bypass Face ID.** `crates/policy` compiles with `#![forbid(unsafe_code)]`, runs scripts under `150ms` timeout, `4 MiB` heap cap, and `32 KiB` output cap with zero FS/network globals, and structurally rejects `"allow"`, `"bypass"`, `"skip_auth"`, and `"auto_approve"` with `PolicyError::ForbiddenAutoAllow`. Daemon `policy_gate` fails closed to `RequireFaceId`. | `crates/policy/src/lib.rs:1`, `:15-17`, `:147-188`; `crates/daemon/src/decision.rs:540-564` | `cargo test -p sudoloco-policy`; `cargo test -p sudoloco-daemon policy_gate_maps_actions_and_fails_closed` (CI job `rust`). |
+| **5** | **Secret-Manager Blocklist on Live Peek & Context Capture** *(partial — see open gap below)*. Every `StreamStart` frame unions `DEFAULT_STREAM_BLOCKLIST` (`deadbolt`, `1password`, `keepassxc`, `bitwarden`, `gnome-keyring`) into the session, checks all visible windows in `FullDisplay`/`voxl` modes (failing closed if visible windows cannot be enumerated) and overlapping visible windows in `ActiveWindow` mode, and emits a detail-free `StreamBlocked` reason (`active_window_blocklist`). `ContextRequest` withholds both window title and JPEG bytes when the active window matches. | `crates/protocol/src/lib.rs:281-287`, `:342-352`; `crates/agent/src/stream.rs:68-81`, `:129-148`, `:189-250`; `crates/agent/src/screenshot.rs:70-118`; `crates/agent/src/ipc.rs:448-470` | `cargo test -p sudoloco-agent` (CI job `rust`). **Open gap:** `ContextRequest` checks active window only, not unfocused overlapping secret managers; Linux `handle_stream_input` skips blocklist check. |
+| **6** | **Remote Input Opt-In (`allow_remote_input = false` by default).** Remote pointer, keyboard, and clipboard events are dropped at the daemon (`relay_input`) and refused again at the agent (`handle_stream_input`) unless `NotificationRules.allow_remote_input` is explicitly `true`; agent tool invocation sanitizes inputs without shell interpolation. | `crates/protocol/src/lib.rs:289`; `crates/daemon/src/stream.rs:180-188`; `crates/agent/src/stream.rs:1496-1540`; `crates/app/src/state.rs:400,2692-2702` | `cargo test -p sudoloco-daemon stream_input_dropped_when_remote_input_disabled`; `cargo test -p sudoloco-agent` (CI job `rust`). |
+| **7** | **Offline Fail-Fast & P2P-Only Screenshots.** When disarmed, unpaired, or both P2P peers and blind push wake are unreachable, `loco` immediately returns `disarmed` / `no_passkey` / `offline_fail_fast` instead of hanging 60 seconds. Live JPEG captures stay in the host's bounded in-memory `ScreenshotCache` (16 entries, 5-minute TTL) and stream exclusively via `ContextFetch`/`ContextBlob` over `/sudoloco/auth/1`; `sudoloco-hub` stores zero screenshot blobs. | `crates/daemon/src/decision.rs:99-117`, `:231-280`, `:498-515`; `crates/daemon/src/screens.rs:18-22`; `crates/daemon/src/iroh_node.rs:1067-1101`; `worker/src/index.ts:377-379` | `cargo test -p sudoloco-daemon pam_round_trip_fail_fast_no_passkey`, `publish_screenshot_keeps_capture_in_the_live_cache`; `cd worker && npm test` (CI jobs `rust`, `worker`). |
+| **8** | **Pairing Bearers Cannot Grant First Trust** *(partial — see open gap below)*. `PairComplete` validates the single-use token, TLS-authenticated `NodeID`, and canonical P-256 passkey, computes `pairing_fingerprint`, and requires local host confirmation before mutating state or releasing the 32-byte `e2ee_key` in `PairAck`. Host confirmation supports `/dev/tty`, the Unix background GUI handshake (`pending_pair.json` / `pending_pair_decision.json` when `SUDOLOCO_GUI_CONFIRM=1` with `SUDOLOCO_GUI_DIR` or `SUDOLOCO_DATA_DIR`), and a macOS native `osascript` dialog fallback, failing closed if none is available. Persisted enrollment consumes the pairing token under lock before returning `PairAck`. | `crates/protocol/src/lib.rs:723-739`; `crates/daemon/src/pairing.rs:49-184`; `crates/daemon/src/iroh_node.rs:1278-1369` | `cargo test -p sudoloco-daemon pairing_completion_requires_exact_host_confirmed_peer_and_passkey`; `cargo test -p sudoloco-protocol pairing_fingerprint_binds_every_enrolled_key_field` (CI job `rust`). **Open gap:** live Step 3 phone UI omits `pairing_fingerprint` display; root `0600` `pending_pair.json` blocks unprivileged Linux GUI widgets. |
+
+---
+
+## Known Open Security Gaps (Tracked in `docs/IMPROVEMENTS.md`)
+
+> [!WARNING]
+> The gaps below were verified directly in source code and are actively tracked
+> for remediation in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). Do not treat
+> affected preview features as production-hardened until closed.
+
+1. **P0 Critical — Mesh Hardware Attestation Trust Bypass & Missing `await` (`worker/mesh/`):**
+   `NodeRegistryDO.attest` (`worker/mesh/src/index.mjs:340-398`) reads
+   `trustedHardwareKeyHex` and `approvedMeasurements` from the untrusted
+   request body before server `MESH_HARDWARE_KEYS` config, allows `reviewer`
+   tokens via `nodeAuthenticated` (`:1110-1113`), has a non-atomic nonce
+   check-and-consume race, and omits `await` on
+   `registry(env).attestChallenge(...)` (`:1169`). Separately, enrolled Ed25519
+   nodes cannot authenticate to `/claim` or `/complete` (`:1208-1225`).
+2. **P0 High — `ContextRequest` Visible-Window & Linux Input Blocklist Gaps (`crates/agent/`):**
+   `handle_context_request` (`crates/agent/src/ipc.rs:420-427`) and
+   `decide_capture` (`crates/agent/src/screenshot.rs:101-118`) only inspect
+   `query_activewindow()`, leaving unfocused visible or overlapping secret
+   managers unblocked during `sudo` context capture. On Linux,
+   `handle_stream_input` (`crates/agent/src/stream.rs:1496-1525`) checks
+   `allow_remote_input` but does not re-check the window blocklist before
+   dispatching pointer/key tools.
+3. **P0 High — Host WebAuthn Parser Hardening (`crates/daemon/src/webauthn.rs`):**
+   `cbor_read` (`:222-277`) recurses without a nesting depth limit; when
+   `expected_origin` is `None`, `:185` uses `starts_with("http://localhost")`
+   (which matches `http://localhost.evil.com`); `parse_client_data` (`:69-91`)
+   does not reject `crossOrigin: true`; and `parse_cose_p256` (`:281-326`) does
+   not verify COSE `alg == -7`.
+4. **P0 High — Live Step 3 Pairing Fingerprint Missing on Phone & Root GUI File Mode:**
+   `enroll()` in `crates/app/src/net_wasm.rs:1361-1418` submits `PairComplete`
+   without rendering `pairing_fingerprint` in the phone UI for visual
+   comparison against the host prompt. On root-installed Linux hosts,
+   `confirm_pairing_via_gui_file` (`crates/daemon/src/pairing.rs:141`) creates
+   `pending_pair.json` as root `0600`, preventing an unprivileged desktop
+   widget from reading it.
 
 ---
 
 ## Deadbolt Bridge Hardening (`deadbolt-plugin`)
 
-When compiled without `--features deadbolt-plugin` (the default for public builds), the Deadbolt CLI executor is compiled out. When enabled:
+When compiled without `--features deadbolt-plugin` (the default for public
+builds), the Deadbolt CLI executor is compiled out
+(`crates/agent/src/deadbolt.rs:28-47`). When enabled:
 
-- Invocations require a paired `iroh` `NodeID` with `can_vault: true`, arrive exclusively on `/sudoloco/vault/1`, require an active WebAuthn `VaultUnlock` session (300s TTL), and are disabled automatically over the Worker control plane and on `/sudoloco/auth/1` & `/sudoloco/stream/1`.
-- Local vault requests use the dedicated, single-client `/run/sudoloco/vault-agent.sock`; the general advisory agent bus never receives their passphrases or accepts their replies.
-- Secrets supplied via `VaultRpc` are passed to the local `deadbolt` binary exclusively over `stdin` — **never** on command-line arguments (`argv`) or environment variables.
-- Loopback `SUDOLOCO_VOXL_WS` URLs in `crates/agent/src/stream.rs` reject non-loopback hosts so captured video cannot accidentally target remote endpoints outside the `iroh` tunnel.
+- Invocations require a paired `iroh` `NodeID` with `can_vault: true`, arrive
+  exclusively on `/sudoloco/vault/1`, require an active WebAuthn `VaultUnlock`
+  session (300s TTL), and are refused on `/sudoloco/auth/1`,
+  `/sudoloco/stream/1`, and the Worker control plane.
+- Local vault requests travel solely over the dedicated single-client
+  `/run/sudoloco/vault-agent.sock` pinned to `SUDOLOCO_AGENT_UID`; the general
+  advisory bus never receives passphrases or accepts vault replies
+  (`crates/daemon/src/agent.rs:272-275`, `:570-574`).
+- Only whitelisted read-oriented `deadbolt` actions run (`status`, `ls`,
+  `activity`, `lock`, `unlock`, `read`, `get`, `code`, `show`); references and
+  queries are charset-validated with zero shell invocation, and passphrases
+  travel exclusively over `stdin` (`crates/agent/src/deadbolt.rs:139-214`).
+- Note: `cargo test -p sudoloco-agent --features deadbolt-plugin` verifies
+  these controls locally (via `scripts/verify.sh`), but this feature flag is
+  not yet run in `.github/workflows/ci.yml`.
+- Loopback `SUDOLOCO_VOXL_WS` URLs in `crates/agent/src/stream.rs:722-763`
+  reject non-loopback hosts and `wss://` so captured video cannot target remote
+  endpoints outside the `iroh` tunnel.
+
+---
+
+## Parallel Local Fingerprint Prototype (Experimental, Disabled by Default)
+
+The Linux prototype (`crates/pam-helper/fingerprint.c`, built locally with
+`scripts/build-fingerprint.sh`) runs a separate fingerprint-only PAM
+transaction competing with phone approval when `SUDOLOCO_LOCAL_FINGERPRINT=1`
+(`crates/daemon/src/decision.rs:137-148`). It is intentionally excluded from
+the installer and has **no automated tests**.
+
+At runtime, `crates/pam-helper/fingerprint.c:56-64` acquires
+`/run/sudoloco/fingerprint.lock` (`0600`) and expects a root-owned
+`/usr/local/libexec/sudoloco/pam.d/sudoloco-fingerprint` PAM configuration file
+with no password conversation. **That PAM configuration file is not committed
+in this repository**, so operators evaluating the prototype in an isolated lab
+image must author and audit it explicitly under root-owned
+`/usr/local/libexec/sudoloco/`. Any active PsychoScript `policy_script`
+disables the parallel fingerprint path (`crates/daemon/src/decision.rs:329`).
+
+Keep this prototype disabled on workstations until PAM identities, terminal
+prompt visibility, session/lid transitions, caller loss, concurrent prompts,
+and scanner release are validated on target hardware with recovery access.
+The signed audit record attests to the host authorization decision only, never
+command execution; a WebAuthn assertion proves `UP`+`UV` without identifying
+which biometric sensor satisfied UV.
+
+---
 
 ## Reporting a Vulnerability
 
-If you discover a security issue, please **do not** open a public GitHub issue with exploit details. Report it privately to the repository maintainer with steps to reproduce, affected files, and expected vs. actual behavior so a fix can be coordinated before disclosure.
-
-### Parallel local authentication (experimental, disabled by default)
-
-The Linux prototype uses a separate fingerprint-only PAM transaction. Build
-with scripts/build-fingerprint.sh (Linux PAM and systemd development headers).
-It is intentionally absent from the installer. For an isolated lab image the
-root-owned service requires SUDOLOCO_LOCAL_FINGERPRINT=1, an ordinary non-setuid
-root-owned /usr/local/libexec/sudoloco/fingerprint and the supplied
-crates/pam-helper/sudoloco-fingerprint as pam.d/sudoloco-fingerprint under
-that directory. Keep the entire directory tree root controlled. No password
-conversation is allowed. A policy script disables the parallel path.
-
-The foreground check requires Linux sudo in an active local logind session.
-If unavailable, normal phone verification and downstream PAM fallback still
-apply. Both paths compete for one response slot. Phone denial ends this
-SudoLoco attempt. A subsequent local PAM result is outside the helper's
-visibility. The audit attests to the host decision only, never command execution.
-
-Before enabling on a workstation, validate sudo and PAM identities, terminal
-prompt visibility, session transitions, lid policy, loss of the caller, concurrent
-prompts, cancellation and scanner release on real hardware with recovery access.
-Keep the feature off until that review. Never install over v1 in place.
-
-The phone requests audit reconciliation over paired iroh while pending. The
-host reads recent encrypted history from the Durable Object. The Worker can
-observe coarse status and timing, but both successful methods use the same
-approval label. Only the signed encrypted record identifies the method.
-History is best effort and requires host connectivity. A missing row grants
-nothing. A passkey assertion does not identify a particular biometric.
+If you discover a security issue, please **do not** open a public GitHub issue
+with exploit details. Report it privately to the repository maintainer with
+reproduction steps, affected file paths, and expected vs. actual behavior so a
+fix can be coordinated before disclosure.

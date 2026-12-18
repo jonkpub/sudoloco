@@ -1,3 +1,7 @@
+> **Status:** Point-in-time audit snapshot (superseded by live register in [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md)).
+>
+> **2026-12-18 Reconciliation (commit `11cae31`):** Since this 2026-12-17 snapshot (`146` tests), the mesh suite grew to `166` tests across 21 files; `nodes.mjs`, `history.mjs`, `planner.mjs`, `attestation.mjs`, `budgets.mjs`, and `governance.mjs` are now imported in `worker/mesh/src/index.mjs` and staged; and `crypto.mjs:same`, `workspace-store.mjs`, `display.mjs`, `desktop-mux.mjs`, and `history.mjs` received hardening passes. **Critical remaining gaps at `11cae31`:** 19 of 21 `worker/mesh/test/*.test.mjs` files (including all Wave 1–7 route tests) still run against **pure-Node synchronous DO mocks** rather than real async `workerd` (only `worker.test.mjs` and `machine-grant.test.mjs` run `workerd`), which directly masked a missing `await` on `attestChallenge` (`index.mjs:1169`), a critical attestation trust bypass (`index.mjs:364-377`), and enrolled Ed25519 `/claim` lockout (`index.mjs:1208-1225`). Additionally, `checkpoints.mjs`, `speculative.mjs`, `streams.mjs`, `relay.mjs`, `volumes/display.mjs`, `volumes/desktop-mux.mjs`, and `browser/workspace-store.mjs` remain unwired in `index.mjs`. See [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md).
+
 # Independent Verification 1 — Mesh Waves 1–4
 
 Date: 2026-12-17
@@ -6,7 +10,7 @@ Method: static source audit plus targeted Node probes; no source or `docs/progre
 
 ## Verified test totals & environment
 
-- Node: `v26.13.1`, Linux, working directory `~/Projects/sudoloco/worker/mesh`.
+- Node: `v26.13.1`, Linux, working directory `worker/mesh`.
 - Command: `npm test` (`node --test test/*.test.mjs`).
 - Result: **146 tests, 146 pass, 0 fail, 0 cancelled, 0 skipped, 0 todo** across 21 test files (suite duration 12.6–20.4s across runs; exit code 0).
 - Local workerd integration test (`local workerd persists workflow and task records, gates grants and verifies results`) passed, including its two subtests.

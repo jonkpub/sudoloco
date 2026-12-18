@@ -1,12 +1,18 @@
 # SudoLoco Benchmarks
 
-Measured directly on this host using:
+> **Status:** Local reference snapshot (2026-12-13) — measured on loopback with
+> `RelayMode::Disabled` and synthetic software keys, not tracked in CI. Re-run
+> locally on your target hardware using the command below to measure current
+> performance.
+
+Measure directly on a Linux or macOS host with the canonical `sudoloco-daemon`
+package and `bench_sudoloco` binary (`crates/daemon/src/bin/bench_sudoloco.rs`):
 
 ```sh
 CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p sudoloco-daemon --bin bench_sudoloco
 ```
 
-## Test Environment
+## Snapshot Test Environment
 
 - **Host / Kernel**: `Linux 7.3.0-11-1-ARCH aarch64 GNU/Linux` (`Arch Linux ARM`)
 - **CPU**: Apple M1 Pro (`Icestorm-M1-Pro` / `Firestorm-M1-Pro`), 8 CPUs (`aarch64`)
@@ -15,13 +21,20 @@ CARGO_PROFILE_DEV_DEBUG=0 cargo run --release -p sudoloco-daemon --bin bench_sud
 
 ---
 
-## Local run on December 13, 2026
+## Local Run (2026-12-13)
 
-The benchmark uses loopback QUIC with relays disabled. The cold measurement includes binding, connecting and the first verified reply. Steady-state measurements reuse a connection. The screenshot case transfers a 64 KiB payload. Signed requests use a software test key. These measurements exclude phone gestures, camera capture, internet latency and push delivery.
+The benchmark uses loopback QUIC with relays disabled (`RelayMode::Disabled`).
+The cold measurement includes endpoint binding, connecting, and the first
+verified reply. Steady-state measurements reuse a connection. The screenshot
+case transfers a 64 KiB payload over `ContextFetch` / `ContextBlob`. Signed
+requests use a software P-256 test key. These measurements exclude phone
+gestures, camera capture, internet/relay latency, and Web Push delivery.
 
-The offline measurement exercises the isolated decision path. The bundle measurement uses the benchmark's gzip implementation, so the compressed size can differ from the web build script.
+The offline measurement exercises the isolated decision path. The WASM bundle
+measurement uses the benchmark's gzip implementation on `dist/web/app_bg.wasm`,
+so compressed size can vary slightly from `scripts/build-web.sh --opt`.
 
-## Raw output
+## Raw Output
 
 ```text
 === 1. Direct iroh 1.7 QUIC Connection & Signed Challenge Round-Trip (N=30) ===

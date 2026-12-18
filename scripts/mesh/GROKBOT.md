@@ -1,24 +1,32 @@
-# Grok Bot via private chat
+# Grok Bot via Private Chat
 
-Run from scripts/mesh with Python 3.9+. This manual bridge uses the existing
-mesh.py validator. The bot can propose three hash checks. Its digest is
-checked locally before submission. The coordinator receives the challenge
-and plan. The comparison with the chat response happens on the operator’s Mac.
+> **Maturity:** 🔴 **Incomplete — Manual Copy-Paste JSON Proof Helper**
+> - **Scope:** [`grokbot.py`](grokbot.py) is a **manual operator copy-paste CLI** that prints a 128-bit hex SHA-256 challenge prompt and validates a pasted JSON plan targeting `edge`, `edge2`, and `edge3`.
+> - **Not Implemented:** No X/Grok API integration, no automated polling, no node enrollment, and no general agent workload execution.
+> - **Testing Posture:** Schema and digest validation in `grokbot.py` is covered by [`test_grokbot.py`](test_grokbot.py) via `cd scripts/mesh && python3 -m unittest` (CI job `bridge-and-script-tests`).
 
-1. Run `python3 grokbot.py`. Send the printed prompt to Grok Bot in private chat.
-2. Save just its JSON response in a temporary file outside the checkout.
-3. Substitute the 32 hex characters from the original prompt below.
-4. Inspect the plan before submitting through the existing owner CLI.
-   Review the two dependent checks separately in the Tasks PWA.
+Run from `scripts/mesh/` with Python 3.9+. This manual helper wraps the [`mesh.py`](mesh.py) plan validator: Grok Bot computes the SHA-256 digest of a fresh 128-bit hex challenge and proposes task titles/ordering across `["edge", "edge2", "edge3"]` (`edge2` and `edge3` parallel after `edge`). Digest comparison runs locally before submission; the coordinator receives the challenge and validated plan.
 
-```sh
-python3 grokbot.py CHALLENGE < /tmp/bot-response.json > /tmp/bot-plan.json
-python3 -m json.tool /tmp/bot-plan.json
-# With MESH_URL and MESH_OWNER configured locally
-python3 mesh.py submit < /tmp/bot-plan.json
-```
+## Manual Workflow
 
-Use a fresh challenge each time. Never share credentials with the bot.
-A correct digest demonstrates matching results only. It cannot establish
-which machine ran the computation. This adapter neither enrolls a node
-nor polls X. The preview currently requires manual handoff.
+1. Generate a prompt containing a fresh 32-hex-character challenge and send it to Grok Bot in private chat:
+   ```sh
+   python3 grokbot.py
+   ```
+2. Save only the bot's JSON response (`challengeSha256` + `tasks`) to a temporary file outside the checkout.
+3. Validate the digest and graph locally (substitute the 32-character hex `CHALLENGE` printed in step 1) and inspect the output:
+   ```sh
+   python3 grokbot.py CHALLENGE < /tmp/bot-response.json > /tmp/bot-plan.json
+   python3 -m json.tool /tmp/bot-plan.json
+   ```
+4. Submit through the separate owner CLI and review the two dependent checks (`edge2`, `edge3`) in Tasks:
+   ```sh
+   # With MESH_URL and MESH_OWNER configured locally
+   python3 mesh.py submit < /tmp/bot-plan.json
+   ```
+
+## Boundaries
+
+- Use a fresh challenge every run and never share credentials or secrets with the bot.
+- A matching digest proves only that the returned hash equals SHA-256 of the challenge; it does not establish which machine ran the computation.
+- See [`README.md`](README.md) for the broader mesh planning and execution preview.

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-17",
+  "updated": "2026-12-18",
   "milestones": [
     {
       "id": "identity",
@@ -152,7 +152,7 @@
       "title": "Physical phone and Linux workstation",
       "state": "blocked",
       "scope": "Hardware · End to end",
-      "evidence": "WebKit exercised Activity and Machine in the same PWA. The physical iPhone and personal Linux workstation still need a paired run.",
+      "evidence": "WebKit exercised Activity and Machine in the same PWA. The physical iPhone and a Linux workstation still need a paired run.",
       "accept": "Use the installed iPhone PWA to pair, review and revoke an actual operation against the enrolled workstation."
     },
     {
@@ -223,15 +223,15 @@
       "id": "security-merge",
       "title": "Codex Security PRs merged and verified across Rust and Worker",
       "state": "verified",
-      "scope": "Linux (fin) · Rust workspace · Vitest Hub Worker",
-      "evidence": "Merged origin/master (PRs #2, #3, #5, #6, #7, Live Peek blocklist and CI workflows) into wip/local-snapshot in ~/Projects/sudoloco. Verified on Linux: sudo-touchd 120/120, sudo-touch-app 90/90, sudoloco-ios-preview 3/3, protocol/policy/agent 0 failures, and worker/test/hub.test.ts 74/74.",
+      "scope": "Linux · Rust workspace · Vitest Hub Worker",
+      "evidence": "Merged origin/master (PRs #2, #3, #5, #6, #7, Live Peek blocklist and CI workflows) into wip/local-snapshot. Verified on Linux: sudoloco-daemon (loco) 120/120, sudoloco-app 90/90, sudoloco-ios-preview 3/3, protocol/policy/agent 0 failures, and worker/test/hub.test.ts 74/74.",
       "accept": "Deploy updated hub and mesh Workers and repeat end-to-end verification on physical hardware."
     },
     {
       "id": "mesh-swarm",
       "title": "Mesh policy, planning, history, cancellation and handover suites",
       "state": "verified",
-      "scope": "Linux (fin) · Node test runner · 50/50 passing",
+      "scope": "Linux · Node test runner · 50/50 passing",
       "evidence": "All 50 tests passed in 518ms across agents, device, dispatch-clock, nodes, history (FR-016/021: SHA-256 hash chain, tamper detection, redacted export, cancel-ack & unreachable descendants), handover (FR-013/022: agent pause, human takeover, bounded context refresh, observer/expiry isolation), planner (FR-002/012/014: inspect->edit->test DAG, cursor progress + stale detection, comment-driven revisions), and policy (FR-008/009/010: fail-closed allow/deny/ask, monotonic delegation lineage, nonce replay fencing, workspace path confinement). Wired history, progress and cancel-ack routes into worker/mesh/src/index.mjs.",
       "accept": "Deploy the updated mesh Worker, run live multi-host and workerd integration checks, and verify physical iPhone pairing (FR-011)."
     },
@@ -239,40 +239,40 @@
       "id": "wave2-launch",
       "title": "Workerd multi-Worker, display, budgets, GPU and checkpoints",
       "state": "verified",
-      "scope": "Linux (fin) · workerd + Node · 85/85 mesh tests passing",
-      "evidence": "Full worker/mesh npm test suite passed on Linux (fin), including real local workerd (machine-grant.test.mjs 2/2, worker.test.mjs 4/4 after updating stage.mjs), end-to-end router-integration.test.mjs (2/2), FR-023 display lifecycle with display.observe scope, zero-frame idle suppression and secret-app blocklist (display.test.mjs 11/11), FR-027/FR-028 budget ledger and paid-fallback GPU gating (budgets.test.mjs 8/8), and FR-030/FR-035 isolated writable workspace forks and AES-256-GCM AAD checkpoints (checkpoints.test.mjs 8/8).",
+      "scope": "Linux · workerd + Node · 85/85 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed on Linux, including real local workerd (machine-grant.test.mjs 2/2, worker.test.mjs 4/4 after updating stage.mjs), end-to-end router-integration.test.mjs (2/2), FR-023 display lifecycle with display.observe scope, zero-frame idle suppression and secret-app blocklist (display.test.mjs 11/11), FR-027/FR-028 budget ledger and paid-fallback GPU gating (budgets.test.mjs 8/8), and FR-030/FR-035 isolated writable workspace forks and AES-256-GCM AAD checkpoints (checkpoints.test.mjs 8/8).",
       "accept": "Deploy updated Workers, verify live multi-host relay and physical iPhone pairing (FR-011)."
     },
     {
       "id": "wave3-mesh",
       "title": "Speculative forks, resumable transfers, streams, org ACL, bundles, topology and attestation",
       "state": "verified",
-      "scope": "Linux (fin) · workerd + Node · 121/121 mesh tests passing",
-      "evidence": "Full worker/mesh npm test suite passed 121/121 on Linux (fin), adding speculative.test.mjs (6/6: FR-029 dual branches/winner retirement & FR-036 compatible restore with identity rotation and duplicate-work fencing), streams.test.mjs (12/12: FR-031 SHA-256 range-verified resumable transfers & FR-034 cursor-recoverable redacted process/log/fs_change streams with expiry cutoff), governance.test.mjs (11/11: FR-038 org resource ACLs & audit isolation & FR-039 Ed25519-signed policy bundles with version pinning and atomic rollback), and attestation.test.mjs (7/7: FR-032 sanitized mesh topology & link revocation & FR-040 Ed25519 hardware attestation with measurement allowlists and replay fencing).",
+      "scope": "Linux · workerd + Node · 121/121 mesh tests passing",
+      "evidence": "Full worker/mesh npm test suite passed 121/121 on Linux, adding speculative.test.mjs (6/6: FR-029 dual branches/winner retirement & FR-036 compatible restore with identity rotation and duplicate-work fencing), streams.test.mjs (12/12: FR-031 SHA-256 range-verified resumable transfers & FR-034 cursor-recoverable redacted process/log/fs_change streams with expiry cutoff), governance.test.mjs (11/11: FR-038 org resource ACLs & audit isolation & FR-039 Ed25519-signed policy bundles with version pinning and atomic rollback), and attestation.test.mjs (7/7: FR-032 sanitized mesh topology & link revocation & FR-040 Ed25519 hardware attestation with measurement allowlists and replay fencing).",
       "accept": "Wire into deployed Workers and verify live multi-host, hardware attestation and physical iPhone flows."
     },
     {
       "id": "wave4-5-audit",
       "title": "Final PRD wave, Anomaly stack audit and security hardening",
       "state": "verified",
-      "scope": "Linux (fin) · Rust 344/344 · Hub 74/74 · Mesh+workerd 146/146",
-      "evidence": "Wave 4 completed the final three planned requirements: FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), plus Anomaly PsychoScript parity validator (policy 25/25) and sudo-touchd dead_code cleanup (0 warnings). Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, blanket display.revoke permanence, attached-viewer requirement for desktop input leases, workspace-store deleteFile usage & text size cap, fail-closed selectEligibleNode status check, and full stage.mjs module staging) and re-verified 146/146 mesh + 74/74 hub + 344/344 Rust tests.",
+      "scope": "Linux · Rust 344/344 · Hub 74/74 · Mesh+workerd 146/146",
+      "evidence": "Wave 4 completed the final three planned requirements: FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), plus Anomaly PsychoScript parity validator (policy 25/25) and sudoloco-daemon (loco) dead_code cleanup (0 rustc warnings). Wave 5 independent verifiers produced docs/internal/audit/mesh-verification.md and docs/internal/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, blanket display.revoke permanence, attached-viewer requirement for desktop input leases, workspace-store deleteFile usage & text size cap, fail-closed selectEligibleNode status check, and full stage.mjs module staging) and re-verified 146/146 mesh + 74/74 hub + 344/344 Rust tests.",
       "accept": "Push wip/local-snapshot PR, deploy updated Workers, add WASM/PWA CI release job and complete physical iPhone pairing (FR-011)."
     },
     {
       "id": "wave6-anomaly-hardening",
       "title": "Anomaly PsychoScript VM parity, Rune headless tests, mesh routing and CI gate",
       "state": "verified",
-      "scope": "Linux (fin) · Rust 346/346 (0 warnings) · Hub 74/74 · Mesh+workerd 157/157",
-      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers guided by anomaly-stack and rune-blood-web skills implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation in worker/mesh/src/policy.mjs with worker/mesh/volumes/package-lock.json (policy.test.mjs 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no in crates/app/web/index.html, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit-permission/prototype-key hardening (worker/mesh 157/157 including workerd); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build.",
+      "scope": "Linux · Rust 346/346 (0 rustc warnings) · Hub 74/74 · Mesh+workerd 157/157",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers guided by anomaly-stack and rune-blood-web skills implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation in worker/mesh/src/policy.mjs with worker/mesh/volumes/package-lock.json (policy.test.mjs 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no in crates/app/web/index.html, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 rustc warnings; 11 clippy warnings remain tracked in docs/IMPROVEMENTS.md); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit-permission/prototype-key hardening (worker/mesh 157/157 including workerd); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build.",
       "accept": "Push wip/local-snapshot PR, deploy updated Hub and Mesh Workers on Cloudflare and complete physical iPhone pairing (FR-011)."
     },
     {
       "id": "wave7-final",
       "title": "Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit",
       "state": "verified",
-      "scope": "Linux (fin) · Rust 348/348 (0 warnings) · Hub 74/74 · Mesh+workerd 166/166",
-      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology link summaries into crates/app/src/tasks.rs (keyed Rune UI + headless tests) and crates/app/web/bridge.js; hardened browser/workspace-store.mjs with promise-queue serialization, revisioned copy-on-write blobs and manifest-first delete/purge (9/9); enforced fail-closed DoS bounds in streams.mjs, history.mjs and checkpoints.mjs (35/35); and completed cargo clippy --workspace --all-targets (0 errors) and full unsafe audit in docs/audit/clippy-audit.md. Final matrix: 588/588 tests passing, 0 warnings, Anomaly pins verified.",
+      "scope": "Linux · Rust 348/348 (0 rustc warnings; 11 clippy warnings open) · Hub 74/74 · Mesh+workerd 166/166",
+      "evidence": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology link summaries into crates/app/src/tasks.rs (keyed Rune UI + headless tests) and crates/app/web/bridge.js (Rust bridge.rs bindings remain open in docs/IMPROVEMENTS.md); hardened browser/workspace-store.mjs with promise-queue serialization, revisioned copy-on-write blobs and manifest-first delete/purge (9/9); enforced fail-closed DoS bounds in streams.mjs, history.mjs and checkpoints.mjs (35/35); and completed cargo clippy --workspace --all-targets (0 errors, 11 warnings open) and full unsafe audit in docs/internal/audit/clippy-audit.md. Final test matrix: 588/588 tests passing, 0 rustc warnings (11 clippy warnings tracked in docs/IMPROVEMENTS.md), Anomaly pins verified.",
       "accept": "Push wip/local-snapshot PR, deploy updated Workers to Cloudflare and complete physical iPhone pairing (FR-011)."
     },
     {
@@ -295,16 +295,16 @@
       "id": "physical-iphone-pairing",
       "title": "Physical iPhone 15 Home Screen PWA QR pairing, Face ID passkey & live iroh relay",
       "state": "verified",
-      "scope": "Physical iPhone 15 · iOS Home Screen PWA (sudoloco-9be1f4042554ec66) · macOS isolated sudo-touchd test host",
-      "evidence": "Fixed two real hardware pairing blockers uncovered on physical iPhone 15: (1) Apple WebKit/CFNetwork rejected iroh N0 relay URLs with trailing FQDN dots (use1-1.relay.n0.iroh.link.) — normalized https:/wss: trailing dots in crates/app/web/bridge.js and verified in WebKit; (2) background LaunchAgent sudo-touchd had no /dev/tty for Codex Security pairing confirmation — added fail-closed macOS native confirmation dialog fallback (default Reject) in crates/daemon/src/pairing.rs and bumped PairAck confirmation wait to 60s in crates/app/src/net_wasm.rs. Verified end-to-end on physical iPhone 15: live camera QR scan, Face ID passkey creation, macOS confirmation dialog approval, green connected host pill (sudoLoco Mac Test), live disarmed state over QUIC-on-iroh-relay, and enrolled passkey confirmed in mac-test-host.sh status.",
+      "scope": "Physical iPhone 15 · iOS Home Screen PWA (sudoloco-9be1f4042554ec66) · macOS isolated loco test host",
+      "evidence": "Fixed two real hardware pairing blockers uncovered on physical iPhone 15: (1) Apple WebKit/CFNetwork rejected iroh N0 relay URLs with trailing FQDN dots (use1-1.relay.n0.iroh.link.) — normalized https:/wss: trailing dots in crates/app/web/bridge.js and verified in WebKit; (2) background LaunchAgent loco had no /dev/tty for Codex Security pairing confirmation — added fail-closed macOS native confirmation dialog fallback (default Reject) in crates/daemon/src/pairing.rs and bumped PairAck confirmation wait to 60s in crates/app/src/net_wasm.rs. Verified end-to-end on physical iPhone 15: live camera QR scan, Face ID passkey creation, macOS confirmation dialog approval, green connected host pill (sudoLoco Mac Test), live disarmed state over QUIC-on-iroh-relay, and enrolled passkey confirmed in mac-test-host.sh status.",
       "accept": "Non-VPN cross-network acceptance, live Cloudflare Worker Web Push delivery with private VAPID secrets, and full approval/denial cycle remain pending production Worker deploy."
     },
     {
       "id": "physical-iphone-webpush",
       "title": "Live Cloudflare Hub Worker deploy & physical iPhone 15 Apple Web Push delivery",
       "state": "verified",
-      "scope": "Cloudflare Worker sudo-touch-hub · Physical iPhone 15 · Apple Web Push (RFC 8291 aes128gcm + VAPID)",
-      "evidence": "Deployed sudo-touch-hub to Cloudflare (UserHubDO, PushRateLimitDO, R2 sudo-touch-screenshots, 32 PWA assets sudoloco-9be1f4042554ec66, private ES256 VAPID & relay secrets). Wired Mac test host to Hub Worker (Worker configured: True). Physical iPhone 15 installed Home Screen PWA from Workers HTTPS origin, paired with Face ID + macOS host confirmation dialog, subscribed to Web Push, and received a live blind wake via POST /api/push/wake -> HTTP 200 {\"sent\":1,\"removed\":0,\"failed\":0}.",
+      "scope": "Cloudflare Worker sudoloco-hub · Physical iPhone 15 · Apple Web Push (RFC 8291 aes128gcm + VAPID)",
+      "evidence": "Deployed sudoloco-hub to Cloudflare (UserHubDO, PushRateLimitDO, zero R2 bindings after optional screenshot bucket removal, 32 PWA assets sudoloco-9be1f4042554ec66, private ES256 VAPID & relay secrets). Wired Mac test host to Hub Worker (Worker configured: True). Physical iPhone 15 installed Home Screen PWA from Workers HTTPS origin, paired with Face ID + macOS host confirmation dialog, subscribed to Web Push, and received a live blind wake via POST /api/push/wake -> HTTP 200 {\"sent\":1,\"removed\":0,\"failed\":0}.",
       "accept": "Full armed approval/denial cycle on an isolated host with fallback login remains separate acceptance."
     }
   ],
@@ -799,10 +799,23 @@
   ],
   "changes": [
     {
+      "id": "20261218-105500",
+      "at": "2026-12-18T10:55:00-05:00",
+      "title": "Rebranded sudoloco-hub/loco, shipped desktop popover/widget parity, and published proof-sourced audit register",
+      "note": "Completed canonical rebrand to sudoloco-hub and loco (with optional screenshot R2 bucket removed), delivered macOS AppKit NSPopover + Lift-Off setup cards and Linux Omarchy widget parity, reconciled docs/internal/** plans and dated audit snapshots, and opened docs/IMPROVEMENTS.md tracking 8 P0 security/install blockers, 11 P1 reliability/CI-parity gaps (including 11 open clippy warnings and pure-Node sync DO mock coverage), and 10 P2 hygiene/graduation upgrades.",
+      "refs": [
+        "checks/physical-iphone-webpush",
+        "checks/wave7-final",
+        "checks/audit-access",
+        "goals/FR-011",
+        "goals/FR-040"
+      ]
+    },
+    {
       "id": "hub-deploy-and-live-webpush",
       "at": "2026-12-17T22:23:00-05:00",
-      "title": "Deployed sudo-touch-hub and verified live Apple Web Push to physical iPhone 15",
-      "note": "Provisioned sudo-touch-screenshots R2 bucket, deployed sudo-touch-hub with private ES256 VAPID keys and relay tokens, updated scripts/mac-test-host.sh to load optional ~/.config/sudoloco/hub-secrets.env, and verified live physical iPhone 15 Web Push subscription + blind wake delivery (sent: 1, failed: 0).",
+      "title": "Deployed sudoloco-hub and verified live Apple Web Push to physical iPhone 15",
+      "note": "Deployed sudoloco-hub with private ES256 VAPID keys and relay tokens (the optional screenshot R2 bucket was subsequently removed), updated scripts/mac-test-host.sh to load optional ~/.config/sudoloco/hub-secrets.env, and verified live physical iPhone 15 Web Push subscription + blind wake delivery (sent: 1, failed: 0).",
       "refs": [
         "checks/physical-iphone-webpush",
         "goals/FR-001",
@@ -840,7 +853,7 @@
       "id": "20261217-193135",
       "at": "2026-12-17T19:31:35-05:00",
       "title": "Wave 7 complete: Rune Tasks UI mesh wiring, atomic workspace store, DoS bounds & Clippy audit (588/588 passing)",
-      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology summaries into crates/app/src/tasks.rs and crates/app/web/bridge.js (sudo-touch-app 94/94); made browser/workspace-store.mjs serialized and copy-on-write atomic with failure-injection tests (9/9); added fail-closed DoS bounds across streams, history and checkpoints (35/35); and completed cargo clippy --workspace --all-targets (0 errors) + full unsafe audit in docs/audit/clippy-audit.md. Final verified matrix on Linux (fin): Rust 348/348 (0 warnings), Hub Worker 74/74, Mesh+workerd 166/166 (588/588 total), Anomaly pins valid.",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers supplied with anomaly-stack and rune-blood-web skills wired budget, redacted history chain and topology summaries into crates/app/src/tasks.rs and crates/app/web/bridge.js (sudoloco-app 94/94; Rust bridge.rs bindings remain open); made browser/workspace-store.mjs serialized and copy-on-write atomic with failure-injection tests (9/9); added fail-closed DoS bounds across streams, history and checkpoints (35/35); and completed cargo clippy --workspace --all-targets (0 errors, 11 warnings open) + full unsafe audit in docs/internal/audit/clippy-audit.md. Final verified matrix on Linux: Rust 348/348 (0 rustc warnings; 11 clippy warnings tracked in docs/IMPROVEMENTS.md), Hub Worker 74/74, Mesh+workerd 166/166 (588/588 total), Anomaly pins valid.",
       "refs": [
         "checks/wave7-final",
         "goals/FR-021",
@@ -854,7 +867,7 @@
       "id": "20261217-191719",
       "at": "2026-12-17T19:17:19-05:00",
       "title": "Wave 6 complete: Anomaly PsychoScript VM parity, Rune headless tests, mesh routing & CI gate (577/577 passing)",
-      "note": "Guided by anomaly-stack and rune-blood-web skills, 4 parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation + lockfile (policy 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit/prototype hardening (mesh+workerd 157/157); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build. Hub worker 74/74. Grand total: 577/577 passing, 0 warnings, 0 failures.",
+      "note": "Guided by anomaly-stack and rune-blood-web skills, 4 parallel opencode-go/deepseek-v4.1-flash workers on Linux implemented all Wave 5 audit improvements: real confined Anomaly psychoscript@0.20.0 VM validation + lockfile (policy 29/29); cleared all 3 Rust compiler warnings, removed user-scalable=no, and added Rune Runtime reduced-motion and Tab/Return keyboard tests (cargo test --workspace --locked 346/346, 0 rustc warnings); wired topology, attestation, budgets and signed policy bundles into worker/mesh/src/index.mjs with downgrade/audit/prototype hardening (mesh+workerd 157/157); added scripts/check-anomaly-pins.py and CI jobs for Anomaly pins, mesh-worker and wasm-pwa-build. Hub worker 74/74. Grand total: 577/577 passing, 0 rustc warnings, 0 failures (11 clippy warnings remain tracked in docs/IMPROVEMENTS.md).",
       "refs": [
         "checks/wave6-anomaly-hardening",
         "goals/FR-008",
@@ -869,7 +882,7 @@
       "id": "20261217-185527",
       "at": "2026-12-17T18:55:27-05:00",
       "title": "Waves 4 & 5 complete: all 40/40 FRs active, Anomaly stack audited, 564 tests passing",
-      "note": "Wave 4 completed FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), Anomaly PsychoScript parity validator (25/25), and sudo-touchd dead_code cleanup. Wave 5 independent verifiers produced docs/audit/mesh-verification.md and docs/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, permanent blanket display.revoke, attached-viewer desktop input lease enforcement, atomic workspace-store deleteFile & text size cap, fail-closed selectEligibleNode status check, full stage.mjs staging). Verified on Linux (fin): Rust 344/344, Hub Worker 74/74, Mesh+workerd 146/146 (564/564 total, 0 failures).",
+      "note": "Wave 4 completed FR-025 relay admission (8/8), FR-033 browser workspace persistence (5/5), FR-037 multi-desktop multiplexer (7/7), Anomaly PsychoScript parity validator (25/25), and sudoloco-daemon (loco) dead_code cleanup. Wave 5 independent verifiers produced docs/internal/audit/mesh-verification.md and docs/internal/audit/anomaly-stack-audit.md; applied top security fixes (portable constant-time crypto.mjs:same, expanded history redaction & __proto__ hardening, permanent blanket display.revoke, attached-viewer desktop input lease enforcement, atomic workspace-store deleteFile & text size cap, fail-closed selectEligibleNode status check, full stage.mjs staging). Verified on Linux: Rust 344/344, Hub Worker 74/74, Mesh+workerd 146/146 (564/564 total, 0 failures).",
       "refs": [
         "checks/wave4-5-audit",
         "goals/FR-025",
@@ -883,7 +896,7 @@
       "id": "20261217-182331",
       "at": "2026-12-17T18:23:31-05:00",
       "title": "Wave 3 complete: 121/121 mesh + workerd tests passing (FR-029 to FR-040)",
-      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers on Linux (fin) delivered speculative parallel forks & compatible checkpoint restore (FR-029/036, 6/6), SHA-256 resumable range transfers & cursor-recoverable redacted machine streams (FR-031/034, 12/12), org resource ACLs & Ed25519-signed policy bundles with pinning/rollback (FR-038/039, 11/11), and sanitized mesh topology & Ed25519 hardware attestation verification (FR-032/040, 7/7). Full worker/mesh npm test suite passed 121/121 in 12.5s.",
+      "note": "Four parallel opencode-go/deepseek-v4.1-flash workers on Linux delivered speculative parallel forks & compatible checkpoint restore (FR-029/036, 6/6), SHA-256 resumable range transfers & cursor-recoverable redacted machine streams (FR-031/034, 12/12), org resource ACLs & Ed25519-signed policy bundles with pinning/rollback (FR-038/039, 11/11), and sanitized mesh topology & Ed25519 hardware attestation verification (FR-032/040, 7/7). Full worker/mesh npm test suite passed 121/121 in 12.5s.",
       "refs": [
         "checks/wave3-mesh",
         "goals/FR-029",
@@ -900,7 +913,7 @@
       "id": "20261217-181209",
       "at": "2026-12-17T18:12:09-05:00",
       "title": "Wave 2 complete: 85/85 mesh + workerd tests passing (FR-023, FR-027, FR-028, FR-030, FR-035)",
-      "note": "Full worker/mesh npm test suite passed 85/85 in 12.3s on Linux (fin), including real workerd (machine-grant 2/2, multi-Worker wrangler 4/4 after stage.mjs update), end-to-end router integration (2/2), FR-023 display lifecycle (11/11), FR-027/028 budgets & GPU paid-fallback gating (8/8), and FR-030/035 isolated workspace forks & AES-256-GCM checkpoints (8/8). Remaining launch gates: push/PR wip/local-snapshot, deploy Workers, and physical iPhone pairing (FR-011).",
+      "note": "Full worker/mesh npm test suite passed 85/85 in 12.3s on Linux, including real workerd (machine-grant 2/2, multi-Worker wrangler 4/4 after stage.mjs update), end-to-end router integration (2/2), FR-023 display lifecycle (11/11), FR-027/028 budgets & GPU paid-fallback gating (8/8), and FR-030/035 isolated workspace forks & AES-256-GCM checkpoints (8/8). Remaining launch gates: push/PR wip/local-snapshot, deploy Workers, and physical iPhone pairing (FR-011).",
       "refs": [
         "checks/wave2-launch",
         "goals/FR-023",
@@ -914,7 +927,7 @@
       "id": "20261217-171806",
       "at": "2026-12-17T17:18:06-05:00",
       "title": "Merged 5 Codex Security PRs and verified DeepSeek swarm deliverables (FR-002 to FR-022)",
-      "note": "Reconciled origin/master security PRs (#2, #3, #5, #6, #7, Live Peek blocklist and CI) with local work in ~/Projects/sudoloco and verified on Linux (fin): sudo-touchd 120/120, sudo-touch-app 90/90, hub worker 74/74. Four parallel opencode-go/deepseek-v4.1-flash workers delivered history hash-chaining & cancel-ack (FR-016/021), human/agent terminal handover with context refresh (FR-013/022), inspect-edit-test planner, cursor progress & comment revisions (FR-002/012/014), and fail-closed policy/delegation/workspace confinement (FR-008/009/010) — 50/50 mesh tests passing. Deployed Worker and physical iPhone (FR-011) checks remain open.",
+      "note": "Reconciled origin/master security PRs (#2, #3, #5, #6, #7, Live Peek blocklist and CI) with local work and verified on Linux: sudoloco-daemon (loco) 120/120, sudoloco-app 90/90, hub worker 74/74. Four parallel opencode-go/deepseek-v4.1-flash workers delivered history hash-chaining & cancel-ack (FR-016/021), human/agent terminal handover with context refresh (FR-013/022), inspect-edit-test planner, cursor progress & comment revisions (FR-002/012/014), and fail-closed policy/delegation/workspace confinement (FR-008/009/010) — 50/50 mesh tests passing. Deployed Worker and physical iPhone (FR-011) checks remain open.",
       "refs": [
         "checks/security-merge",
         "checks/mesh-swarm",
@@ -1052,5 +1065,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-17T22:23:23-05:00"
+  "publishedAt": "2026-12-18T08:49:16-05:00"
 }

@@ -1,156 +1,230 @@
-# <img src="crates/app/web/icon-192x192.png" width="44" align="absmiddle" /> sudoloco
+<p align="center">
+  <img src="crates/app/web/icon-192x192.png" width="72" alt="SudoLoco logo" />
+</p>
 
-Approve Linux `sudo` requests from your phone with a passkey. View the requesting window, follow desktop notifications, and inspect changes in Quick Shell.
-
-**Development build.** Phone verification is pending. Read the [device checklist](docs/DEVICE-CHECK.md) before changing PAM. The screenshots use test data.
+<h1 align="center">SudoLoco</h1>
 
 <p align="center">
-  <img src="docs/images/showcase-hero.png" alt="sudoloco showcase" width="100%" />
+  Biometric <code>sudo</code> approvals, live desktop context, Quick Shell, and tamper-evident audit for Linux and macOS — driven from your phone over direct <code>iroh</code> P2P with an optional zero-knowledge Cloudflare relay.
 </p>
 
 <p align="center">
-  <img src="docs/images/demo-preview.gif" alt="sudoloco live demo preview" width="820" />
+  <a href="ARCHITECTURE.md">Architecture</a> &middot;
+  <a href="SECURITY.md">Security</a> &middot;
+  <a href="docs/trust-boundary.md">Trust Boundaries</a> &middot;
+  <a href="HACKING.md">Hacking</a> &middot;
+  <a href="CONTRIBUTING.md">Contributing</a> &middot;
+  <a href="docs/BRAND-VOCAB.md">Brand Vocabulary</a> &middot;
+  <a href="docs/IMPROVEMENTS.md">Improvements</a>
 </p>
 
-[Watch the 1080p Launch Video](docs/media/sudoloco-launch.mp4)
+<p align="center">
+  <img src="docs/images/showcase-hero.png" alt="SudoLoco showcase" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/demo-preview.gif" alt="SudoLoco live demo preview" width="820" />
+</p>
+
+<p align="center">
+  <a href="docs/media/sudoloco-launch.mp4">Watch the 1080p Launch Video</a> &middot;
+  <em>Screenshots and preview clips use synthetic test data. Review <a href="docs/DEVICE-CHECK.md">docs/DEVICE-CHECK.md</a> before modifying host PAM.</em>
+</p>
 
 ---
 
-## Respond to an agent
+## Project Status & Roadmap
 
-Open a request in Activity and enter up to 280 characters in **Message to agent**.
-Each request keeps its own draft. The message is plain text. Avoid secrets because
-sudo feedback appears in the requesting terminal and the signed audit record.
+SudoLoco is an active pre-launch system (`0.2.0`). The core cryptographic and
+zero-knowledge split works end-to-end; experimental desktop, vault, and
+multi-cloud mesh surfaces are labeled candidly below.
 
-- **Approve** lets the request proceed. A sudo approval still requires your passkey.
-- **Reply** requires a message and closes the request without granting access.
-  Ask for a diff or a revised plan. The agent must submit a new request to proceed.
-- **Decline** rejects the request. Include a reason if useful.
+| # | Capability | Status | Current Reality |
+| :---: | :--- | :---: | :--- |
+| 1 | **Biometric `sudo` Core, 3-Lane `iroh` P2P & `sudoloco-hub` E2EE Relay** | ✅ | Working end-to-end: hardcoded `0600` Linux PAM helper (`sudoloco-pam`), local WebAuthn ES256 verification, SHA-256 + Ed25519 audit chain, offline fail-fast, PsychoScript `ForbiddenAutoAllow` policy, and zero-knowledge Cloudflare `UserHubDO` + blind RFC 8291/8292 Web Push. |
+| 2 | **Phone Rune WASM PWA (`crates/app`)** | 🟡 | Functional installable PWA (4-step onboarding, 1080p QR scanner, Activity feed, Live Peek, Quick Shell, PRF App Lock). Physical iOS hardware sign-off ([docs/DEVICE-CHECK.md](docs/DEVICE-CHECK.md)) and live Step 3 `pairing_fingerprint` display remain open. |
+| 3 | **Desktop Clients — macOS Menu-Bar App & Linux Omarchy Widget** | 🟡 | macOS user-mode `SudoLoco.app` popover + inline QR/permissions work locally (ad-hoc signed, zero macOS CI). Linux `dev.sudoloco.widget` works locally, but root `0600` `pending_pair.json` currently blocks inline confirmation from unprivileged sessions. |
+| 4 | **Live Peek Remote Screen & Quick Shell PTY** | 🟡 | Working over `/sudoloco/stream/1` with visible-window secret-manager blocklists and double-gated opt-in remote input. Active 30s idle `agent.sock` disconnect bug and `ContextRequest` visible-window blocklist gap are tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). |
+| 5 | **Experimental Mesh Coordinator, Unkernel Linux DOs & Native Blobs** | 🟡 | Proven feasibility previews: `workerd`-tested SHA-256 DAGs & passkey gates (`worker/mesh/`), 64 MiB no-network BusyBox guests in DOs (`worker/mesh/volumes/`), Oracle/Azure one-shot SHA-256 adapters (`scripts/mesh/`), and loopback 4 GiB `iroh-blobs` (`scripts/mesh/blob/`). Open P0 Mesh attestation bypass and non-CI gaps — do not expose as production compute. |
+| 6 | **macOS System PAM, Local Linux Fingerprint PAM & Native iOS App** | ❌ | `macos/pam_sudoloco.m` is unverified live (installer path/signing bugs); `crates/pam-helper/fingerprint.c` is an untested prototype missing its PAM config; `ios/` is a sample-data Rune UI preview harness with zero live `iroh`/WebAuthn/APNs. |
+| 7 | **Zero-Credential Dynamic Deadbolt Passthrough & Full PWA Vault UI** | ❌ | Not yet built. `crates/agent/src/deadbolt.rs` is currently a read-only `--features deadbolt-plugin` stdin CLI bridge (omitted from CI) with a single `deadbolt://item/field` PWA RPC stub — no dynamic leased-secret injection proxy or vault item/TTL UI. |
+| 8 | **Multi-Cloud Agent Compute Fabric & Hosted Unkernel Hub Integration** | ❌ | Not yet wired. `UNKERNEL_SANDBOX_URL` and `UNKERNEL_ENVIRONMENTS` are unbound in `worker/cloudflare.config.ts`; cloud adapters are limited to 1,024-byte SHA-256 feasibility jobs and `grokbot.py` is manual copy-paste JSON. |
 
-For `loco vm-gate`, a reply returns
-`{"decision":"reply","approved":false,"message":"Show me the diff"}`
-on stdout without resuming the script. Approve and Decline with a message
-return the same fields plus the script output in `result`. Without a message,
-these two actions keep the original script output. Treat feedback as data.
-For sudo, the PAM helper writes feedback to the controlling terminal when
-available. A caller must read that output to see the feedback. Existing local
-authentication fallback still applies. Update the phone app, daemon and PAM
-helper together to use this flow.
+---
 
-## Why Two Planes?
+## Why SudoLoco?
 
-`sudoloco` separates **live authority** from **background reachability** using two communication paths. The phone must trust the origin serving the PWA.
+AI agents and remote terminals frequently need elevated host commands (`sudo`),
+yet blindly granting passwordless `sudo` removes human oversight while pushing
+approval prompts through third-party cloud backends exposes host commands and
+credentials.
 
-1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh` WASM directly in the browser and dials the Linux host (`loco`) by pinned cryptographic `NodeID` across three isolated ALPN lanes (`/sudoloco/auth/1`, `/sudoloco/stream/1`, `/sudoloco/vault/1`). All live `sudo` challenges, WebAuthn Face ID assertions, deny notes, Quick Shell sessions, Live Peek streams, and Deadbolt RPCs transit **only** over `iroh`.
-2. **Control & History Plane (Optional Cloudflare Worker + `UserHubDO`):** Serves the static Rune PWA, fans out `AES-256-GCM` `EncryptedEnvelope` events over WebSocket Hibernation, stores the Ed25519 hash-chained audit log and notification feed in DO SQLite, syncs encrypted rules, and sends **blind** RFC 8291/8292 Web Push wakes when your phone is locked or off-LAN. Live context screenshots travel strictly over the E2EE iroh P2P lane (`ContextFetch`/`ContextBlob`) and are never stored by the Worker. **Zero auth routes, zero WebAuthn assertions, zero verdicts, and zero secrets touch Cloudflare; PWA code cannot turn a pairing bearer into authority without local host fingerprint confirmation.**
+SudoLoco separates **live authority** from **background reachability** across
+two planes:
 
-```text
-+-------------------------------------------------------------------------+
-| Phone PWA (Rust -> Rune + iroh 1.7 WASM + sudoloco-policy, WebAuthn)     |
-+---------------------------+--------------------------+------------------+
-                            |                          |
-          HTTPS / WSS +     |                          |  Direct QUIC P2P (iroh 1.7)
-          Blind Web Push    |                          |  /auth/1 · /stream/1 · /vault/1
-          (E2EE Envelopes)  |                          |  Pinned NodeIDs + Scoped Lanes
-                            v                          v
-+----------------------------------+        +-----------------------------+
-| Cloudflare Worker + UserHubDO    |        | Linux Host (root)           |
-| - Static Rune WASM PWA           |        | loco                        |
-| - WebSocket Hibernation fanout   |        | - Owns pam.sock (0600)      |
-| - E2EE Audit Chain & Feeds       |        | - Owns agent/vault sockets  |
-| - Synced Encrypted Rules         |        | - Verifies WebAuthn ES256   |
-| - No cloud screenshot store      |        | - P2P-only screenshots      |
-| - NO /api/approve or /api/auth   |        | - Offline Fail-Fast (<1s)   |
-+----------------------------------+        +--------------+--------------+
-                                                           | 4-byte LE len
-                                                           | JSON frames (8 MiB cap)
-                                                           v
-                                            +-----------------------------+
-                                            | Desktop Session Agent       |
-                                            | sudoloco-agent              |
-                                            | - Passive D-Bus Monitor     |
-                                            | - Local Mute/Priority Filter|
-                                            | - Hyprland + grim Capture   |
-                                            | - Secret-App Blocklist      |
-                                            | - Live Peek / Optional      |
-                                            |   deadbolt-plugin Bridge    |
-                                            +-----------------------------+
+1. **Direct Device Plane (`iroh` 1.7 QUIC P2P):** Your phone PWA runs `iroh`
+   WASM in the browser and connects directly to `loco` by pinned cryptographic
+   `NodeID` across three isolated ALPN lanes (`/sudoloco/auth/1`,
+   `/sudoloco/stream/1`, `/sudoloco/vault/1`). Every live `sudo` challenge,
+   WebAuthn Face ID assertion, context screenshot, Live Peek stream, Quick
+   Shell session, and optional Deadbolt call travels **only** over `iroh`.
+2. **Optional Control & History Plane (`sudoloco-hub` Cloudflare Worker):**
+   Serves the static Rune PWA, stores and fans out host-sealed `AES-256-GCM`
+   audit/notification/rule envelopes over WebSocket Hibernation, and sends
+   **blind** RFC 8291/8292 Web Push wakeups (`{ type: "wake", kind, id }`) when
+   your phone is locked or off-LAN. **Zero approval, auth, vault, or screenshot
+   routes exist on the Worker.**
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for full topology diagrams, lifecycles,
+and the subsystem Code Map, and [docs/trust-boundary.md](docs/trust-boundary.md)
+for what every component can and cannot trust.
+
+---
+
+## Respond to an Agent
+
+Open a pending request in Activity and optionally enter up to 280 characters in
+**Message to agent** (plain text; avoid secrets because feedback appears in the
+requesting terminal and signed audit record):
+
+- **Approve** lets the request proceed (still requires passkey verification for
+  `sudo`).
+- **Reply** requires a message and closes the request without granting access
+  (ask for a diff or revised plan; the caller must submit a new request).
+- **Decline** rejects the request with an optional sanitized reason.
+
+For `loco vm-gate`, a reply prints
+`{"decision":"reply","approved":false,"message":"Show me the diff"}` on stdout
+without resuming the suspended PsychoScript program; Approve/Decline with a
+message include the same fields plus `result` (without a message, original
+script output is preserved). For `sudo`, `sudoloco-pam` writes sanitized
+feedback to `/dev/tty` when available and exits `1` on decline/reply so local
+PAM fallback still applies.
+
+---
+
+## Quickstart
+
+Always test PAM changes on an isolated machine with a fallback login session
+open. See [HACKING.md](HACKING.md) for pinned toolchains and full build/test
+commands.
+
+### macOS (Menu-Bar App, User Mode)
+
+User mode never modifies PAM and runs `loco` + `sudoloco-agent` under your
+macOS user profile (`~/.local/share/sudoloco`). See [docs/MACOS.md](docs/MACOS.md)
+for full packaging, Screen Recording / Accessibility setup, headless mode, and
+experimental System PAM caveats.
+
+```sh
+scripts/get-casket.sh
+cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+build=$(mktemp -d)/sudoloco
+python3 scripts/casket-build.py "$build"
+scripts/package-mac.sh "$build"
 ```
 
-### Privilege Split
+Open `SudoLoco.app`, enter the HTTPS hostname serving your PWA, and pair via
+the inline QR code in the menu bar popover.
 
-| Crate | Binary | Runs as | Responsibility |
-| --- | --- | --- | --- |
-| `crates/pam-helper` | `sudoloco-pam` | `pam_exec` | Captures `PAM_USER`, `PAM_RUSER`, `PAM_TTY`, `PWD`, and 5-ancestor `process_chain`; queries `/run/sudoloco/pam.sock` (`0600`); exits `0` only on `{ approved: true }`. |
-| `crates/daemon` | `loco` | `root` | Authority root owning `pam.sock`, advisory `agent.sock`, dedicated `vault-agent.sock`, and `/var/lib/sudoloco/state.json` (`0600`). Enforces pinned `NodeID`s, verifies WebAuthn ES256, signs Ed25519 audit records, and manages `vm-gate`. |
-| `crates/agent` | `sudoloco-agent` | desktop user | Passively monitors `org.freedesktop.Notifications` via D-Bus, filters muted apps locally, captures Hyprland/`grim` frames with secret-manager blocking, and bridges optional `--features deadbolt-plugin`. |
-| `crates/policy` | library | daemon, agent, PWA | `#![forbid(unsafe_code)]` PsychoScript sandbox (`150ms` CPU, `4 MiB` heap, `32 KiB` output caps), `ForbiddenAutoAllow` guard, and `vm-gate` suspend/resume. |
-| `crates/app` | `app_bg.wasm` | Browser PWA | Single-codebase **Rune** UI + `iroh` 1.7 WASM (`tls-ring`) + native `headless_preview`. |
-| `worker` | Cloudflare Worker | Cloudflare Edge | `UserHubDO` SQLite store, WebSocket Hibernation fanout, blind VAPID Web Push, `/api/sandbox/check`. |
+### Linux (Host Daemon, PAM & Optional Worker)
+
+1. Preview every step before modifying the host:
+   ```sh
+   ./scripts/setup.sh --dry-run
+   ```
+2. Install for **direct P2P only** (builds `dist/web/` to host on your own
+   trusted HTTPS origin and installs local services without deploying a Worker):
+   ```sh
+   ./scripts/build-web.sh
+   ./scripts/setup.sh --skip-deploy
+   ```
+   Or run `./scripts/setup.sh` without `--skip-deploy` to also deploy
+   `sudoloco-hub` to Cloudflare and generate `SUDOLOCO_HOST_TOKEN` /
+   `SUDOLOCO_PHONE_TOKEN` in `worker/.dev.vars`. Pass `--with-deadbolt` only if
+   you want the optional read-only `deadbolt-plugin` feature compiled into
+   `sudoloco-agent`.
+3. Set `SUDOLOCO_RP_ID` (PWA registrable hostname, no scheme/port/path) — and,
+   if using the Worker, `SUDOLOCO_WORKER_URL` and relay tokens — in
+   `/etc/sudoloco/env`, then restart `sudoloco.service`.
+4. Pair a phone:
+   ```sh
+   sudo loco pair
+   ```
+   When `loco` is already serving, `loco pair` detects the live daemon socket,
+   rotates and prints a fresh single-use pairing code for the running daemon
+   without starting a second instance (`crates/daemon/src/main.rs:179-191`). If
+   no daemon is running, `loco pair` serves in the foreground until Ctrl+C. Use
+   `sudo loco qr` to rotate a code non-interactively (with optional `--png` /
+   `--json`).
+
+### Phone PWA (iOS Safari / Mobile Browser)
+
+1. Open your trusted HTTPS PWA origin in Safari, choose **Add to Home Screen**,
+   and launch the installed PWA.
+2. Scan the QR code (or paste its payload) in Setup, enroll your Face ID /
+   Touch ID passkey, compare the host identity, and confirm pairing on the host.
+3. Enable alerts if using `sudoloco-hub`, or choose **Continue without alerts**.
+   Walk through [docs/DEVICE-CHECK.md](docs/DEVICE-CHECK.md) before relying on
+   remote `sudo`.
+
+### Optional Worker & Multi-User Accounts
+
+`sudoloco-hub` (`worker/`) defaults to a single `primary` `UserHubDO` when
+`SUDOLOCO_HOST_TOKEN` and `SUDOLOCO_PHONE_TOKEN` are scalar secrets. To serve
+multiple accounts from one Worker, set both secrets to matching JSON maps
+(`{"acct_id": "<32+ char token>"}`); `accountFor` selects the account by
+constant-time token match and rejects caller-chosen `?hub=` query parameters.
+See [worker/README.md](worker/README.md) for the full Worker API route table,
+VAPID generation, and deployment steps.
 
 ---
-
-## Set up a test host
-
-Use an isolated Linux test system with a fallback login. The installer changes PAM and systemd. Keep any existing production approval service separate.
-
-1. Install the [toolchain](CONTRIBUTING.md), `qrencode`, and `jq`. Hyprland capture also uses `hyprctl` and `grim`.
-2. Review the installation plan with `./scripts/setup.sh --dry-run`.
-3. For direct pairing, build with `./scripts/build-web.sh` and serve `dist/web/` on a dedicated trusted HTTPS origin. On the test host, `./scripts/setup.sh --skip-deploy` installs the local services. Add `--with-deadbolt` only if the optional CLI is available.
-4. Set `SUDOLOCO_RP_ID` in `/etc/sudoloco/env` to the PWA hostname without a scheme, port or path. For a Worker deployment also configure the HTTPS Worker origin and relay credentials below. Restart `sudoloco.service` after changing its environment.
-5. Open the site in Safari, add it to the Home Screen and launch it there. Run `sudo loco qr` on the test host. Scan the code in Setup or paste its payload. Compare the host identity and confirm the passkey prompt. Codes rotate on request and are consumed once. The standalone `pair` command starts another daemon and is intended for foreground use.
-6. Enable alerts with the optional Worker or choose **Continue without alerts**. Verify a reconnect before relying on approvals.
-
-### Optional Worker
-
-`./scripts/setup.sh` without `--skip-deploy` deploys to Cloudflare and installs the host components. It generates separate random `SUDOLOCO_HOST_TOKEN` and `SUDOLOCO_PHONE_TOKEN` values in the ignored `worker/.dev.vars`. Configure those two entries in the root-only service environment and set `SUDOLOCO_WORKER_URL` to the deployed origin. Keep the VAPID private key on the Worker side. Rotate both relay credentials when retiring a device. Keep relay secrets out of URLs and screenshots.
-
-Both tokens are required for API access. A paired phone receives the scoped phone credential over the authenticated connection. Push delivery also requires valid VAPID settings and notification permission. Edge sandbox commands leave the device for the Worker and the configured sandbox provider. Never include secrets in them.
-
-### Activity sync and multiple users
-
-A deployment with one pair of relay tokens retains its original `primary` Durable Object. To provision several users, supply both Worker token bindings as JSON objects keyed by the same stable, opaque account IDs. Each account needs two distinct random tokens of at least 32 characters, unique across the deployment. Give each host only its owner's two values. The Worker chooses the account by matching the presented token and rejects caller-selected hub names. The Durable Object is created on first use. Account provisioning is administrative. There is no public sign-up flow.
-
-Only encrypted activity summaries, notification content and audit envelopes are synchronized. Routing metadata, sequence numbers, decision labels, push subscriptions and host public keys are visible to the service. The live approval challenge, Face ID assertion, pairing secret, device identity seed and vault operations stay on the device side of the Worker boundary. An encrypted request summary cannot approve anything. Review on a second device switches to its authenticated direct connection and loads the current pending list.
-
-A host joining with an existing local audit chain registers its last sequence and hash as a one-time predecessor for an empty cloud history. Earlier events are not reconstructed. A later registration cannot replace a stored chain.
-
-### Current scope
-
-- Activity connects to each paired device and requests up to 100 notifications and 100 signed decisions per host on reconnect. The app keeps the newest 200 combined rows. Hosts decrypt their own history and return it over iroh. A fresh launch needs each host online to restore its rows. Read markers are local to the current session.
-- Desktop controls manage host settings. The phone displays the host configuration at connection time. The policy editor runs local previews.
-- Pairing requires out-of-band host confirmation of the device's authenticated `NodeID`, credential ID, and canonical P-256 passkey fingerprint on the host's controlling terminal (`sudo loco pair`).
-- The [Omarchy widget](desktop-plugin/dev.sudoloco.widget/README.md) needs access to the `loco` CLI. With root-only state, use the terminal QR command. The widget reports unavailable status when access fails.
-- The optional vault opens a time-limited session. Enter a `deadbolt://item/field` reference to request a masked field from an unlocked host vault.
-- The edge check returns a dry run unless an isolated sandbox backend is configured. VM gate resume is experimental.
 
 ## Configuration Reference
 
-Configure `/etc/sudoloco/env` (or systemd drop-ins) as needed:
+Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
+[docs/BRAND-VOCAB.md](docs/BRAND-VOCAB.md). Operator environment variables in
+`/etc/sudoloco/env` (or service drop-ins):
 
 | Variable | Component | Default | Purpose |
-| --- | --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | `SUDOLOCO_WORKER_URL` | `loco` | unset (direct-only) | Base HTTPS URL of your `sudoloco-hub` Worker |
-| `SUDOLOCO_RP_ID` | `loco` | `localhost` | WebAuthn Relying Party ID (registrable PWA domain) |
-| `SUDOLOCO_DATA_DIR` | `loco` | `/var/lib/sudoloco` | Directory storing `state.json` (`0600`) |
-| `SUDOLOCO_SOCKET` | `loco`, `sudoloco-pam` | `/run/sudoloco/pam.sock` | Root-owned PAM approval Unix socket (`0600`) |
-| `SUDOLOCO_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/agent.sock` | Advisory context & notification Unix socket (`0660`) |
-| `SUDOLOCO_VAULT_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/vault-agent.sock` | Dedicated single-client vault broker socket (`0660`) |
-| `SUDOLOCO_AGENT_UID` | `loco` | daemon UID; installer pins desktop user | Numeric desktop-agent UID accepted on the advisory and vault broker sockets |
-| `SUDOLOCO_HOSTNAME` | `loco` | system hostname | Override display hostname for audit & feed cards |
-| `SUDOLOCO_DISARMED` | `loco` | `false` | Immediately fall back to local PAM auth without remote prompt |
-| `SUDOLOCO_VOXL_WS` | `sudoloco-agent` | unset | Loopback WebSocket URL for optional local `voxl-server` capture |
+| `SUDOLOCO_RP_ID` | `loco` | `localhost` | WebAuthn Relying Party ID (registrable PWA hostname) |
+| `SUDOLOCO_DATA_DIR` | `loco` | `/var/lib/sudoloco` | State directory storing `state.json` (`0600`), `state.lock`, and `revoke.sock` (`0600`) |
+| `SUDOLOCO_SOCKET` | `loco` *(daemon only)* | `/run/sudoloco/pam.sock` | Root-owned PAM approval Unix socket (`0600`). **`sudoloco-pam` ignores this variable** and intentionally hardcodes `/run/sudoloco/pam.sock` (`crates/pam-helper/src/main.rs:26,67`). |
+| `SUDOLOCO_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/agent.sock` | Advisory context, notification, Live Peek, and Quick Shell Unix socket (`0660`) |
+| `SUDOLOCO_VAULT_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/vault-agent.sock` | Dedicated single-client Deadbolt vault broker socket (`0660`) |
+| `SUDOLOCO_AGENT_UID` | `loco` | daemon UID; installer pins desktop user | Numeric UID verified via `SO_PEERCRED` on `agent.sock` and required for `vault-agent.sock` |
+| `SUDOLOCO_HOSTNAME` | `loco` | system hostname | Override display hostname in audit & feed cards |
+| `SUDOLOCO_DISARMED` | `loco` | `false` | Immediately fall back to local PAM auth without prompting phone |
+| `SUDOLOCO_GUI_CONFIRM` / `SUDOLOCO_GUI_DIR` | `loco` | unset | Opt-in Unix GUI confirmation file handshake (`pending_pair.json`) when running headless without `/dev/tty` |
+| `SUDOLOCO_VOXL_WS` | `sudoloco-agent` | unset | Loopback-only `ws://` URL for optional local `voxl-server` capture |
 | `SUDOLOCO_DEADBOLT_BIN` | `sudoloco-agent` | `deadbolt` | Path to local `deadbolt` CLI when built with `--features deadbolt-plugin` |
 
 ---
 
-## Benchmarks
+## Diagnostics & Troubleshooting
+
+- **Inspect host state & paired peers:** `sudo loco status --json` (Linux) or
+  `/Applications/SudoLoco.app/Contents/MacOS/SudoLoco status` (macOS).
+- **Linux service logs:** `journalctl -u sudoloco -f` and
+  `journalctl --user -u sudoloco-agent -f`.
+- **Disable remote `sudo` immediately:** `sudo loco toggle --armed false` (or
+  remove the `pam_exec` line from `/etc/pam.d/sudo`).
+- **Revoke one lost phone:** `sudo loco revoke <64-char-node-id>` (then rotate
+  `SUDOLOCO_PHONE_TOKEN` if using `sudoloco-hub`).
+- **Full build, targeted tests, logging, and release runbooks:**
+  [HACKING.md](HACKING.md).
+
+---
+
+## Benchmarks (Local Reference Snapshot)
 
 <!-- BENCHMARKS_START -->
-Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--release`, loopback `RelayMode::Disabled`). Full methodology and raw logs are in [BENCHMARKS.md](BENCHMARKS.md):
+Local snapshot measured on an Apple M1 Pro (`Linux 7.3.0-11-1-ARCH aarch64`, `--release`, loopback `RelayMode::Disabled`, synthetic software keys). Full caveats and reproduce command are in [BENCHMARKS.md](BENCHMARKS.md):
 
 | Benchmark | Measured (`p50` / Throughput) | Notes |
-| --- | --- | --- |
+| :--- | :--- | :--- |
 | Direct `iroh` 1.7 QUIC cold handshake | `5.466 ms` | Local bind + QUIC connect + first signed verdict |
 | Direct `iroh` signed `/auth/1` round-trip (`N=30`) | `0.453 ms` p50 (`0.948 ms` p95) | WebAuthn ES256 challenge + verdict over QUIC |
 | Direct `iroh` 64 KiB screenshot transfer (`N=20`) | `0.562 ms` p50 (`111.22 MiB/s`) | `ContextFetch` -> `ContextBlob` over P2P |
@@ -166,7 +240,7 @@ Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--r
 ## Screenshots
 
 | View | Preview | View | Preview |
-| --- | --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | **Step 1: Install PWA** | [<img src="docs/images/install_pwa.png" width="240" />](docs/images/install_pwa.png) | **Step 2: Pair host** | [<img src="docs/images/setup.png" width="240" />](docs/images/setup.png) |
 | **Notification & Sudo Feed** | [<img src="docs/images/feed.png" width="240" />](docs/images/feed.png) | **Quick Shell** | [<img src="docs/images/shell.png" width="240" />](docs/images/shell.png) |
 | **Omarchy Bar Widget** | [<img src="docs/images/desktop-bar-widget.png" width="240" />](docs/images/desktop-bar-widget.png) | **Live Peek** | [<img src="docs/images/live_peek.png" width="240" />](docs/images/live_peek.png) |
@@ -175,28 +249,33 @@ Measured directly on an Apple M1 Pro host (`Linux 7.3.0-11-1-ARCH aarch64`, `--r
 
 ---
 
-## Architecture & Security
+## Documentation Map
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Two-plane topology, privilege separation, canonical `EncryptedEnvelope` / `AuditRecord` contracts, and Worker endpoints.
-- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, security controls, Deadbolt bridge hardening, and vulnerability reporting.
-- [CONTRIBUTING.md](CONTRIBUTING.md) — Toolchain prerequisites, verification (`CARGO_PROFILE_DEV_DEBUG=0 ./scripts/verify.sh`), and crate layout.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Three-altitude map of what is built today, Mermaid topology & trust diagrams, lifecycles, and subsystem Code Map.
+- [SECURITY.md](SECURITY.md) — Threat model, cryptographic primitives, eight verified security invariants with code/test links, and open security gaps.
+- [docs/trust-boundary.md](docs/trust-boundary.md) — Explicit "can trust / cannot trust" guide for local IPC, P2P `iroh`, `sudoloco-hub`, and Mesh/Unkernel previews.
+- [docs/BRAND-VOCAB.md](docs/BRAND-VOCAB.md) — Single source of truth for canonical binary, crate, env, socket, ALPN, and reverse-DNS names.
+- [HACKING.md](HACKING.md) & [CONTRIBUTING.md](CONTRIBUTING.md) — Developer toolchains, build/test filters, logging, release runbooks, and contribution process.
+- [docs/MACOS.md](docs/MACOS.md) & [desktop-plugin/dev.sudoloco.widget/README.md](desktop-plugin/dev.sudoloco.widget/README.md) — macOS menu-bar app and Linux Omarchy bar widget guides.
+- [worker/README.md](worker/README.md) & [worker/mesh/README.md](worker/mesh/README.md) — Cloudflare `sudoloco-hub` API reference and experimental Mesh coordinator preview.
+- [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md) — Proof-sourced backlog of verified security, reliability, and CI gaps.
 
 ---
 
 ## Technologies & Credits
 
-| Project / Standard | Author / Organization | Role in sudoloco |
-| --- | --- | --- |
-| [**iroh**](https://www.iroh.computer/) | n0 | QUIC P2P mesh & browser WASM transport (`/auth/1`, `/stream/1`, `/vault/1`) |
+| Project / Standard | Author / Organization | Role in SudoLoco |
+| :--- | :--- | :--- |
+| [**iroh**](https://www.iroh.computer/) | n0 | QUIC P2P mesh & browser WASM transport (`/sudoloco/auth/1`, `/sudoloco/stream/1`, `/sudoloco/vault/1`) |
 | [**Rune & PsychoScript**](https://github.com/anomalyco/rune) | Anomaly / OpenCode (`anomalyco/rune`, `anomalyco/psychoscript`) | Single-codebase Rust WebGPU/WASM UI toolkit & sandboxed policy/teleport VM |
-| **Cloudflare Workers & Durable Objects (SQLite)** | Cloudflare | Optional serverless edge relay, WebSocket Hibernation |
+| **Cloudflare Workers & Durable Objects (SQLite)** | Cloudflare | Optional zero-knowledge edge relay, WebSocket Hibernation, & Unkernel preview DOs |
 | **Ghostty** | Mitchell Hashimoto | Terminal UX inspiration for Quick Shell & obsidian minimalism |
 | **Rex** | Superlogical | Multi-host & clean mobile sheet UX inspiration |
 | [**voxl**](https://github.com/tembo/voxl) | Tembo | Live stream protocol design |
-| [**Spore / unkernel**](https://spore.customer0.dev/) | Spore | Ephemeral Linux edge sandbox target for `/api/sandbox/check` |
+| [**Spore / unkernel**](https://spore.customer0.dev/) | Spore | Ephemeral Linux WASM edge sandbox target for preview isolates |
 | [**Omarchy, Hyprland & Quickshell**](https://github.com/omacom/omarchy) | Omacom / Hyprland / Quickshell | Wayland desktop, bar widget shell, & `grim` capture pipeline |
 | **Deadbolt** | Deadbolt | Optional local password vault CLI (`--features deadbolt-plugin`) |
-| **RustCrypto (`ed25519-dalek`, `aes-gcm`, `sha2`)** | RustCrypto | Host audit chain signatures, `EncryptedEnvelope` AEAD, canonical hashing |
+| **RustCrypto (`ed25519-dalek`, `aes-gcm`, `sha2`, `p256`)** | RustCrypto | Host audit chain signatures, `EncryptedEnvelope` AEAD, WebAuthn ES256 verification |
 | **WebAuthn / FIDO2 & RFC 8291 / 8292 Web Push** | W3C / IETF | Hardware Face ID / Passkey ES256 assertions & blind encrypted push wakes |
 
 ---

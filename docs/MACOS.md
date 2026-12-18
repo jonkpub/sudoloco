@@ -1,21 +1,70 @@
-# SudoLoco desktop for macOS
+# SudoLoco Desktop for macOS
 
-Local development build for Apple Silicon, macOS 14 or later. The companion is the installed Rune web app. This build does not deploy a website, change the preview daemon or require native iOS.
+> **Maturity:**
+> - 🟡 **User-Mode Menu-Bar App (`SudoLoco.app`) — In Progress / Preview:** Pure AppKit `NSPopover` host (`macos/Popover.swift`, `macos/Permissions.swift`, `macos/Host.swift`, `macos/main.swift`, `macos/Desktop.swift`). Verified locally via `--self-test` and `scripts/test-mac-host.py` on Apple Silicon; **zero macOS CI coverage**, ad-hoc signed (not Developer ID signed or notarized).
+> - 🔴 **Experimental System PAM Host (`install-system.sh` / `pam_sudoloco.m`) — Incomplete / Unverified Live:** Never verified on a live machine; active path, code-signing, race, and environment-variable bugs are tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
-## Install and pair
+Local Apple Silicon desktop host for macOS 14 or later. The companion client is the installed Rune web app (PWA); this build does not deploy a website or require native iOS.
 
-Open SudoLoco.pkg to place the menu app in Applications, or unpack SudoLoco.zip and move bundle/SudoLoco.app there. Use one copy. This local build is ad hoc signed. The installer is unsigned and the release has not been notarized. Review the source or build locally if macOS refuses it.
+For full macOS build steps, local smoke checks, and subsystem invariants, see [macos/AGENTS.md](../macos/AGENTS.md) and [HACKING.md](../HACKING.md).
 
-1. Open SudoLoco. Enter the exact HTTPS hostname where the PWA is installed, without a scheme, path or port. Select Worker only if that hostname also runs your configured SudoLoco Worker. Direct mode can send activity to an actively connected PWA. Background Web Push requires the Worker, a push subscription and permission on the phone.
-2. Click the SudoLoco icon in the top menu bar (an initial onboarding helper points to it on first launch) and choose **Pair Phone via QR** (two-playing-cards icon) to render the single-use QR inline in the dropdown with **Copy Link** and **Rotate QR**. In the installed PWA, scan the QR and compare the host prefix before enrolling a passkey. Once paired, the inline QR hides automatically and your connected devices appear in the menu. Generating another code replaces the old one. Pairing data is sensitive. Copying it explicitly puts it on the local clipboard for up to a minute while the app runs.
-3. Enable **Forward Notifications** and grant Accessibility to SudoLoco if desired. Enable **Start at Login** for normal desktop use. Reopen the app after changing macOS privacy settings if needed.
-4. Screenshots and Live Peek start off. Choose Active Window or Full Display and authorize Screen Recording to use them. Full Display includes other visible windows. The blocklist checks the frontmost window only. Quick Shell is a separate opt-in and gives terminal-capable peers command execution as your user. Remote input requires the daemon's existing allow_remote_input rule, an active stream and Accessibility. Pointer input targets the focused window. Some Linux keys have no mapping.
+---
 
-Banner forwarding is best effort. Apple limits delivered-notification queries to the caller's own notifications. The adapter polls visible Accessibility elements and excludes widgets, unknown windows and locked sessions. Focus, hidden previews, banner grouping, localization and OS updates can suppress or change fields. Do not rely on it for every alert or exact app attribution. It does not scrape the notification database.
+## Install & First-Launch UX
 
-## Headless mode
+Open `SudoLoco.pkg` to install into `/Applications`, or unpack `SudoLoco.zip` and move `bundle/SudoLoco.app` to `/Applications`. Keep a single copy. Local builds are ad-hoc signed and unnotarized; review the source or build locally if Gatekeeper blocks launch.
 
-The following commands use the same user profile as the menu. Configure only once. Skip configuration if you already opened the app. Quit the menu instance before starting another supervisor. Replace phone.example.org with the actual PWA hostname.
+### 1. Menu-Bar Presence & First-Run Popover
+
+`SudoLoco.app` runs as a menu-bar accessory (`LSUIElement = true`) using a monochrome template **Papi Sombrero** icon (`Icons.sombrero` in `macos/main.swift`, falling back to SF Symbol `exclamationmark.shield` when unavailable). While setup items are waiting (first-time configuration, missing Accessibility or Screen Recording permissions, or an incoming `pending_pair.json` confirmation), the menu-bar button shows a live numeric **pending count badge** beside the icon.
+
+On first launch without an existing user profile, SudoLoco automatically opens its native AppKit **`NSPopover`** to the inline **`WelcomeSetupCard`**:
+
+- **Quick Start (SudoLoco Cloud):** One-click configuration using the default hosted hub endpoint (currently hardcoded to a preview `<hub>.workers.dev` origin in `macos/Popover.swift` — tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)).
+- **Use custom domain…:** Expands inline to accept your own exact HTTPS PWA hostname (without scheme, path, or port) plus an **Enable Worker Push** checkbox. Direct P2P mode works while the PWA is actively connected; background Web Push requires the configured `sudoloco-hub` Worker, a push subscription, and notification permission on the phone.
+
+### 2. Pairing Your Phone (Styled QR, AirDrop, Handoff & Inline Confirm/Deny)
+
+Once the host is running with no paired devices — or whenever you click **Pair Phone via QR…** (two-playing-cards icon) in the popover footer — SudoLoco renders the inline pairing card:
+
+- **Full-width styled QR code:** `262×262` warm-ivory QR inside four gold corner brackets (`QRBracketFrameView`) with a rotating dark/gold center medallion (Papi Sombrero with gold chain, taco, whiskey, chili — all 4/4 variants verified decodable via CoreImage `CIDetector` in `SudoLoco --self-test`).
+- **Sharing & Handoff:**
+  - **Send:** Opens macOS `NSSharingServicePicker` (AirDrop, Messages, etc.) with the single-use pairing URL.
+  - **Copy Link:** Copies the pairing payload to the local-only clipboard (`NSPasteboard.ContentsOptions.currentHostOnly`) and automatically clears it after 60 seconds while the app stays running.
+  - **Rotate QR:** Issues a fresh single-use pairing token, invalidating the previous code.
+  - **Apple Handoff:** Opening the popover advertises the configured HTTPS PWA URL via `NSUserActivityTypeBrowsingWeb` so nearby Apple devices can open the web app directly.
+- **Inline animated Confirm/Deny card (`pending_pair.json`):** In user mode, `macos/Host.swift` launches `loco` with `SUDOLOCO_GUI_CONFIRM=1`. When your phone completes the QR handshake, the daemon writes `pending_pair.json`. `macos/main.swift` polls for it, auto-opens the popover on a new fingerprint, and displays **Approve New Device?** with the truncated peer ID and fingerprint plus animated **✓ Confirm** / **✕ Deny** buttons (writing mode `0600` `pending_pair_decision.json`). Once a phone is paired, the QR card hides automatically and connected devices appear in the expandable **Paired Devices** card.
+
+> **Security note:** Pairing links and QR payloads are sensitive single-use credentials. Compare the displayed host prefix before enrolling a passkey, and note that live Step 3 `pairing_fingerprint` display on the phone PWA is currently missing (tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)).
+
+### 3. Lift-Off System Settings Permission Cards (Accessibility & Screen Recording)
+
+Missing macOS privacy permissions surface inline inside the popover as dark-obsidian/gold **`SetupStepCard`** items (**Notification Forwarding** for Accessibility, and **Live Peek & Captures** for Screen Recording once at least one phone is paired):
+
+1. Clicking **Allow** keeps the popover pinned open, opens the exact macOS System Settings Privacy pane (`Privacy_Accessibility` or `Privacy_ScreenCapture`), and lifts a borderless non-activating floating `NSPanel` (`macos/Permissions.swift`) out of the dropdown to dock directly beneath the System Settings list (tracking the System Settings window at 30 Hz).
+2. The docked guide displays a bouncing gold upward arrow and a System-Settings-matched **`DraggableSettingsRow`** carrying `SudoLoco.app`'s physical icon (`AppIcon.icns`), letting you drag **SudoLoco** straight up into the System Settings list.
+3. **Quit & Reopen resilience:** Accessibility grants are detected live while the guide tracks System Settings; Screen Recording requires macOS's **Quit & Reopen** after toggling on, so the guide surfaces `"Toggle on, then click Quit & Reopen"`. On grant, the card turns emerald green (`✓ Unlocked — Papi's in!`), glides back into the popover, plays a spring checkmark animation, and slides away.
+
+### 4. Controls, Biometrics & 1-Click Verification
+
+When paired and the QR card is hidden, the popover shows:
+
+- **Paired Devices card:** Shows count, hostname, and truncated `iroh` NodeID (click to copy NodeID when unpaired, or expand to inspect paired devices and `Passkey` / `Pending` badges).
+- **Controls card:**
+  - **Forward Notifications:** Best-effort banner forwarding via Accessibility polling of `com.apple.notificationcenterui` (`macos/Desktop.swift`). Excludes widgets, unknown windows, and locked sessions, and never reads the notification database. Focus modes, hidden previews, grouping, localization, or OS updates may alter or suppress fields.
+  - **Live Peek (`Off` / `Active Window` / `Full Display`):** Uses ScreenCaptureKit (`macOS 14+`) when Screen Recording is granted. **Full Display** includes other visible windows; active-window blocklist checks apply to the frontmost window only (see [IMPROVEMENTS.md](IMPROVEMENTS.md)).
+  - **Quick Shell:** Separate opt-in behind an explicit confirmation modal; restarts `sudoloco-agent` with `SUDOLOCO_ALLOW_SHELL=1` and grants terminal-capable peers command execution as your Mac user. Remote input additionally requires the daemon's `allow_remote_input` rule, an active stream, and Accessibility; pointer input targets the focused window and some Linux keys have no macOS mapping.
+  - **Send Test Alert:** 1-click button that enables notification forwarding (if off) and sends a synthetic `SudoLoco` test banner through `sudoloco-agent`.
+  - **Test sudo:** 1-click button that executes `/usr/bin/sudo -k true` once the experimental System PAM host is installed and armed.
+- **Biometrics card (`Touch ID Authentication`):** Displayed automatically on Macs where `LAContext` reports hardware biometrics (`Touch ID`, `Face ID`, or `Optic ID`), offering local **Verify with Touch ID…** confirmation via `LAContext.evaluatePolicy(.deviceOwnerAuthentication)`.
+- **Remote sudo card (`RemoteSudoCard`):** Shown when paired and System PAM is not yet armed, offering **Copy Setup Cmd** or **Arm Now**. *(Known UI polish bug: the header armed switch is currently enabled in user mode even though user-mode daemons never authorize `sudo` — tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md).)*
+- **Footer & shortcuts:** Version row, **Pair Phone via QR…** / **Hide Pairing QR**, **Start at Login** (`SMAppService.mainApp`), **Refresh** (`⌘R`), and **Quit SudoLoco** (`⌘Q`). Pressing `Esc` glides back an active Lift-Off permission guide or closes the popover.
+
+---
+
+## Headless Mode & Profile Storage
+
+The menu-bar binary also supports headless operation against the same user profile (`~/.local/share/sudoloco`, mode `0700`). Configure once and quit any running GUI instance before launching another supervisor. Replace `phone.example.org` with your PWA hostname:
 
 ```sh
 app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
@@ -23,7 +72,7 @@ app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
 "$app" --headless
 ```
 
-In another terminal, run the following commands as needed. The QR command rotates the pairing token and prints private JSON.
+In another terminal, inspect or adjust the running profile (note that `qr` rotates the pairing token and prints private JSON):
 
 ```sh
 app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
@@ -33,42 +82,65 @@ app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
 "$app" toggle --screenshots window
 ```
 
-Headless mode omits the menu. Banner reading and screen capture still depend on a logged-in, unlocked desktop and macOS permissions. The user profile is ~/.local/share/sudoloco with mode 0700. The preview profile is separate. Quit the app and disable Start at Login before removing it. Keep the profile private. Removing it loses the host identity and pairings.
+- **Profile & secrets:** User state lives in `~/.local/share/sudoloco` (`0700`). Optional Worker relay tokens (`SUDOLOCO_HOST_TOKEN`, `SUDOLOCO_PHONE_TOKEN`) are read from the environment or `~/.config/sudoloco/hub-secrets.env`. Keep these directories private; deleting the profile destroys host identity and pairings.
+- **Custom profile override:** Setting `SUDOLOCO_PROFILE=/path/to/dir` targets an isolated profile (note: `macos/Host.swift` currently persists `SUDOLOCO_PROFILE` to `UserDefaults` `lastProfileDir` — tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)).
+- Headless mode omits the status item and popover; notification polling and ScreenCaptureKit capture still require a logged-in, unlocked desktop session with macOS permissions granted.
 
-## Optional system host and remote sudo
+---
 
-This integration is experimental and requires isolated testing before daily use. The regular installer never edits PAM. A user-owned daemon must never authorize sudo. The separate system installation uses a root LaunchDaemon, separate private identity, a root-only PAM socket and a desktop agent socket assigned to the installing user. The menu requests administrator authorization for system configuration and pairing. Quitting the desktop agent leaves the system daemon running. No phone pairing is migrated.
+## Optional System Host & Remote `sudo` (🔴 Experimental — Unverified Live)
 
-For testing on a disposable Mac with a recovery session available, review bundle/System/install-system.sh, system-host and the PAM module source before running any privileged command. Quit the user app. From the extracted bundle directory, the system installer accepts `sudo ./System/install-system.sh install phone.example.org` with optional `--worker`. Reopen SudoLoco and pair the new host. It starts disarmed. Check that a passkey is enrolled. The separate `enable-pam` action appends one sufficient module entry to sudo_local. The menu's Remote sudo switch arms the daemon. Both steps are required. macOS module signature policy can prevent loading an ad hoc module. Never disable system protections to load it.
+> **Status: 🔴 Incomplete / Do Not Use on Daily-Driver Machines.**
+> The regular installer never edits PAM, and a user-owned daemon must never authorize `sudo`. The separate system installation (`macos/install-system.sh`, `macos/system-host`, `macos/pam_sudoloco.m`, `macos/dev.sudoloco.host.plist`) is designed to run a root `LaunchDaemon` with a separate identity under `/private/var/db/sudoloco`, a root-only `pam.sock`, and an owner-assigned `agent.sock`, wired into `/etc/pam.d/sudo_local`.
+>
+> **Known active blockers (tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)):**
+> 1. **Broken bundled installer path:** `RemoteSudoCard` copies a command pointing at `SudoLoco.app/Contents/Resources/System/install-system.sh`, but `macos/install-system.sh` resolves `app=../SudoLoco.app`, which only exists from the sibling `bundle/System/` directory.
+> 2. **Unsigned bundled PAM module:** `scripts/package-mac.sh` signs `bundle/System/pam_sudoloco.so` but does not sign `SudoLoco.app/Contents/Resources/System/pam_sudoloco.so`. In addition, macOS PAM module signature policy may refuse ad-hoc signed modules — never disable SIP or system protections to load it.
+> 3. **Startup race:** Chaining `install && enable-pam` can race `launchd` creating `/private/var/db/sudoloco/pam.sock`.
+> 4. **Missing GUI confirm & token env in `system-host`:** `macos/system-host` does not export `SUDOLOCO_GUI_CONFIRM=1` or `SUDOLOCO_HOST_TOKEN`, and sets `SUDOLOCO_DATA_DIR=/private/var/db/sudoloco/private` while `macos/main.swift` polls `/private/var/db/sudoloco/pending_pair.json`.
 
-Test sudo in a second session. Verify local password fallback, disarm, denial and offline behavior before relying on it. From the recovery session use `sudo ./System/install-system.sh disable-pam` to remove the exact added line. The `uninstall` action also removes the job and installed binaries while preserving private state in /private/var/db/sudoloco. An existing directory blocks a fresh system install to avoid overwriting keys. The PAM path has not been exercised on a live machine.
-
-## Casket builds on Linux and Mac
-
-Use Rust via rustup, Python 3.10+, a native C toolchain and full Xcode on Mac. On x86-64 Linux use glibc and a host that permits Casket's user and mount namespaces. The bootstrap verifies the v0.1.0 archive hash. Alternatively set CASKET to an existing absolute executable path. Fetch dependencies before the network-disabled actions. Keep the Cargo cache stable during the build.
+For isolated testing on a disposable Mac with a separate recovery root/terminal session open, review `bundle/System/install-system.sh`, `macos/system-host`, and `macos/pam_sudoloco.m` before running any privileged command. Run from the extracted `bundle/` directory (not `Contents/Resources/System/`):
 
 ```sh
+# 1. Quit the user app, then install the root LaunchDaemon (starts disarmed; PAM untouched)
+sudo ./System/install-system.sh install phone.example.org   # add --worker for Worker push
+
+# 2. Reopen SudoLoco, pair the new system identity (no user pairings migrate), and verify passkey enrollment
+# 3. Once /private/var/db/sudoloco/pam.sock exists, enable the single sudo_local line:
+sudo ./System/install-system.sh enable-pam
+```
+
+Arm via the menu, then verify `sudo` approval, local password fallback, disarm, denial, and offline behavior in a second terminal before trusting it. To roll back from your recovery session:
+
+```sh
+sudo ./System/install-system.sh disable-pam
+sudo ./System/install-system.sh uninstall   # removes job & binaries; preserves /private/var/db/sudoloco
+```
+
+---
+
+## Building, Packaging & Local Verification
+
+Full toolchain prerequisites and cross-platform build details live in [HACKING.md](../HACKING.md) and [macos/AGENTS.md](../macos/AGENTS.md). Quick summary for Apple Silicon (Rust via `rustup`, Python 3.10+, full Xcode, Casket):
+
+```sh
+# Offline Casket host + macOS bundle build
 scripts/get-casket.sh
 cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 build=$(mktemp -d)/sudoloco
 python3 scripts/casket-build.py "$build"
-```
 
-Linux results are in $build/host (`loco`, `sudoloco-agent`, `sudoloco-pam`). The existing scripts/install.sh runs this Casket host build before installation. Use scripts/install.sh --dry-run to review the steps. DEADBOLT=1 adds the optional agent feature. On macOS continue with the following commands.
-
-```sh
+# Ad-hoc sign, run --self-test (includes 4/4 CoreImage CIDetector styled QR checks), and build .pkg/.zip
 scripts/package-mac.sh "$build"
-python3 scripts/test-mac-host.py "$build-mac/bundle/SudoLoco.app/Contents/MacOS/SudoLoco"
 (cd "$build-mac" && shasum -a 256 -c SHA256SUMS)
+
+# Disposable unprivileged host + legacy --test-menu + synthetic agent IPC smoke check
+python3 scripts/test-mac-host.py "$build-mac/bundle/SudoLoco.app/Contents/MacOS/SudoLoco"
 ```
 
-The macOS action builds Swift, AppKit, ScreenCaptureKit and the optional PAM module. Signing and installer packaging run after Casket. The automated smoke test uses disposable state, briefly opens a status menu instance, starts the real daemon and exercises a synthetic notification against a local socket. No phone, privacy grants or sudo modifications are required. Physical PWA enrollment, real banner delivery, screen sharing, login persistence, push delivery and remote sudo still need device tests.
+### Packaged Integration & Unprivileged PAM Checks
 
-The shared host remains Rust. Casket is the released Blood component. The PWA uses the existing Rune, Rune Kit and OpenCode theme dependencies. OpenCode Rune is a separate application. Its notification feature depends on its own kernel and runtime and is not a cross-app Mac notification reader.
-
-## Packaged host integration checks
-
-With the preview running on loopback port 18765 from `node scripts/serve-preview.cjs`, use the following commands from the repository root. Node must be able to resolve Playwright with its full Chromium browser installed. Use a regular macOS account.
+With the local PWA preview served on loopback port `18765` (`node scripts/serve-preview.cjs`) and Playwright full Chromium available:
 
 ```sh
 EXE="$build-mac/bundle/SudoLoco.app/Contents/MacOS/SudoLoco" node scripts/pwa-mac-pair.cjs
@@ -76,6 +148,6 @@ clang -Wall -Wextra -Werror scripts/test-mac-pam.c -lpam -o "$build-mac/check-pa
 "$build-mac/check-pam" "$build-mac/bundle/System/pam_sudoloco.so"
 ```
 
-The pairing test creates an isolated profile, enrolls a virtual authenticator, checks that the PWA requests a badge for a synthetic notification, then stops the agent before enabling window mode. A fixture sends generated JPEGs through the daemon to the reconnected PWA. The test checks the rendered canvas pixels. Direct connections have no stored history and return an empty page. Set `KEEP_TEST_PROFILE=1` only for debugging. The retained private directory includes test keys and screenshots.
-
-The unprivileged module test checks that other services and the root account fall through. It never invokes sudo or changes PAM configuration. Verify live authentication separately on a disposable system.
+- `scripts/pwa-mac-pair.cjs` pairs a disposable profile using a virtual authenticator, checks synthetic notification badge delivery, swaps to a synthetic JPEG Live Peek fixture, and verifies rendered canvas pixels. Set `KEEP_TEST_PROFILE=1` only when debugging (the retained directory contains test keys and screenshots).
+- `scripts/test-mac-pam.c` runs unprivileged and verifies that non-`sudo` services and `root` return `PAM_IGNORE` without invoking `sudo` or touching `/etc/pam.d/`.
+- **Verification gaps:** None of the macOS checks run in GitHub Actions CI yet; `--test-menu` exercises the legacy `NSMenu` fallback rather than the `NSPopover` UI or `pending_pair.json` flow; physical iPhone enrollment, real Notification Center banners, real ScreenCaptureKit streaming, Login Items persistence, and live System PAM require manual Mac + iPhone verification (see [DEVICE-CHECK.md](DEVICE-CHECK.md)).

@@ -1,3 +1,7 @@
+> **Status:** Design Plan — Partially Implemented (audited 2026-12-18 at commit `11cae31`). See [ARCHITECTURE.md](../../ARCHITECTURE.md) for what is built today and [docs/IMPROVEMENTS.md](../IMPROVEMENTS.md) for open gaps.
+>
+> **Implementation note:** `worker/src/environments.ts` and `worker/src/sandbox.ts` provide the owner-scoped metadata ledger and route scaffolding (covered locally by `worker/test/environment-check.mjs`, not yet wired into CI), but `UNKERNEL_ENVIRONMENTS` and `UNKERNEL_SANDBOX_URL` remain unbound in `worker/cloudflare.config.ts` and PWA UI lifecycle controls (`S03`/`S05`/`S06`) are unimplemented.
+
 ## Assignment map for environments and sharing
 
 These are implementation tasks. See [the updated tracker](APP-AUDIT.md) for implementation status and [the environment API](../../worker/ENVIRONMENTS.md) for provider requirements. The existing six-console UI, four-session agent cap and command-only edge endpoint are separate limits. A console tab must not be treated as ownership of a Linux environment.

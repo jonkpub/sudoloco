@@ -1,3 +1,7 @@
+> **Status:** Point-in-time audit snapshot (superseded by live register in [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md)).
+>
+> **2026-12-18 Reconciliation (commit `11cae31`):** This 2026-12-17 snapshot predates the workspace rebrand (`sudo-touchd` → `sudoloco-daemon`/`loco`, `sudo-touch-agent` → `sudoloco-agent`, `sudo-touch-app` → `sudoloco-app`, `sudo-touch-pam` → `sudoloco-pam`, `sudo-touch-policy` → `sudoloco-policy`, `sudo-touch-protocol` → `sudoloco-protocol`) and extraction of `site/`. **All 11 active clippy warnings** (2 in `sudoloco-daemon`, 9 in `sudoloco-agent`) **remain unfixed** at `11cae31`, causing `scripts/verify.sh` step 3/7 (`cargo clippy --workspace --all-targets -- -D warnings`) to fail while `.github/workflows/ci.yml` still omits clippy and `[workspace.lints]` / `clippy.toml` remain absent. See [docs/IMPROVEMENTS.md](../../IMPROVEMENTS.md).
+
 # Clippy and unsafe-code audit
 
 - **Date:** 2026-12-17

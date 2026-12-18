@@ -1,186 +1,88 @@
-# Mac preview check · 2026-12-14
+# Mac Preview & Direct-Pairing Verification Guide
 
-Base 7c94cd3635e782951c340059e0ec3de027f22213 plus local changes on
-`codex/mac-preview`. Both ShareDisk checksums passed. Apple Silicon, macOS
-27.0, Xcode 27.2 (27B52), XcodeGen 2.49.0, Rust 1.99.1. Rune 27dc9ca,
-PsychoScript 7d682a3. No deployments or host configuration changes.
+> **Maturity: 🟡 In Progress / Preview Runbook**
+> Local macOS workflow for checking the Rune WASM PWA, the sample-data iOS preview target ([ios/README.md](../ios/README.md)), and an isolated user-mode `loco` test host (`scripts/mac-test-host.sh`). **None of these macOS checks run in CI yet**, and full physical iPhone acceptance remains open in [DEVICE-CHECK.md](DEVICE-CHECK.md).
 
-## Sample application
+For canonical build commands and workspace test filters, see [HACKING.md](../HACKING.md) and [crates/app/AGENTS.md](../crates/app/AGENTS.md).
 
-- Rendered Rune examples/hello in its on scene and used its pointer sequence
-  for device expansion. The initial preview test passed.
-- Ran `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 bash ios/build-preview.sh --target all`.
-  Both unsigned Debug apps linked. Verified ARM64 XCFramework entries,
-  iOS and iOS Simulator Mach-O platforms, SDK 27.2, minimum OS 16.0,
-  portrait and both landscape orientations. Adding AVFoundation and
-  AudioToolbox resolved the initial undefined audio symbols. Remaining warnings
-  include RuneView Swift concurrency captures, debug unwind table size and
-  skipped App Intents metadata extraction.
-- Ran `cargo test --locked -p sudoloco-ios-preview -p sudo-touch-app --features sudo-touch-app/design-lab --lib --no-fail-fast`.
-  All 74 shared UI and 3 preview tests passed. Coverage includes system
-  appearance changes, expanding and collapsing a card, policy dry runs,
-  sip sequence, refresh, tab gestures and viewer controls.
-- Rendered 18 sample scenes in light and dark, portrait and landscape.
-  Verified 72 image dimensions and matching element trees. Inspected selected
-  scenes visually. Re-rendered both landscape setup scenes after tightening
-  the dialog. At 852 × 393 the tab bar now starts at x=76 instead of x=17
-  with 59-point side insets. Connect with link now ends at y=364 instead
-  of y=395. The new test checks all three controls against the dialog bounds.
-- The locked wasm32-unknown-unknown Design Lab library check passed.
-  Node browser-bridge and push-frame tests passed 5/5. Worker typecheck and
-  local Vitest passed 69/69 under Node 26.13.1 after replacing missing VAPID
-  fixtures with temporary test-only keys. Host and phone bindings are absent
-  in local configuration. No live push delivery was attempted.
+---
 
-## Physical phone and remaining work
+## 1. Current Preview & Local Check Commands (Apple Silicon)
 
-iPhone 15, iOS 27.3, portrait, dark appearance, existing Home Screen PWA
-through Mirroring. Design Lab visible. Revision unknown. Activity → Devices
-showed 0 of 1 online. Tapping the card showed NO LINK and View requests.
-Tapping View requests returned to Activity with Requests selected and an
-empty list as expected. No paired host was online during these observations.
+### Native iOS Sample Preview (🔴 Sample Data Only)
 
-## Native follow-up · December 14
+Build the unsigned Debug XCFramework and Xcode project for Simulator (or both ARM64 iOS + Simulator with `--target all`):
 
-The iOS 27.2 runtime became available. The native build ran on an iPhone 17
-simulator in Device Hub. Observed the sample banner, Devices, an expanded
-Studio card and the connection illustration. Verified the light to dark theme
-change, swiped up on the Live Peek handle, and used Stop to return to Devices.
-Restored light portrait mode. This viewer used a mock frame.
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 bash ios/build-preview.sh --target all
+cargo test --locked -p sudoloco-ios-preview -p sudoloco-app --features sudoloco-app/design-lab --lib --no-fail-fast
+```
 
-The original native flow showed a Safari installation step. The updated
-sample skips it. The software keyboard covered part of the portrait action
-and hid the link field in landscape. Reproduced both, then verified the
-updated compact controls on rotation. The keyboard Done key now dismisses
-the keyboard without pairing. The final local checkout run passed 75 shared
-Design Lab tests and one preview startup test. The earlier two additional
-preview tests were in the Documents workspace and were not rerun here.
+Note: `ios/project.yml` disables `ENABLE_DEBUG_DYLIB` and sets an 8 MiB main stack (`-Wl,-stack_size,0x800000`) for Debug physical-iOS builds so unoptimized Naga shader initialization does not overflow the 1 MiB iOS main-thread stack. See [ios/README.md](../ios/README.md) for signing and `headless_preview` details.
 
-Xcode now reports Developer Mode enabled on the paired iPhone 15. Installed
-Apple's public WWDR G3 intermediate certificate and verified the existing
-development identity, signed the preview, and installed the update. The
-profile matches the device, certificate, team and signed entitlements.
-It expires December 21 at 07:25 UTC. Launch was denied by iOS with
-FBSOpenApplicationErrorDomain 3. Check developer trust on the phone.
-No physical native screen or real host activity has been verified.
+### Private Local PWA Preview (Static Assets Only)
 
-Several Documents files were unavailable as iCloud placeholders. The build
-used a local checkout of the same base under Projects. The shared UI source
-is synchronized. The Documents copy of ios/src/lib.rs was unreadable, so
-ios/native-onboarding.patch preserves the native startup change for that
-copy. It is already applied in the local build checkout. See DEVICE-CHECK.md
-for outstanding isolated live tests, including reconnect, passkeys and push.
+Serves only static `dist/web/` assets (no Worker or live host). Replace `host.example.ts.net` with your private Tailnet hostname when testing over HTTPS:
 
-## Follow-up on the private web build
+```sh
+# 1. Build release WASM PWA (without Design Lab)
+CARGO_PROFILE_RELEASE_LTO=false bash scripts/build-web.sh
 
-The Documents copy of ios/src/lib.rs is now materialized and patched.
-Do not apply native-onboarding.patch again. All 75 shared and 3 native
-library tests passed together. The phone explicitly reported Untrusted
-Developer on launch of the native sample.
+# 2. Serve dist/web on loopback port 18765 for this login session
+launchctl submit -l dev.sudoloco.webpreview -e "$PWD/.git/preview-errors" -- \
+  "$(which node)" "$PWD/scripts/serve-preview.cjs"
+tailscale serve --bg --https=8443 http://127.0.0.1:18765
 
-The original test host was offline. The separate Mac preview runs the
-release PWA without Design Lab. Its cache is sudoloco-1bc3a6d59eebbe56.
-The Mac build uses LLVM ar for wasm archives and wasm-bindgen 0.2.130.
-Rust warned that stripping build script debug info failed. The release
-linked and the HTTPS wasm matched the build. Safari on iPhone 15 showed
-the new unpaired Activity screen and the install prompt. Home Screen
-installation for this origin and live acceptance remain pending.
+# 3. Smoke-test online, same-tab offline reload, and fresh offline launch
+#    (Requires full Chromium + WebKit Playwright browsers; the lightweight
+#    Chromium headless shell crashes when the service worker calls BadgeService.)
+PWA_URL="https://host.example.ts.net:8443/" node scripts/pwa-smoke.cjs webkit --standalone
+PWA_URL="https://host.example.ts.net:8443/" node scripts/pwa-smoke.cjs chromium --standalone
 
-Run these from the Projects checkout with the local tools installed.
-The preview serves only static assets and has no Worker or live host.
-The launchctl job lasts for this login. After logout or reboot run the
-submit command again. After rebuilding, remove the job and submit again.
+# 4. Run Node bridge, notification, push-frame, and Worker suites
+node --test \
+  scripts/browser-bridge.test.mjs \
+  scripts/notification-runtime.test.mjs \
+  scripts/push-frame.test.mjs \
+  scripts/sandbox-results.test.mjs
+(cd worker && npm run typecheck && npm test)
+```
 
-    PATH="$PWD/target/tools:$PATH" CARGO_PROFILE_RELEASE_LTO=false bash scripts/build-web.sh
-    launchctl submit -l dev.sudoloco.webpreview -e "$PWD/.git/preview-errors" -- "$(which node)" "$PWD/scripts/serve-preview.cjs"
-    tailscale serve --bg --https=8443 http://127.0.0.1:18765
+To stop the local preview, confirm port `8443` still points to this job and tear it down:
 
-With PWA_URL set to the private HTTPS root including its trailing slash,
-both checks passed online and in a fresh offline page. Chromium crashed
-on one earlier same-page offline navigation. That case remains open.
+```sh
+tailscale serve status
+tailscale serve --https=8443 off
+launchctl remove dev.sudoloco.webpreview
+```
 
-    export NODE_PATH="$PWD/target/tools/webqa/node_modules"
-    node scripts/pwa-smoke.cjs webkit
-    node scripts/pwa-smoke.cjs chromium
+### Isolated User-Mode Direct Pairing Host (`loco`)
 
-To stop the preview, first confirm port 8443 still points at this job.
+`scripts/mac-test-host.sh` launches an unprivileged user-mode `loco` instance under `~/.local/share/sudoloco-mac-test` (`0700`, `SUDOLOCO_DISARMED=1`) with no PAM changes, desktop agent, screenshots, notification forwarding, or Worker — strictly for direct `iroh` pairing and presence checks. Keep generated pairing files local and do not rotate a pending QR unless a fresh card is needed:
 
-    tailscale serve status
-    tailscale serve --https=8443 off
-    launchctl remove dev.sudoloco.webpreview
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p sudoloco-daemon --bin loco
+cargo test --locked -p sudoloco-daemon --lib
+scripts/mac-test-host.sh start
+scripts/mac-test-host.sh status
 
-## Home Screen follow-up
+# Once status reports "iroh reached relay", generate a single-use pairing card
+scripts/mac-test-host.sh qr
+```
 
-The owner saved the PWA as “sudoloco test”. Standalone launch verification
-is pending because iPhone Mirroring reported the phone in use. The original
-test host still reports offline.
+1. Open `~/.local/share/sudoloco-mac-test/pair.png` privately on the Mac.
+2. In the installed PWA, use **Pair via QR Code**, compare the displayed host prefix with `~/.local/share/sudoloco-mac-test/confirm.txt`, create a passkey, and choose **Continue without alerts**.
+3. Run `scripts/mac-test-host.sh status` to verify the paired device and passkey enrollment.
+4. Stop with `scripts/mac-test-host.sh stop` (stopping preserves identity and pairing state).
 
-The lightweight Chromium headless shell stopped its renderer when the
-service worker requested the unavailable BadgeService. The smoke test now
-uses full Chromium in headless mode and checks a same-tab offline reload
-as well as a fresh offline page. Full Chromium and WebKit passed all three
-steps over private HTTPS using the same cache fingerprint. This verifies
-the web shell only. No device badge delivery or pairing was exercised.
+---
 
-## Physical native launch after trust
+## 2. Historical Verification Baseline (2026-12-14 Snapshot)
 
-The iPhone marked SudoLocoPreview verified. The original Debug build then
-crashed twice at launch. The crash report located the fault in the main
-thread stack guard during Naga shader initialization. With an 8 MiB main
-stack and debug dylib disabled, the signed sample launched and displayed
-the dark Devices screen with the sample banner, Studio and Build server.
-The two online devices are fixtures. No real connection was tested.
-The XcodeGen configuration scopes the fix to Debug on physical iOS.
-Regenerating and building without linker overrides succeeded. LC_MAIN
-reported 8388608 bytes. The private PWA endpoint still matches the build.
+Recorded on Apple Silicon (XcodeGen, pinned Rune `27dc9ca`, PsychoScript `7d682a3`) with no production deployments or host PAM modifications:
 
-## Standalone display mode regression check
-
-Rechecked the private HTTPS build in WebKit and full Chromium with normal
-browser mode and with --standalone (emulates navigator.standalone).
-Each mode passed online launch, same-page offline reload and fresh offline
-launch. The standalone test saves captures at 393×852, 852×393 and 320×568.
-Reviewed WebKit offline images at all three sizes. Connect a device appeared
-with QR, link entry and submit visible. This checks rendering and cache
-continuity only. iPhone Mirroring timed out and the original host was offline.
-
-## Direct pairing on macOS
-
-Built sudo-touchd for Apple Silicon. All 106 daemon library tests passed.
-The test host reached the iroh relay. The bundled JS QR decoder read the
-private pairing card offline at the same 720 px resolution used in Safari.
-The test host runs under the logged-in user with a separate identity.
-No PAM changes, desktop agent, screenshots, notification forwarding or
-Worker. Direct pairing and device presence are the scope of this test.
-The daemon uses iroh N0 discovery and relays. Keep pairing files local.
-
-Run from the Projects checkout. The launchctl job lasts for this login.
-Do not rotate a pending QR unless a fresh card is needed.
-
-    CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p sudo-touchd
-    scripts/mac-test-host.sh start
-    scripts/mac-test-host.sh status
-    # Once the relay is online, generate a single-use card if needed
-    scripts/mac-test-host.sh qr
-
-Open the card privately on the Mac. In the installed PWA use Pair via QR
-Code. Compare the displayed prefix with confirm.txt in the same private
-folder, then create a passkey. Choose Continue without alerts.
-Check status for a paired device and enrolled passkey. Stop with
-scripts/mac-test-host.sh stop. Stopping preserves identity and pairing
-state. The Mac preview must also be running to load fresh PWA assets.
-
-## Passkey public key compatibility
-
-The iPhone screenshot showed registration failing at public key export.
-Build sudoloco-b69f03f9910934f2 adds a fallback for ES256 using the
-authenticator data or the CBOR attestation object. The pairing panel
-now says “Pair this device”. The previous heading indicates cached UI.
-
-Six bridge and push tests passed, plus Chromium app-lock runs in standard,
-legacy and --attestation-only modes with virtual credentials. The private
-HTTPS build passed online, offline reload and fresh offline page checks in
-WebKit and full Chromium in simulated standalone mode. An immediate offline
-switch could retain the previous build. In a local WebKit upgrade test,
-waiting for service worker activation before relaunch preserved a storage
-marker and loaded the new heading offline. Physical enrollment is pending.
+- **iOS Sample UI (`sudoloco-ios-preview`):** Both unsigned Debug Simulator and Device apps linked after adding `AVFoundation.framework` and `AudioToolbox.framework`. Headless renders covered light/dark and portrait/landscape scenes (852 × 393 pt landscape with 59 pt side insets and 21 pt bottom inset). After configuring the 8 MiB Debug main stack and trusting the local developer certificate on a physical iPhone 15, the sample app launched to the fixture **Devices** screen (sample data only; no live host connection).
+- **Standalone & Offline Web Shell:** `scripts/pwa-smoke.cjs` passed online launch, same-tab offline reload, and fresh offline launch in WebKit and full Chromium (standard and `--standalone` emulated modes) at `393×852`, `852×393`, and `320×568`.
+- **WebAuthn ES256 Public-Key Compatibility:** Verified `crates/app/web/bridge.js` ES256 public-key export fallback (authenticator data and CBOR attestation object) via `scripts/browser-bridge.test.mjs`, `scripts/push-frame.test.mjs`, and `scripts/app-lock-browser.cjs` in standard, legacy, and `--attestation-only` virtual-authenticator modes.
+- **Direct `loco` Pairing Host:** Verified `loco` relay reachability and offline QR decoding of the private pairing card at Safari camera resolution (`720 px`).
+- **Remaining physical hardware verification:** Tracked in [DEVICE-CHECK.md](DEVICE-CHECK.md).
