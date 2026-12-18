@@ -277,9 +277,9 @@ enum Icons {
   static func qrImage(_ payload: String) -> NSImage? {
     guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
     filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-    // "Q" (25% recovery) keeps modules noticeably larger & easier to scan while
-    // easily recovering the ~3.5% circular center medallion.
-    filter.setValue("Q", forKey: "inputCorrectionLevel")
+    // "M" (15% recovery) keeps the QR grid smaller & blocks noticeably larger while
+    // still giving >5x safety margin over the ~2.8% circular center medallion.
+    filter.setValue("M", forKey: "inputCorrectionLevel")
     guard let raw = filter.outputImage else { return nil }
 
     let n = Int(raw.extent.width)
@@ -317,32 +317,51 @@ enum Icons {
       obsidian.setFill()
       NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
 
-      let quiet: CGFloat = 1.4
+      let quiet: CGFloat = 1.2
       let cell = rect.width / (CGFloat(n) + quiet * 2)
       let origin = quiet * cell
 
       // Center medallion exclusion radius (in module coordinates)
       let center = CGFloat(n) / 2.0
-      let clearRadius = CGFloat(n) * 0.115
+      let clearRadius = CGFloat(n) * 0.105
 
-      // Draw rounded ivory data modules (slight oversize merges adjacent blocks cleanly)
+      func activeData(_ col: Int, _ row: Int) -> Bool {
+        if inFinder(col, row) || !isDark(col, row) { return false }
+        let dx = (CGFloat(col) + 0.5) - center
+        let dy = (CGFloat(row) + 0.5) - center
+        return hypot(dx, dy) >= clearRadius
+      }
+
+      // Draw chunky connected ivory blocks: merge edges into adjacent neighbors
+      // and round only exposed outer corners (no polka-dot gaps).
       ivory.setFill()
-      let pad = cell * 0.04
-      let rad = cell * 0.32
+      let rad = cell * 0.34
+      let half = cell * 0.5
+      let eps: CGFloat = 0.25
       for row in 0..<n {
         for col in 0..<n {
-          if inFinder(col, row) || !isDark(col, row) { continue }
-          let dx = (CGFloat(col) + 0.5) - center
-          let dy = (CGFloat(row) + 0.5) - center
-          if hypot(dx, dy) < clearRadius { continue }
+          if !activeData(col, row) { continue }
           let x = origin + CGFloat(col) * cell
           let y = rect.height - origin - CGFloat(row + 1) * cell
-          let mRect = CGRect(x: x + pad, y: y + pad, width: cell - pad * 2, height: cell - pad * 2)
-          let path = CGPath(roundedRect: mRect, cornerWidth: rad, cornerHeight: rad, transform: nil)
-          ctx.addPath(path)
-          ctx.fillPath()
+          let mRect = CGRect(x: x - eps, y: y - eps, width: cell + eps * 2, height: cell + eps * 2)
+          ctx.addPath(CGPath(roundedRect: mRect, cornerWidth: rad, cornerHeight: rad, transform: nil))
+
+          // Fill half-bridges toward any active neighbor so connected modules form solid chunky bars
+          if activeData(col + 1, row) {
+            ctx.addRect(CGRect(x: x + half, y: y - eps, width: half + eps, height: cell + eps * 2))
+          }
+          if activeData(col - 1, row) {
+            ctx.addRect(CGRect(x: x - eps, y: y - eps, width: half + eps, height: cell + eps * 2))
+          }
+          if activeData(col, row - 1) { // top neighbor (higher y in AppKit)
+            ctx.addRect(CGRect(x: x - eps, y: y + half, width: cell + eps * 2, height: half + eps))
+          }
+          if activeData(col, row + 1) { // bottom neighbor (lower y in AppKit)
+            ctx.addRect(CGRect(x: x - eps, y: y - eps, width: cell + eps * 2, height: half + eps))
+          }
         }
       }
+      ctx.fillPath()
 
       // Draw 3 chunky SudoLoco rounded finder eyes (ivory outer ring + gold inner square)
       let finders = [(0, 0), (n - 7, 0), (0, n - 7)]
@@ -352,7 +371,7 @@ enum Icons {
         let outerRect = CGRect(x: fx, y: fy, width: 7 * cell, height: 7 * cell)
         let ringRect = outerRect.insetBy(dx: cell * 0.5, dy: cell * 0.5)
         let ringPath = CGPath(
-          roundedRect: ringRect, cornerWidth: cell * 1.45, cornerHeight: cell * 1.45, transform: nil)
+          roundedRect: ringRect, cornerWidth: cell * 1.5, cornerHeight: cell * 1.5, transform: nil)
         ctx.setStrokeColor(ivory.cgColor)
         ctx.setLineWidth(cell * 1.05)
         ctx.addPath(ringPath)
@@ -366,8 +385,8 @@ enum Icons {
         ctx.fillPath()
       }
 
-      // Centered dark circular medallion with crisp ivory border
-      let diameter = rect.width * 0.225
+      // Centered dark circular medallion (~20% diameter = ~3.1% area) with crisp ivory border
+      let diameter = rect.width * 0.205
       let badgeRect = NSRect(
         x: (rect.width - diameter) / 2, y: (rect.height - diameter) / 2,
         width: diameter, height: diameter)
