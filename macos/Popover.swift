@@ -292,46 +292,11 @@ private final class PopoverActionRow: NSView {
   }
 }
 
-/// Dashed placeholder shown inside the dropdown while a setup card is lifted out to System Settings.
-private final class DropdownDashedSlotView: NSView {
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layer?.cornerRadius = 12
-    layer?.backgroundColor = SudoBrand.slotFill.cgColor
-
-    let label = NSTextField(labelWithString: "COMPLETE IN SYSTEM SETTINGS")
-    label.font = .systemFont(ofSize: 10.5, weight: .semibold)
-    label.textColor = SudoBrand.slotInk
-    label.alignment = .center
-    label.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(label)
-
-    NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 62),
-      label.centerXAnchor.constraint(equalTo: centerXAnchor),
-      label.centerYAnchor.constraint(equalTo: centerYAnchor),
-    ])
-  }
-  required init?(coder: NSCoder) { fatalError() }
-
-  override func draw(_ dirtyRect: NSRect) {
-    super.draw(dirtyRect)
-    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
-    SudoBrand.slotDash.setStroke()
-    path.lineWidth = 1.3
-    path.setLineDash([5, 4], count: 2, phase: 0)
-    path.stroke()
-  }
-}
-
 /// macOS-style setup notification card living directly inside the dropdown:
-/// lifts off into System Settings on Allow, then turns green with an animated check and slides away.
+/// collapses smoothly as it lifts off into System Settings, then expands with a green check and slides away.
 private final class SetupStepCard: NSView {
   let kind: PermissionKind
   private let cardBox = NSView()
-  private let slotView = DropdownDashedSlotView()
   private let iconBox = NSView()
   private let glyphView = NSImageView()
   private let titleLabel = NSTextField(labelWithString: "")
@@ -339,14 +304,18 @@ private final class SetupStepCard: NSView {
   private let allowButton = NSButton(title: "Allow", target: nil, action: nil)
   private let checkBadge = NSView()
   private let checkGlyph = NSImageView()
+  private var heightConstraint: NSLayoutConstraint!
+  private(set) var isLifted = false
   private(set) var animatingOut = false
   var onAllow: ((PermissionKind, NSRect) -> Void)?
+  var onHeightChanged: (() -> Void)?
 
   init(kind: PermissionKind) {
     self.kind = kind
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
+    layer?.masksToBounds = true
 
     cardBox.translatesAutoresizingMaskIntoConstraints = false
     cardBox.wantsLayer = true
@@ -439,37 +408,61 @@ private final class SetupStepCard: NSView {
     row.translatesAutoresizingMaskIntoConstraints = false
     cardBox.addSubview(row)
 
-    addSubview(slotView)
     addSubview(cardBox)
 
+    heightConstraint = heightAnchor.constraint(equalToConstant: 62)
     NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 62),
+      heightConstraint,
       cardBox.leadingAnchor.constraint(equalTo: leadingAnchor),
       cardBox.trailingAnchor.constraint(equalTo: trailingAnchor),
       cardBox.topAnchor.constraint(equalTo: topAnchor),
       cardBox.bottomAnchor.constraint(equalTo: bottomAnchor),
-      slotView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      slotView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      slotView.topAnchor.constraint(equalTo: topAnchor),
-      slotView.bottomAnchor.constraint(equalTo: bottomAnchor),
       row.leadingAnchor.constraint(equalTo: cardBox.leadingAnchor, constant: 10),
       row.trailingAnchor.constraint(equalTo: cardBox.trailingAnchor, constant: -10),
       row.centerYAnchor.constraint(equalTo: cardBox.centerYAnchor),
     ])
-    slotView.isHidden = true
   }
   required init?(coder: NSCoder) { fatalError() }
 
   func setLifted(_ lifted: Bool) {
-    guard !animatingOut else { return }
-    slotView.isHidden = !lifted
-    cardBox.isHidden = lifted
+    guard !animatingOut, lifted != isLifted else { return }
+    isLifted = lifted
+    if lifted {
+      NSAnimationContext.runAnimationGroup(
+        { ctx in
+          ctx.duration = 0.28
+          ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+          self.heightConstraint.animator().constant = 0
+          self.animator().alphaValue = 0.0
+        },
+        completionHandler: { [weak self] in
+          guard let self, self.isLifted, !self.animatingOut else { return }
+          self.isHidden = true
+          self.onHeightChanged?()
+        })
+    } else {
+      isHidden = false
+      heightConstraint.constant = 0
+      alphaValue = 0.0
+      NSAnimationContext.runAnimationGroup(
+        { ctx in
+          ctx.duration = 0.28
+          ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+          self.heightConstraint.animator().constant = 62
+          self.animator().alphaValue = 1.0
+        },
+        completionHandler: { [weak self] in
+          self?.onHeightChanged?()
+        })
+    }
   }
 
   func playGrantedAndSlideAway(completion: @escaping () -> Void) {
     guard !animatingOut else { return }
     animatingOut = true
-    slotView.isHidden = true
+    let wasCollapsed = isHidden || isLifted || heightConstraint.constant < 61
+    isLifted = false
+    isHidden = false
     cardBox.isHidden = false
     allowButton.isHidden = true
     checkBadge.isHidden = false
@@ -483,6 +476,24 @@ private final class SetupStepCard: NSView {
     subtitleLabel.stringValue = "Unlocked — you’re good to go."
     subtitleLabel.textColor = SudoBrand.grantedInk
 
+    if wasCollapsed {
+      heightConstraint.constant = 0
+      alphaValue = 0.0
+      NSAnimationContext.runAnimationGroup(
+        { ctx in
+          ctx.duration = 0.24
+          ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+          self.heightConstraint.animator().constant = 62
+          self.animator().alphaValue = 1.0
+        },
+        completionHandler: { [weak self] in
+          self?.onHeightChanged?()
+        })
+    } else {
+      heightConstraint.constant = 62
+      alphaValue = 1.0
+    }
+
     // Spring-bounce the checkmark badge
     if let badgeLayer = checkBadge.layer {
       let spring = CASpringAnimation(keyPath: "transform.scale")
@@ -494,7 +505,7 @@ private final class SetupStepCard: NSView {
       badgeLayer.add(spring, forKey: "checkPop")
     }
 
-    // Hold briefly so user sees the green check, then slide smoothly to the right and fade out
+    // Hold briefly so user sees the green check, then slide right + fade out + collapse height to 0
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
       guard let self else { return }
       NSAnimationContext.runAnimationGroup(
@@ -502,6 +513,7 @@ private final class SetupStepCard: NSView {
           ctx.duration = 0.32
           ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
           self.animator().alphaValue = 0.0
+          self.heightConstraint.animator().constant = 0
           if let layer = self.layer {
             let slide = CABasicAnimation(keyPath: "transform.translation.x")
             slide.fromValue = 0
@@ -516,7 +528,9 @@ private final class SetupStepCard: NSView {
           self.animatingOut = false
           self.isHidden = true
           self.alphaValue = 1.0
+          self.heightConstraint.constant = 62
           self.layer?.removeAnimation(forKey: "slideOut")
+          self.onHeightChanged?()
           completion()
         })
     }
@@ -748,6 +762,12 @@ final class PopoverViewController: NSViewController {
   private func buildSetupNotificationCards() {
     accessSetupCard.onAllow = { [weak self] _, rect in self?.callbacks.onRequestAccess?(rect) }
     screenSetupCard.onAllow = { [weak self] _, rect in self?.callbacks.onRequestScreen?(rect) }
+    accessSetupCard.onHeightChanged = { [weak self] in
+      self?.updatePreferredContentSize(animated: true)
+    }
+    screenSetupCard.onHeightChanged = { [weak self] in
+      self?.updatePreferredContentSize(animated: true)
+    }
     accessSetupCard.isHidden = true
     screenSetupCard.isHidden = true
     rootStack.addArrangedSubview(accessSetupCard)
@@ -1191,16 +1211,30 @@ final class PopoverViewController: NSViewController {
       shareQRButton.isEnabled = state.qrImage != nil
     }
 
-    // Setup Notification Cards (auto-hide once granted, or play green check + slide-away)
+    // Setup Notification Cards (collapse smoothly when lifted, or play green check + slide-away)
     if !accessSetupCard.animatingOut {
       let showAccess = state.running && !state.axTrusted
-      accessSetupCard.isHidden = !showAccess
-      accessSetupCard.setLifted(state.liftedPermission == .accessibility)
+      let liftedAccess = state.liftedPermission == .accessibility
+      if showAccess {
+        if !liftedAccess && !accessSetupCard.isLifted {
+          accessSetupCard.isHidden = false
+        }
+        accessSetupCard.setLifted(liftedAccess)
+      } else {
+        accessSetupCard.isHidden = true
+      }
     }
     if !screenSetupCard.animatingOut {
       let showScreen = state.running && !state.screenTrusted
-      screenSetupCard.isHidden = !showScreen
-      screenSetupCard.setLifted(state.liftedPermission == .screenRecording)
+      let liftedScreen = state.liftedPermission == .screenRecording
+      if showScreen {
+        if !liftedScreen && !screenSetupCard.isLifted {
+          screenSetupCard.isHidden = false
+        }
+        screenSetupCard.setLifted(liftedScreen)
+      } else {
+        screenSetupCard.isHidden = true
+      }
     }
 
     // Controls
@@ -1218,9 +1252,22 @@ final class PopoverViewController: NSViewController {
       title: (showQRNow && !state.peers.isEmpty) ? "Hide Pairing QR" : "Pair Phone via QR…")
     loginRow.update(trailing: state.loginEnabled ? "✓" : "")
 
+    updatePreferredContentSize(animated: false)
+  }
+
+  private func updatePreferredContentSize(animated: Bool) {
     view.layoutSubtreeIfNeeded()
     let fit = view.fittingSize
-    preferredContentSize = NSSize(width: 320, height: max(fit.height, 180))
+    let target = NSSize(width: 320, height: max(fit.height, 180))
+    if animated {
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.24
+        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+        self.preferredContentSize = target
+      }
+    } else {
+      preferredContentSize = target
+    }
   }
 
   @objc private func armedChanged() {
@@ -1254,7 +1301,7 @@ final class PopoverViewController: NSViewController {
   @objc private func rotateQRClicked() { callbacks.onEnsureQR?(true) }
   func celebratePermissionGranted(_ kind: PermissionKind) {
     let card = (kind == .accessibility) ? accessSetupCard : screenSetupCard
-    guard !card.isHidden else { return }
+    guard !card.isHidden || card.isLifted else { return }
     card.playGrantedAndSlideAway { [weak self] in
       self?.render()
     }

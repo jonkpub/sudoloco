@@ -6,7 +6,26 @@ let files = FileManager.default
 let dir = Bundle.main.executableURL!.deletingLastPathComponent()
 let service = "/Library/PrivilegedHelperTools/dev.sudoloco.host"
 let systemDir = "/private/var/db/sudoloco"
-let overrideDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"]
+let overrideDir: String? = {
+  if let envDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"], !envDir.isEmpty {
+    UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
+    return envDir
+  }
+  let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
+  if CommandLine.arguments.contains(where: { testFlags.contains($0) }) {
+    return nil
+  }
+  if let saved = UserDefaults.standard.string(forKey: "lastProfileDir"), !saved.isEmpty {
+    var isDir: ObjCBool = false
+    let hostConfig = URL(fileURLWithPath: saved).appendingPathComponent("host.json").path
+    if files.fileExists(atPath: saved, isDirectory: &isDir), isDir.boolValue,
+      files.fileExists(atPath: hostConfig)
+    {
+      return saved
+    }
+  }
+  return nil
+}()
 let state =
   overrideDir.map { URL(fileURLWithPath: $0) }
   ?? files.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/sudoloco")
@@ -67,6 +86,30 @@ final class HostSession {
       a[.posixPermissions] as? Int == 0o700, (root + "/agent.sock").utf8.count < 104
     else { throw Failure.invalid }
   }
+  private func loadHubSecrets() -> [String: String] {
+    let url = files.homeDirectoryForCurrentUser.appendingPathComponent(
+      ".config/sudoloco/hub-secrets.env")
+    guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+    var result: [String: String] = [:]
+    for rawLine in content.components(separatedBy: .newlines) {
+      let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+      let entry =
+        trimmed.hasPrefix("export ")
+        ? String(trimmed.dropFirst("export ".count)).trimmingCharacters(in: .whitespaces)
+        : trimmed
+      guard let eq = entry.firstIndex(of: "=") else { continue }
+      let key = entry[..<eq].trimmingCharacters(in: .whitespaces)
+      var val = entry[entry.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+      if val.count >= 2,
+        (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'"))
+      {
+        val = String(val.dropFirst().dropLast())
+      }
+      if !key.isEmpty && !val.isEmpty { result[key] = val }
+    }
+    return result
+  }
   func process(_ name: String, _ arguments: [String]) -> Process {
     let p = Process()
     p.executableURL = dir.appendingPathComponent(name)
@@ -82,8 +125,18 @@ final class HostSession {
       "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
       "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
+    var fileSecrets: [String: String]?
     for key in ["SUDOLOCO_HOST_TOKEN", "SUDOLOCO_PHONE_TOKEN"] {
-      if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { env[key] = v }
+      if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty {
+        env[key] = v
+      } else {
+        let secrets = fileSecrets ?? {
+          let loaded = loadHubSecrets()
+          fileSecrets = loaded
+          return loaded
+        }()
+        if let v = secrets[key], !v.isEmpty { env[key] = v }
+      }
     }
     p.environment = env
     p.standardInput = FileHandle.nullDevice

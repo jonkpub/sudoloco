@@ -21,6 +21,27 @@ enum SudoBrand {
   static let slotDash = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.48)
   static let slotInk = NSColor(srgbRed: 0.635, green: 0.608, blue: 0.557, alpha: 1.0)
   static let settingsRowFill = NSColor(srgbRed: 0.160, green: 0.158, blue: 0.168, alpha: 0.95)
+  static let iconWellFill = NSColor(srgbRed: 0.075, green: 0.073, blue: 0.080, alpha: 0.85)
+  static let goldSpecular = NSColor(srgbRed: 0.875, green: 0.690, blue: 0.259, alpha: 0.42)
+
+  static func appIconImage(size: CGFloat) -> NSImage {
+    let source: NSImage =
+      Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+      .flatMap { NSImage(contentsOf: $0) }
+      ?? NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+
+    let targetSize = NSSize(width: size, height: size)
+    let image = NSImage(size: targetSize, flipped: false) { rect in
+      NSGraphicsContext.current?.imageInterpolation = .high
+      let radius = size * 0.225
+      let clip = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+      clip.addClip()
+      source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+      return true
+    }
+    image.isTemplate = false
+    return image
+  }
 }
 
 enum PermissionKind: Equatable {
@@ -140,6 +161,7 @@ private final class BounceArrowView: NSView {
 
 /// System-Settings-matched draggable app row: grab on first click and drag ~2 cm straight up.
 private final class DraggableSettingsRow: NSView, NSDraggingSource {
+  private let iconWell = NSView()
   private let iconView = NSImageView()
   private let nameLabel = NSTextField(labelWithString: "SudoLoco")
   private let hintLabel = NSTextField(labelWithString: "Drag up ↑")
@@ -155,9 +177,18 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
     layer?.borderWidth = 1
     layer?.borderColor = SudoBrand.cardRim.cgColor
 
+    iconWell.translatesAutoresizingMaskIntoConstraints = false
+    iconWell.wantsLayer = true
+    iconWell.layer?.cornerRadius = 7
+    iconWell.layer?.masksToBounds = true
+    iconWell.layer?.backgroundColor = SudoBrand.iconWellFill.cgColor
+    iconWell.layer?.borderWidth = 0.75
+    iconWell.layer?.borderColor = SudoBrand.cardRim.cgColor
+
     iconView.translatesAutoresizingMaskIntoConstraints = false
-    iconView.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+    iconView.image = SudoBrand.appIconImage(size: 28)
     iconView.imageScaling = .scaleProportionallyUpOrDown
+    iconWell.addSubview(iconView)
 
     nameLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
     nameLabel.textColor = SudoBrand.ivory
@@ -170,7 +201,7 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
     grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "Drag")
     grip.contentTintColor = SudoBrand.ivoryFaint
 
-    let row = NSStackView(views: [iconView, nameLabel, NSView(), hintLabel, grip])
+    let row = NSStackView(views: [iconWell, nameLabel, NSView(), hintLabel, grip])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 10
@@ -179,8 +210,12 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
 
     NSLayoutConstraint.activate([
       heightAnchor.constraint(equalToConstant: 42),
-      iconView.widthAnchor.constraint(equalToConstant: 26),
-      iconView.heightAnchor.constraint(equalToConstant: 26),
+      iconWell.widthAnchor.constraint(equalToConstant: 28),
+      iconWell.heightAnchor.constraint(equalToConstant: 28),
+      iconView.leadingAnchor.constraint(equalTo: iconWell.leadingAnchor),
+      iconView.trailingAnchor.constraint(equalTo: iconWell.trailingAnchor),
+      iconView.topAnchor.constraint(equalTo: iconWell.topAnchor),
+      iconView.bottomAnchor.constraint(equalTo: iconWell.bottomAnchor),
       grip.widthAnchor.constraint(equalToConstant: 14),
       grip.heightAnchor.constraint(equalToConstant: 14),
       row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
@@ -206,10 +241,9 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
 
     let appURL = Bundle.main.bundleURL as NSURL
     let item = NSDraggingItem(pasteboardWriter: appURL)
-    let icon = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
-    icon.size = NSSize(width: 48, height: 48)
+    let icon = SudoBrand.appIconImage(size: 52)
     item.setDraggingFrame(
-      NSRect(x: pt.x - 24, y: pt.y - 24, width: 48, height: 48), contents: icon)
+      NSRect(x: pt.x - 26, y: pt.y - 26, width: 52, height: 52), contents: icon)
     beginDraggingSession(with: [item], event: event, source: self)
   }
 
@@ -220,12 +254,17 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
   }
 
   func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+    iconView.alphaValue = 0.0
     onDragStateChanged?(true)
   }
 
   func draggingSession(
     _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
   ) {
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.2
+      self.iconView.animator().alphaValue = 1.0
+    }
     onDragStateChanged?(false)
   }
 }
@@ -235,7 +274,10 @@ private final class DraggableSettingsRow: NSView, NSDraggingSource {
 final class PermissionGuideController {
   private var panel: FloatingCardPanel?
   private var glassView: NSVisualEffectView?
+  private var iconWell: NSView?
+  private var glyphView: NSImageView?
   private var instructionLabel: NSTextField?
+  private var screenHintLabel: NSTextField?
   private var arrowView: BounceArrowView?
   private var trackTimer: Timer?
   private(set) var activeKind: PermissionKind?
@@ -283,7 +325,7 @@ final class PermissionGuideController {
     return nil
   }
 
-  static func dockedRect(for settingsFrame: NSRect, cardHeight: CGFloat = 108) -> NSRect {
+  static func dockedRect(for settingsFrame: NSRect, cardHeight: CGFloat = 112) -> NSRect {
     let sidebarWidth: CGFloat = 228
     let rightInset: CGFloat = 20
     let bottomInset: CGFloat = 18
@@ -313,7 +355,7 @@ final class PermissionGuideController {
     let startRect =
       (sourceRect.flatMap { $0.width >= 100 && $0.height >= 40 ? $0 : nil })
       ?? NSRect(
-        x: fallbackScreen.maxX - 340, y: fallbackScreen.maxY - 240, width: 300, height: 84)
+        x: fallbackScreen.maxX - 340, y: fallbackScreen.maxY - 240, width: 300, height: 62)
     originRect = startRect
 
     // Open System Settings straight to the exact Privacy pane
@@ -332,31 +374,86 @@ final class PermissionGuideController {
     p.hidesOnDeactivate = false
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
     p.appearance = NSAppearance(named: .darkAqua)
-    p.alphaValue = 0.0
+    // Seamless handoff at full opacity the instant the dropdown row collapses
+    p.alphaValue = 1.0
 
     let glass = NSVisualEffectView(frame: NSRect(origin: .zero, size: startRect.size))
     glass.material = .hudWindow
     glass.blendingMode = .behindWindow
     glass.state = .active
     glass.wantsLayer = true
-    glass.layer?.cornerRadius = 16
+    glass.layer?.cornerRadius = 14
     glass.layer?.masksToBounds = true
-    glass.layer?.backgroundColor = SudoBrand.obsidianTint.cgColor
-    glass.layer?.borderWidth = 1.25
-    glass.layer?.borderColor = SudoBrand.cardActiveRim.cgColor
+    glass.layer?.backgroundColor = SudoBrand.cardFill.cgColor
+    glass.layer?.borderWidth = 1
+    glass.layer?.borderColor = SudoBrand.cardRim.cgColor
     glassView = glass
 
-    let arrow = BounceArrowView()
-    arrowView = arrow
+    // Subtle warm gold specular top rim accent
+    let specular = NSView()
+    specular.translatesAutoresizingMaskIntoConstraints = false
+    specular.wantsLayer = true
+    specular.layer?.backgroundColor = SudoBrand.goldSpecular.cgColor
+    glass.addSubview(specular)
+
+    // Compact gold-washed icon well matching the dropdown SetupStepCard
+    let well = NSView()
+    well.translatesAutoresizingMaskIntoConstraints = false
+    well.wantsLayer = true
+    well.layer?.cornerRadius = 8
+    well.layer?.backgroundColor = SudoBrand.goldWash.cgColor
+    well.layer?.borderWidth = 1
+    well.layer?.borderColor = SudoBrand.gold.withAlphaComponent(0.32).cgColor
+    iconWell = well
+
+    let glyph = NSImageView()
+    glyph.translatesAutoresizingMaskIntoConstraints = false
+    let symCfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
+    glyph.image = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: kind.cardTitle)?
+      .withSymbolConfiguration(symCfg)
+    glyph.contentTintColor = SudoBrand.gold
+    glyphView = glyph
+    well.addSubview(glyph)
+    NSLayoutConstraint.activate([
+      well.widthAnchor.constraint(equalToConstant: 30),
+      well.heightAnchor.constraint(equalToConstant: 30),
+      glyph.centerXAnchor.constraint(equalTo: well.centerXAnchor),
+      glyph.centerYAnchor.constraint(equalTo: well.centerYAnchor),
+    ])
+
+    let titleLabel = NSTextField(labelWithString: kind.cardTitle)
+    titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+    titleLabel.textColor = SudoBrand.ivory
+    titleLabel.lineBreakMode = .byTruncatingTail
 
     let instr = NSTextField(labelWithAttributedString: Self.makeInstruction(for: kind))
     instr.lineBreakMode = .byTruncatingTail
     instructionLabel = instr
 
-    let topRow = NSStackView(views: [arrow, instr, NSView()])
+    var titleViews: [NSView] = [titleLabel, instr]
+    if kind == .screenRecording {
+      let hint = NSTextField(labelWithString: "Toggle on, then click Quit & Reopen")
+      hint.font = .systemFont(ofSize: 10.5, weight: .medium)
+      hint.textColor = SudoBrand.gold.withAlphaComponent(0.88)
+      hint.lineBreakMode = .byTruncatingTail
+      screenHintLabel = hint
+      titleViews.append(hint)
+    } else {
+      screenHintLabel = nil
+    }
+
+    let textStack = NSStackView(views: titleViews)
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 1
+
+    let arrow = BounceArrowView()
+    arrowView = arrow
+
+    let topRow = NSStackView(views: [well, textStack, NSView(), arrow])
     topRow.orientation = .horizontal
     topRow.alignment = .centerY
-    topRow.spacing = 8
+    topRow.spacing = 9
 
     let back = FirstMouseButton(title: "", target: self, action: #selector(backClicked))
     back.bezelStyle = .regularSquare
@@ -386,15 +483,21 @@ final class PermissionGuideController {
     let root = NSStackView(views: [topRow, bottomRow])
     root.orientation = .vertical
     root.alignment = .leading
-    root.spacing = 10
+    root.spacing = 8
     root.translatesAutoresizingMaskIntoConstraints = false
     glass.addSubview(root)
 
+    let rootBottom = root.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -10)
+    rootBottom.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      root.topAnchor.constraint(equalTo: glass.topAnchor, constant: 13),
-      root.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -13),
-      root.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 14),
-      root.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -14),
+      specular.topAnchor.constraint(equalTo: glass.topAnchor),
+      specular.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 18),
+      specular.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -18),
+      specular.heightAnchor.constraint(equalToConstant: 1),
+      root.topAnchor.constraint(equalTo: glass.topAnchor, constant: 10),
+      rootBottom,
+      root.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 12),
+      root.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -12),
       topRow.widthAnchor.constraint(equalTo: root.widthAnchor),
       bottomRow.widthAnchor.constraint(equalTo: root.widthAnchor),
     ])
@@ -409,24 +512,23 @@ final class PermissionGuideController {
 
   private static func makeInstruction(for kind: PermissionKind) -> NSAttributedString {
     let base: [NSAttributedString.Key: Any] = [
-      .font: NSFont.systemFont(ofSize: 13, weight: .regular),
+      .font: NSFont.systemFont(ofSize: 11.5, weight: .regular),
       .foregroundColor: SudoBrand.ivoryMuted,
     ]
     let bold: [NSAttributedString.Key: Any] = [
-      .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+      .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
       .foregroundColor: SudoBrand.ivory,
     ]
     let str = NSMutableAttributedString(string: "Drag ", attributes: base)
     str.append(NSAttributedString(string: "SudoLoco", attributes: bold))
-    str.append(NSAttributedString(string: " up into the list to allow ", attributes: base))
-    str.append(NSAttributedString(string: kind.featureShortName, attributes: bold))
+    str.append(NSAttributedString(string: " up into the list", attributes: base))
     return str
   }
 
   private func waitForSettingsAndGlide(attemptsRemaining: Int) {
     guard let p = panel else { return }
     if let settingsFrame = Self.systemSettingsFrame() {
-      let target = Self.dockedRect(for: settingsFrame)
+      let target = Self.dockedRect(for: settingsFrame, cardHeight: 112)
       animateLiftOff(panel: p, to: target)
       return
     }
@@ -436,7 +538,7 @@ final class PermissionGuideController {
       }
     } else {
       let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-      let fallback = NSRect(x: screen.midX - 220, y: screen.minY + 120, width: 440, height: 108)
+      let fallback = NSRect(x: screen.midX - 220, y: screen.minY + 120, width: 440, height: 112)
       animateLiftOff(panel: p, to: fallback)
     }
   }
@@ -445,10 +547,9 @@ final class PermissionGuideController {
     isAnimating = true
     NSAnimationContext.runAnimationGroup(
       { ctx in
-        ctx.duration = 0.45
-        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        ctx.duration = 0.72
+        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.92, 0.28, 1.0)
         p.animator().setFrame(target, display: true)
-        p.animator().alphaValue = 1.0
       },
       completionHandler: { [weak self] in
         self?.isAnimating = false
@@ -463,7 +564,7 @@ final class PermissionGuideController {
       self.pollTick += 1
 
       if !self.isAnimating && !self.isDragging, let sf = Self.systemSettingsFrame() {
-        let next = Self.dockedRect(for: sf)
+        let next = Self.dockedRect(for: sf, cardHeight: 112)
         if abs(next.origin.x - p.frame.origin.x) > 0.5
           || abs(next.origin.y - p.frame.origin.y) > 0.5
           || abs(next.width - p.frame.width) > 0.5
@@ -485,11 +586,15 @@ final class PermissionGuideController {
 
     glassView?.layer?.borderColor = SudoBrand.grantedBorder.cgColor
     glassView?.layer?.backgroundColor = SudoBrand.grantedFill.cgColor
+    iconWell?.layer?.backgroundColor = SudoBrand.grantedInk.withAlphaComponent(0.2).cgColor
+    iconWell?.layer?.borderColor = SudoBrand.grantedBorder.cgColor
+    glyphView?.contentTintColor = SudoBrand.grantedInk
     arrowView?.isHidden = true
+    screenHintLabel?.isHidden = true
     instructionLabel?.attributedStringValue = NSAttributedString(
       string: "✓  Unlocked — Papi’s in!",
       attributes: [
-        .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
+        .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
         .foregroundColor: SudoBrand.grantedInk,
       ])
 
@@ -512,8 +617,8 @@ final class PermissionGuideController {
     isAnimating = true
     NSAnimationContext.runAnimationGroup(
       { ctx in
-        ctx.duration = 0.34
-        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0.0, 0.2, 1.0)
+        ctx.duration = 0.46
+        ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.0, 0.2, 1.0)
         p.animator().setFrame(self.originRect, display: true)
         p.animator().alphaValue = 0.0
       },
@@ -532,6 +637,12 @@ final class PermissionGuideController {
     trackTimer = nil
     panel?.orderOut(nil)
     panel = nil
+    glassView = nil
+    iconWell = nil
+    glyphView = nil
+    instructionLabel = nil
+    screenHintLabel = nil
+    arrowView = nil
     isAnimating = false
     isDragging = false
     activeKind = nil
