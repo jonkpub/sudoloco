@@ -10,10 +10,8 @@ use std::collections::HashSet;
 use std::process::Stdio;
 
 use serde::Deserialize;
-#[cfg(any(not(target_os = "macos"), test))]
 use sudoloco_protocol::WindowContext;
 
-#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]
 struct HyprWindow {
     #[serde(default)]
@@ -34,7 +32,6 @@ struct HyprWindow {
     pinned: Option<bool>,
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Debug, Deserialize)]
 struct HyprWorkspace {
     #[serde(default)]

@@ -646,7 +646,7 @@ pub async fn pump_native_with_snapshot_provider<P, F>(
             FrameGate::Capture(geo) => {
                 let capture = capture_frame_message(&cfg, geo.as_deref(), &mut encoder, seq);
                 #[cfg(target_os = "macos")]
-                let capture = crate::macos::WINDOW.scope(win.as_ref().and_then(|w| w.workspace.clone()), capture);
+                let capture = crate::macos::WINDOW.scope(snapshot.active.as_ref().and_then(|w| w.workspace.clone()), capture);
                 let captured = tokio::time::timeout(CAPTURE_BUDGET, capture)
                 .await;
                 match captured {
