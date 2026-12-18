@@ -40,7 +40,7 @@ if command -v jq >/dev/null && command -v qrencode >/dev/null; then
     ./scripts/check-widget.sh
 fi
 if command -v omarchy >/dev/null; then
-    omarchy plugin validate "$root/desktop-plugin/jon.sudoloco"
+    omarchy plugin validate "$root/desktop-plugin/dev.sudoloco.widget"
 fi
 
 echo "==> 6/7 Cloudflare Worker typecheck, tests & cf build"
