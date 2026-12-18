@@ -514,6 +514,10 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
   var popoverQRError = ""
   var popoverCopiedFlash = false
   var popoverBiometricStatus = ""
+  var popoverSetupError = ""
+  var remoteSudoCopiedFlash = false
+  var testAlertStatus = ""
+  var testSudoStatus = ""
   var handoffActivity: NSUserActivity?
   var outsideClickMonitor: Any?
   var localKeyMonitor: Any?
@@ -557,7 +561,12 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
     }
     if !systemMode && Settings.load() == nil {
       if headless { exit(64) }
-      configure()
+      if !isTestMenu {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+          guard let self, !self.popover.isShown else { return }
+          self.togglePopover(nil)
+        }
+      }
     }
     tick()
     if isTestMenu && overrideDir != nil {
@@ -581,7 +590,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
     guard let button = item?.button else { return }
     button.image = Icons.status(running: running, armed: armed)
 
+    let needsSetup = !systemMode && Settings.load() == nil
     var pendingCount = 0
+    if needsSetup { pendingCount += 1 }
     if running {
       if !AXIsProcessTrusted() { pendingCount += 1 }
       if !CGPreflightScreenCaptureAccess() { pendingCount += 1 }
@@ -618,6 +629,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
     if host.running {
       prunePairingState()
       pollPendingPairConfirmation()
+      if popover.isShown && pairedPeers().isEmpty && pendingPairing == nil && popoverQRError.isEmpty {
+        popoverVC.callbacks.onEnsureQR?(false)
+      }
     }
     syncPopoverModel()
     counter += 1
@@ -715,6 +729,138 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
         self?.configure()
         self?.syncPopoverModel()
       },
+      onQuickStart: { [weak self] rawDomain, useWorker in
+        guard let self else { return }
+        let domain = Settings.sanitize(rawDomain)
+        guard Settings.valid(domain) else {
+          self.popoverSetupError = "Enter a valid hostname (e.g. phone.example.com)."
+          self.syncPopoverModel()
+          return
+        }
+        do {
+          if Settings.load() == nil {
+            try Settings.create(domain, worker: useWorker)
+          }
+          self.popoverSetupError = ""
+          try? host.start()
+          self.counter = 1
+          self.updateStatusIcon()
+          self.popoverVC.callbacks.onEnsureQR?(false)
+          self.syncPopoverModel(autoShowQR: true)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            host.refresh()
+            if host.running && self.pairedPeers().isEmpty && self.pendingPairing == nil {
+              self.popoverVC.callbacks.onEnsureQR?(false)
+            }
+            self.updateStatusIcon()
+            self.syncPopoverModel(autoShowQR: true)
+          }
+        } catch {
+          self.popoverSetupError = "Couldn’t save host settings. Check hostname and retry."
+          self.syncPopoverModel()
+        }
+      },
+      onCopyRemoteSudoCmd: { [weak self] in
+        guard let self else { return }
+        let bundled = Bundle.main.resourceURL?.appendingPathComponent("System/install-system.sh")
+        let sibling = Bundle.main.bundleURL.deletingLastPathComponent()
+          .appendingPathComponent("System/install-system.sh")
+        let scriptPath: String
+        if let bundled, files.fileExists(atPath: bundled.path) {
+          scriptPath = bundled.path
+        } else if files.fileExists(atPath: sibling.path) {
+          scriptPath = sibling.path
+        } else {
+          scriptPath = bundled?.path ?? sibling.path
+        }
+        let sudoState = HostSession.detectRemoteSudoState(
+          running: host.running, disarmed: host.status["disarmed"] as? Bool ?? true)
+        let domain =
+          Settings.load()?.domain
+          ?? (host.status["webauthn_rp_id"] as? String)
+          ?? "sudoloco-hub.newbpwn.workers.dev"
+        let workerURL = Settings.load()?.worker ?? (host.status["worker_url"] as? String ?? "")
+        let workerFlag = workerURL.isEmpty ? "" : " --worker"
+        let cmd: String
+        if sudoState == .helperInstalledNoPAM {
+          cmd = "sudo bash \"\(scriptPath)\" enable-pam"
+        } else {
+          cmd =
+            "sudo bash \"\(scriptPath)\" install \(domain)\(workerFlag) && sudo bash \"\(scriptPath)\" enable-pam"
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        self.remoteSudoCopiedFlash = true
+        self.syncPopoverModel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+          self?.remoteSudoCopiedFlash = false
+          self?.syncPopoverModel()
+        }
+      },
+      onSendTestAlert: { [weak self] in
+        guard let self else { return }
+        if !host.forwarding {
+          if let updated = try? host.request(["toggle", "--forward", "true"]) {
+            host.status = updated
+          }
+        }
+        let hostname =
+          host.status["hostname"] as? String ?? Host.current().localizedName ?? "Mac"
+        if let banner = Banner([
+          "SudoLoco", "Connected to \(hostname)", "Your Mac → iPhone alerts are live!",
+        ]) {
+          host.send(banner)
+        }
+        self.testAlertStatus = "✓ Sent!"
+        self.syncPopoverModel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+          self?.testAlertStatus = ""
+          self?.syncPopoverModel()
+        }
+      },
+      onTestSudo: { [weak self] in
+        guard let self else { return }
+        let sudoState = HostSession.detectRemoteSudoState(
+          running: host.running, disarmed: host.status["disarmed"] as? Bool ?? true)
+        guard sudoState == .armed else {
+          self.testSudoStatus =
+            (sudoState == .readyDisarmed) ? "Arm Remote sudo first" : "Enable Remote sudo first"
+          self.syncPopoverModel()
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
+            self?.testSudoStatus = ""
+            self?.syncPopoverModel()
+          }
+          return
+        }
+        self.testSudoStatus = "Testing…"
+        self.syncPopoverModel()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+          let proc = Process()
+          proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+          proc.arguments = ["-k", "true"]
+          proc.standardInput = FileHandle.nullDevice
+          proc.standardOutput = FileHandle.nullDevice
+          proc.standardError = FileHandle.nullDevice
+          var approved = false
+          do {
+            try proc.run()
+            proc.waitUntilExit()
+            approved = (proc.terminationStatus == 0)
+          } catch {
+            approved = false
+          }
+          DispatchQueue.main.async {
+            guard let self else { return }
+            self.testSudoStatus = approved ? "✓ Approved!" : "Denied / Timed out"
+            self.syncPopoverModel()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+              self?.testSudoStatus = ""
+              self?.syncPopoverModel()
+            }
+          }
+        }
+      },
       onAuthenticateBiometric: { [weak self] in
         guard let self else { return }
         let ctx = LAContext()
@@ -750,6 +896,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
       )
     }
     let bio = Self.detectBiometrics()
+    let remoteSudoState = HostSession.detectRemoteSudoState(
+      running: host.running, disarmed: s["disarmed"] as? Bool ?? true)
     let state = PopoverState(
       running: host.running,
       armed: host.running && s["disarmed"] as? Bool == false,
@@ -773,7 +921,12 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
       biometricStatus: popoverBiometricStatus,
       pendingPairPeer: pendingPairPeer,
       pendingPairFingerprint: pendingPairFingerprint,
-      liftedPermission: permissionGuide.activeKind
+      liftedPermission: permissionGuide.activeKind,
+      setupError: popoverSetupError,
+      remoteSudoState: remoteSudoState,
+      remoteSudoCopiedFlash: remoteSudoCopiedFlash,
+      testAlertStatus: testAlertStatus,
+      testSudoStatus: testSudoStatus
     )
     popoverVC.update(state, autoShowQR: autoShowQR)
   }

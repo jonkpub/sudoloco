@@ -164,12 +164,14 @@ extern "C" {
 
 /// A readable message from a rejected `JsValue`.
 fn js_err(e: JsValue) -> String {
-    e.as_string()
+    let raw = e
+        .as_string()
         .or_else(|| {
             let err = js_sys::Error::from(e);
             err.to_string().as_string()
         })
-        .unwrap_or_else(|| "unknown browser error".into())
+        .unwrap_or_else(|| "unknown browser error".into());
+    raw.strip_prefix("Error: ").unwrap_or(&raw).to_string()
 }
 
 async fn await_promise(p: js_sys::Promise) -> Result<String, String> {

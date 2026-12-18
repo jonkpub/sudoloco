@@ -49,5 +49,15 @@
   "error.helper": "Unable to read SudoLoco status",
   "pair.open": "Pair Phone via QR…",
   "pair.hide": "Hide Pairing QR",
-  "pair.back": "Back"
+  "pair.back": "Back",
+  "pair.confirm.title": "Approve New Device?",
+  "pair.confirm.subtitle": "Verify this fingerprint matches your phone before confirming.",
+  "pair.confirm.approve": "Confirm",
+  "pair.confirm.deny": "Deny",
+  "agent.stopped.title": "Agent Stopped",
+  "agent.stopped.subtitle": "Start the desktop agent to forward notifications and Live Peek.",
+  "agent.stopped.action": "Start Agent",
+  "hint.installGrim": "Install grim to enable Live Peek",
+  "notify.test.button": "Send Test Alert",
+  "notify.test.sent": "Test Alert Sent!"
 }

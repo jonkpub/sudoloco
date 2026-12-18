@@ -278,6 +278,177 @@ Column {
     }
   }
 
+  // ---- 2B. Inline Pairing Confirmation Card ----
+  BorderSurface {
+    id: pairConfirmCard
+    visible: root.host.pendingPairFingerprint !== ""
+    width: parent.width
+    implicitHeight: pairConfirmCol.implicitHeight + Style.space(20)
+    color: Style.normalFillFor(Commons.Color.accent, Commons.Color.accent)
+    borderSpec: Border.controlSpec("normal", Commons.Color.popups.border, Commons.Color.accent)
+    radius: Style.space(12)
+
+    Column {
+      id: pairConfirmCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: Style.space(10)
+      spacing: Style.space(6)
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        text: root.strings.t("pair.confirm.title")
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+        font.bold: true
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.strings.t("pair.confirm.subtitle")
+        color: Qt.darker(Commons.Color.popups.text, 1.35)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      Text {
+        visible: root.host.pendingPairPeer !== ""
+        textFormat: Text.PlainText
+        width: parent.width
+        elide: Text.ElideRight
+        text: "Device: " + root.host.shortNodeId(root.host.pendingPairPeer)
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        elide: Text.ElideRight
+        text: "Fingerprint: " + root.host.shortNodeId(root.host.pendingPairFingerprint)
+        color: Commons.Color.popups.text
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+
+      Row {
+        width: parent.width
+        spacing: Style.spacing.controlGap
+
+        Rectangle {
+          width: Math.floor((parent.width - parent.spacing) / 2)
+          height: Style.space(32)
+          radius: Style.space(8)
+          color: root.host.onlineColor
+          opacity: root.host.busyAction ? 0.5 : (approveArea.containsMouse ? 0.88 : 1.0)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: root.strings.t("pair.confirm.approve")
+            color: "#0e0d0c"
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          MouseArea {
+            id: approveArea
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: !root.host.busyAction
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.host.decidePendingPair(true)
+          }
+        }
+
+        Rectangle {
+          width: Math.ceil((parent.width - parent.spacing) / 2)
+          height: Style.space(32)
+          radius: Style.space(8)
+          color: Commons.Color.urgent
+          opacity: root.host.busyAction ? 0.5 : (denyArea.containsMouse ? 0.88 : 1.0)
+
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: root.strings.t("pair.confirm.deny")
+            color: "#ffffff"
+            font.family: Style.font.family
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+          }
+
+          MouseArea {
+            id: denyArea
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: !root.host.busyAction
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.host.decidePendingPair(false)
+          }
+        }
+      }
+    }
+  }
+
+  // ---- 2C. Agent Stopped Setup Card ----
+  BorderSurface {
+    id: agentStoppedCard
+    visible: root.hostOnline && !root.host.agentRunning
+    width: parent.width
+    implicitHeight: agentStoppedCol.implicitHeight + Style.space(20)
+    color: Style.normalFillFor(Commons.Color.warning, Commons.Color.warning)
+    borderSpec: Border.controlSpec("normal", Commons.Color.popups.border, Commons.Color.warning)
+    radius: Style.space(12)
+
+    Column {
+      id: agentStoppedCol
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      anchors.margins: Style.space(10)
+      spacing: Style.space(6)
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        text: root.strings.t("agent.stopped.title")
+        color: Commons.Color.warning
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+        font.bold: true
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.strings.t("agent.stopped.subtitle")
+        color: Qt.darker(Commons.Color.popups.text, 1.35)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      Button {
+        width: parent.width
+        text: root.host.sanitizePlainText(root.strings.t("agent.stopped.action"), 32)
+        fontSize: Style.font.bodySmall
+        bordered: true
+        radius: Style.space(8)
+        enabled: !root.host.busyAction
+        onClicked: root.host.startAgent()
+      }
+    }
+  }
+
   // ---- 3A. Scan QR Code Card (full-width + 4 corner brackets + rotating SudoLoco emblem) ----
   BorderSurface {
     id: qrCard
@@ -548,6 +719,37 @@ Column {
             }
           }
         }
+      }
+
+      Text {
+        visible: !root.host.grimAvailable
+        textFormat: Text.PlainText
+        width: parent.width
+        wrapMode: Text.WordWrap
+        text: root.strings.t("hint.installGrim")
+        color: Commons.Color.warning
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      PanelSeparator {
+        visible: root.host.pairedPeers.length > 0 && root.host.notifySendAvailable
+        foreground: Commons.Color.popups.text
+        strength: 0.08
+      }
+
+      Button {
+        visible: root.host.pairedPeers.length > 0 && root.host.notifySendAvailable
+        width: parent.width
+        text: root.host.sanitizePlainText(
+          root.host.testNotifySent
+            ? root.strings.t("notify.test.sent")
+            : root.strings.t("notify.test.button"), 36)
+        fontSize: Style.font.bodySmall
+        bordered: true
+        radius: Style.space(8)
+        selected: root.host.testNotifySent
+        onClicked: root.host.sendTestNotification()
       }
     }
   }

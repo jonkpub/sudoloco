@@ -42,16 +42,25 @@ pub fn pairing_confirmation(
 }
 
 /// Require an independent confirmation on the host's controlling terminal,
-/// or on macOS when running as a background LaunchAgent without a TTY, via a
-/// native local confirmation dialog. Fails closed if neither is available.
+/// or on Unix when running as a background service without a TTY with
+/// `SUDOLOCO_GUI_CONFIRM=1`, via the GUI confirmation file handshake (or on
+/// macOS, a native local confirmation dialog). Fails closed if neither is
+/// available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
-        if let Ok(dir) = std::env::var("SUDOLOCO_DATA_DIR") {
-            if !dir.is_empty() {
-                return confirm_pairing_via_gui_file(candidate, std::path::Path::new(&dir));
-            }
+        let gui_dir = std::env::var("SUDOLOCO_GUI_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                std::env::var("SUDOLOCO_DATA_DIR")
+                    .ok()
+                    .filter(|d| !d.is_empty())
+            });
+        if let Some(dir) = gui_dir {
+            return confirm_pairing_via_gui_file(candidate, std::path::Path::new(&dir));
         }
+        #[cfg(target_os = "macos")]
         return confirm_pairing_on_macos_dialog(candidate);
     }
 
@@ -107,7 +116,7 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     Ok(entered.trim() == candidate.fingerprint)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn confirm_pairing_via_gui_file(
     candidate: &PairingConfirmation,
     data_dir: &std::path::Path,
@@ -115,6 +124,7 @@ fn confirm_pairing_via_gui_file(
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
+    let _ = std::fs::create_dir_all(data_dir);
     let req_path = data_dir.join("pending_pair.json");
     let dec_path = data_dir.join("pending_pair_decision.json");
     let _ = std::fs::remove_file(&dec_path);

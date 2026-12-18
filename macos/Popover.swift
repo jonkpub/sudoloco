@@ -24,6 +24,11 @@ struct PopoverState {
   var pendingPairPeer = ""
   var pendingPairFingerprint = ""
   var liftedPermission: PermissionKind?
+  var setupError = ""
+  var remoteSudoState: RemoteSudoState = .notInstalled
+  var remoteSudoCopiedFlash = false
+  var testAlertStatus = ""
+  var testSudoStatus = ""
 }
 
 struct PopoverCallbacks {
@@ -39,6 +44,10 @@ struct PopoverCallbacks {
   var onRequestAccess: ((NSRect?) -> Void)?
   var onRequestScreen: ((NSRect?) -> Void)?
   var onConfigure: (() -> Void)?
+  var onQuickStart: ((String, Bool) -> Void)?
+  var onCopyRemoteSudoCmd: (() -> Void)?
+  var onSendTestAlert: (() -> Void)?
+  var onTestSudo: (() -> Void)?
   var onAuthenticateBiometric: (() -> Void)?
   var onDecidePairing: ((Bool) -> Void)?
   var onRefresh: (() -> Void)?
@@ -541,6 +550,303 @@ private final class SetupStepCard: NSView {
   }
 }
 
+/// Inline 1-click onboarding card replacing the blocking first-run NSAlert.
+private final class WelcomeSetupCard: NSView {
+  private let cardBox = CardView()
+  private let quickStartButton = HoverPillButton(
+    title: "Quick Start (SudoLoco Cloud)", baseColor: SudoBrand.gold, cornerRadius: 9)
+  private let customToggleButton = NSButton(title: "Use custom domain…", target: nil, action: nil)
+  private let customSection = NSStackView()
+  private let domainField = NSTextField()
+  private let workerCheckbox = NSButton(
+    checkboxWithTitle: "Enable Worker Push", target: nil, action: nil)
+  private let errorLabel = NSTextField(wrappingLabelWithString: "")
+  private let connectButton = NSButton(title: "Connect", target: nil, action: nil)
+  private var customExpanded = false
+
+  var onQuickStart: ((String, Bool) -> Void)?
+  var onHeightChanged: (() -> Void)?
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    cardBox.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(cardBox)
+
+    let title = NSTextField(labelWithString: "Connect to SudoLoco")
+    title.font = .systemFont(ofSize: 14, weight: .semibold)
+    title.textColor = .labelColor
+    title.alignment = .center
+
+    let subtitle = NSTextField(
+      wrappingLabelWithString: "One click to start your encrypted Mac host and pair your iPhone.")
+    subtitle.font = .systemFont(ofSize: 11.5, weight: .regular)
+    subtitle.textColor = .secondaryLabelColor
+    subtitle.alignment = .center
+
+    quickStartButton.attributedTitle = NSAttributedString(
+      string: "Quick Start (SudoLoco Cloud)",
+      attributes: [
+        .foregroundColor: SudoBrand.espressoInk,
+        .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+      ])
+    quickStartButton.translatesAutoresizingMaskIntoConstraints = false
+    quickStartButton.target = self
+    quickStartButton.action = #selector(quickStartClicked)
+
+    customToggleButton.isBordered = false
+    customToggleButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+    customToggleButton.contentTintColor = .secondaryLabelColor
+    customToggleButton.target = self
+    customToggleButton.action = #selector(toggleCustomClicked)
+
+    domainField.placeholderString = "phone.example.com"
+    domainField.font = .systemFont(ofSize: 12)
+    domainField.isBezeled = true
+    domainField.bezelStyle = .roundedBezel
+    domainField.usesSingleLineMode = true
+    domainField.target = self
+    domainField.action = #selector(connectClicked)
+
+    workerCheckbox.controlSize = .small
+    workerCheckbox.state = .on
+    workerCheckbox.font = .systemFont(ofSize: 11.5)
+
+    errorLabel.font = .systemFont(ofSize: 11, weight: .medium)
+    errorLabel.textColor = .systemRed
+    errorLabel.alignment = .left
+    errorLabel.isHidden = true
+
+    connectButton.bezelStyle = .rounded
+    connectButton.controlSize = .small
+    connectButton.target = self
+    connectButton.action = #selector(connectClicked)
+
+    let connectRow = NSStackView(views: [workerCheckbox, NSView(), connectButton])
+    connectRow.orientation = .horizontal
+    connectRow.alignment = .centerY
+    connectRow.spacing = 6
+
+    customSection.orientation = .vertical
+    customSection.alignment = .leading
+    customSection.spacing = 7
+    customSection.addArrangedSubview(HairlineView())
+    customSection.addArrangedSubview(domainField)
+    customSection.addArrangedSubview(connectRow)
+    customSection.addArrangedSubview(errorLabel)
+    customSection.isHidden = true
+
+    let stack = NSStackView(views: [
+      title, subtitle, quickStartButton, customToggleButton, customSection,
+    ])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 8
+    stack.setCustomSpacing(10, after: subtitle)
+    stack.setCustomSpacing(6, after: quickStartButton)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    cardBox.addSubview(stack)
+
+    NSLayoutConstraint.activate([
+      cardBox.topAnchor.constraint(equalTo: topAnchor),
+      cardBox.bottomAnchor.constraint(equalTo: bottomAnchor),
+      cardBox.leadingAnchor.constraint(equalTo: leadingAnchor),
+      cardBox.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.topAnchor.constraint(equalTo: cardBox.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: cardBox.bottomAnchor, constant: -12),
+      stack.leadingAnchor.constraint(equalTo: cardBox.leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: cardBox.trailingAnchor, constant: -12),
+      title.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      subtitle.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      quickStartButton.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      quickStartButton.heightAnchor.constraint(equalToConstant: 32),
+      customSection.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      domainField.widthAnchor.constraint(equalTo: customSection.widthAnchor),
+      connectRow.widthAnchor.constraint(equalTo: customSection.widthAnchor),
+      errorLabel.widthAnchor.constraint(equalTo: customSection.widthAnchor),
+    ])
+    if let hairline = customSection.arrangedSubviews.first {
+      hairline.widthAnchor.constraint(equalTo: customSection.widthAnchor).isActive = true
+    }
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func setError(_ message: String) {
+    errorLabel.stringValue = message
+    let shouldHide = message.isEmpty
+    if errorLabel.isHidden != shouldHide {
+      errorLabel.isHidden = shouldHide
+      if !shouldHide && !customExpanded {
+        customExpanded = true
+        customSection.isHidden = false
+        customToggleButton.title = "Hide custom domain"
+      }
+      onHeightChanged?()
+    }
+  }
+
+  @objc private func quickStartClicked() {
+    setError("")
+    onQuickStart?("sudoloco-hub.newbpwn.workers.dev", true)
+  }
+
+  @objc private func toggleCustomClicked() {
+    customExpanded.toggle()
+    customSection.isHidden = !customExpanded
+    customToggleButton.title = customExpanded ? "Hide custom domain" : "Use custom domain…"
+    if customExpanded {
+      window?.makeFirstResponder(domainField)
+    }
+    onHeightChanged?()
+  }
+
+  @objc private func connectClicked() {
+    let cleaned = Settings.sanitize(domainField.stringValue)
+    domainField.stringValue = cleaned
+    guard Settings.valid(cleaned) else {
+      setError("Enter a valid hostname (e.g. phone.example.com).")
+      return
+    }
+    setError("")
+    onQuickStart?(cleaned, workerCheckbox.state == .on)
+  }
+}
+
+/// Compact inline card surfacing Remote sudo / PAM install or arming once paired.
+private final class RemoteSudoCard: NSView {
+  private let cardBox = NSView()
+  private let iconBox = NSView()
+  private let glyphView = NSImageView()
+  private let titleLabel = NSTextField(labelWithString: "Enable Remote sudo")
+  private let subtitleLabel = NSTextField(labelWithString: "Install system helper + PAM once.")
+  private let actionButton = HoverPillButton(
+    title: "Copy Setup Cmd", baseColor: SudoBrand.gold, cornerRadius: 12)
+  private var actionWidthConstraint: NSLayoutConstraint!
+  private var currentState: RemoteSudoState = .notInstalled
+
+  var onCopySetupCmd: (() -> Void)?
+  var onArmNow: (() -> Void)?
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+
+    cardBox.translatesAutoresizingMaskIntoConstraints = false
+    cardBox.wantsLayer = true
+    cardBox.layer?.cornerRadius = 12
+    cardBox.layer?.backgroundColor = SudoBrand.cardFill.cgColor
+    cardBox.layer?.borderWidth = 1
+    cardBox.layer?.borderColor = SudoBrand.cardRim.cgColor
+
+    iconBox.translatesAutoresizingMaskIntoConstraints = false
+    iconBox.wantsLayer = true
+    iconBox.layer?.cornerRadius = 9
+    iconBox.layer?.backgroundColor = SudoBrand.goldWash.cgColor
+    iconBox.layer?.borderWidth = 1
+    iconBox.layer?.borderColor = SudoBrand.gold.withAlphaComponent(0.32).cgColor
+    NSLayoutConstraint.activate([
+      iconBox.widthAnchor.constraint(equalToConstant: 34),
+      iconBox.heightAnchor.constraint(equalToConstant: 34),
+    ])
+
+    glyphView.translatesAutoresizingMaskIntoConstraints = false
+    let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    glyphView.image = NSImage(
+      systemSymbolName: "terminal.fill", accessibilityDescription: "Remote sudo")?
+      .withSymbolConfiguration(cfg)
+    glyphView.contentTintColor = SudoBrand.gold
+    iconBox.addSubview(glyphView)
+    NSLayoutConstraint.activate([
+      glyphView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
+      glyphView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+    ])
+
+    titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
+    titleLabel.textColor = SudoBrand.ivory
+    titleLabel.lineBreakMode = .byTruncatingTail
+
+    subtitleLabel.font = .systemFont(ofSize: 11, weight: .regular)
+    subtitleLabel.textColor = SudoBrand.ivoryMuted
+    subtitleLabel.lineBreakMode = .byTruncatingTail
+
+    let textStack = NSStackView(views: [titleLabel, subtitleLabel])
+    textStack.orientation = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 1
+
+    actionButton.translatesAutoresizingMaskIntoConstraints = false
+    actionButton.target = self
+    actionButton.action = #selector(actionClicked)
+    actionWidthConstraint = actionButton.widthAnchor.constraint(equalToConstant: 102)
+    NSLayoutConstraint.activate([
+      actionWidthConstraint,
+      actionButton.heightAnchor.constraint(equalToConstant: 24),
+    ])
+
+    let row = NSStackView(views: [iconBox, textStack, NSView(), actionButton])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 9
+    row.translatesAutoresizingMaskIntoConstraints = false
+    cardBox.addSubview(row)
+    addSubview(cardBox)
+
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 62),
+      cardBox.leadingAnchor.constraint(equalTo: leadingAnchor),
+      cardBox.trailingAnchor.constraint(equalTo: trailingAnchor),
+      cardBox.topAnchor.constraint(equalTo: topAnchor),
+      cardBox.bottomAnchor.constraint(equalTo: bottomAnchor),
+      row.leadingAnchor.constraint(equalTo: cardBox.leadingAnchor, constant: 10),
+      row.trailingAnchor.constraint(equalTo: cardBox.trailingAnchor, constant: -10),
+      row.centerYAnchor.constraint(equalTo: cardBox.centerYAnchor),
+    ])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func update(sudoState: RemoteSudoState, copiedFlash: Bool) {
+    currentState = sudoState
+    let buttonText: String
+    switch sudoState {
+    case .notInstalled:
+      titleLabel.stringValue = "Enable Remote sudo"
+      subtitleLabel.stringValue = "Install helper + PAM once."
+      buttonText = copiedFlash ? "Copied!" : "Copy Setup Cmd"
+      actionButton.baseColor = copiedFlash ? SudoBrand.grantedInk : SudoBrand.gold
+      actionWidthConstraint.constant = copiedFlash ? 66 : 104
+    case .helperInstalledNoPAM:
+      titleLabel.stringValue = "Enable Remote sudo"
+      subtitleLabel.stringValue = "Helper ready — enable PAM."
+      buttonText = copiedFlash ? "Copied!" : "Copy Setup Cmd"
+      actionButton.baseColor = copiedFlash ? SudoBrand.grantedInk : SudoBrand.gold
+      actionWidthConstraint.constant = copiedFlash ? 66 : 104
+    case .readyDisarmed:
+      titleLabel.stringValue = "Remote sudo Ready"
+      subtitleLabel.stringValue = "Arm to approve sudo on phone."
+      buttonText = "Arm Now"
+      actionButton.baseColor = SudoBrand.gold
+      actionWidthConstraint.constant = 72
+    case .armed:
+      buttonText = ""
+    }
+    actionButton.attributedTitle = NSAttributedString(
+      string: buttonText,
+      attributes: [
+        .foregroundColor: SudoBrand.espressoInk,
+        .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+      ])
+  }
+
+  @objc private func actionClicked() {
+    if currentState == .readyDisarmed {
+      onArmNow?()
+    } else {
+      onCopySetupCmd?()
+    }
+  }
+}
+
 final class PopoverViewController: NSViewController {
   var callbacks = PopoverCallbacks()
   private var state = PopoverState()
@@ -589,12 +895,16 @@ final class PopoverViewController: NSViewController {
   // Inline macOS Setup Notification Cards (disappear with green check + slide away when granted)
   private let accessSetupCard = SetupStepCard(kind: .accessibility)
   private let screenSetupCard = SetupStepCard(kind: .screenRecording)
+  private let remoteSudoCard = RemoteSudoCard()
 
   // Controls card
   private let controlsCard = CardView()
   private let forwardSwitch = NSSwitch()
   private let screenshotPopup = NSPopUpButton()
   private let shellSwitch = NSSwitch()
+  private let testAlertButton = NSButton(title: "Send Test Alert", target: nil, action: nil)
+  private let testSudoButton = NSButton(title: "Test sudo", target: nil, action: nil)
+  private let verifyStatusLabel = NSTextField(labelWithString: "")
 
   // Biometrics card (shown only on hardware with Touch ID / biometrics)
   private let biometricCard = CardView()
@@ -603,7 +913,8 @@ final class PopoverViewController: NSViewController {
     labelWithString: "Touch ID to authenticate node changes or approve access")
   private let biometricButton = NSButton(title: "Verify with Touch ID…", target: nil, action: nil)
 
-  // Offline card
+  // Welcome Setup & Offline cards
+  private let welcomeSetupCard = WelcomeSetupCard()
   private let offlineCard = CardView()
   private let setupButton = NSButton(title: "Set Up PWA…", target: nil, action: nil)
 
@@ -642,6 +953,7 @@ final class PopoverViewController: NSViewController {
     buildQRCard()
     buildControlsCard()
     buildBiometricCard()
+    buildWelcomeSetupCard()
     buildOfflineCard()
     rootStack.addArrangedSubview(HairlineView())
     buildFooter()
@@ -773,8 +1085,12 @@ final class PopoverViewController: NSViewController {
     }
     accessSetupCard.isHidden = true
     screenSetupCard.isHidden = true
+    remoteSudoCard.isHidden = true
+    remoteSudoCard.onCopySetupCmd = { [weak self] in self?.callbacks.onCopyRemoteSudoCmd?() }
+    remoteSudoCard.onArmNow = { [weak self] in self?.callbacks.onToggleArmed?(true) }
     rootStack.addArrangedSubview(accessSetupCard)
     rootStack.addArrangedSubview(screenSetupCard)
+    rootStack.addArrangedSubview(remoteSudoCard)
   }
 
   private func buildPairConfirmCard() {
@@ -937,11 +1253,39 @@ final class PopoverViewController: NSViewController {
     let r3 = makeControlRow(label: "Quick Shell", control: shellSwitch)
     let sep1 = HairlineView()
     let sep2 = HairlineView()
+    let sep3 = HairlineView()
 
-    let stack = NSStackView(views: [r1, sep1, r2, sep2, r3])
+    testAlertButton.bezelStyle = .rounded
+    testAlertButton.controlSize = .small
+    testAlertButton.image = NSImage(
+      systemSymbolName: "bell.badge", accessibilityDescription: "Send Test Alert")
+    testAlertButton.imagePosition = .imageLeading
+    testAlertButton.target = self
+    testAlertButton.action = #selector(testAlertClicked)
+
+    testSudoButton.bezelStyle = .rounded
+    testSudoButton.controlSize = .small
+    testSudoButton.image = NSImage(
+      systemSymbolName: "terminal", accessibilityDescription: "Test sudo")
+    testSudoButton.imagePosition = .imageLeading
+    testSudoButton.target = self
+    testSudoButton.action = #selector(testSudoClicked)
+
+    let verifyRow = NSStackView(views: [testAlertButton, testSudoButton])
+    verifyRow.orientation = .horizontal
+    verifyRow.distribution = .fillEqually
+    verifyRow.spacing = 6
+
+    verifyStatusLabel.font = .systemFont(ofSize: 11, weight: .medium)
+    verifyStatusLabel.textColor = .secondaryLabelColor
+    verifyStatusLabel.alignment = .center
+    verifyStatusLabel.isHidden = true
+
+    let stack = NSStackView(views: [r1, sep1, r2, sep2, r3, sep3, verifyRow, verifyStatusLabel])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 8
+    stack.setCustomSpacing(5, after: verifyRow)
     stack.translatesAutoresizingMaskIntoConstraints = false
     controlsCard.addSubview(stack)
 
@@ -955,6 +1299,9 @@ final class PopoverViewController: NSViewController {
       r3.widthAnchor.constraint(equalTo: stack.widthAnchor),
       sep1.widthAnchor.constraint(equalTo: stack.widthAnchor),
       sep2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      sep3.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      verifyRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      verifyStatusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
     ])
 
     rootStack.addArrangedSubview(controlsCard)
@@ -1015,6 +1362,17 @@ final class PopoverViewController: NSViewController {
     ])
 
     rootStack.addArrangedSubview(biometricCard)
+  }
+
+  private func buildWelcomeSetupCard() {
+    welcomeSetupCard.onQuickStart = { [weak self] domain, worker in
+      self?.callbacks.onQuickStart?(domain, worker)
+    }
+    welcomeSetupCard.onHeightChanged = { [weak self] in
+      self?.updatePreferredContentSize(animated: true)
+    }
+    welcomeSetupCard.isHidden = true
+    rootStack.addArrangedSubview(welcomeSetupCard)
   }
 
   private func buildOfflineCard() {
@@ -1108,10 +1466,20 @@ final class PopoverViewController: NSViewController {
     headerIcon.image = Icons.sombrero(armed: state.armed)
     headerSubtitle.stringValue =
       !state.running
-      ? "Host Offline"
+      ? (state.needsSetup ? "First-Time Setup" : "Host Offline")
       : (state.workerURL.isEmpty ? "Direct P2P · Connected" : "iroh P2P · Connected")
-    headerStateLabel.stringValue =
-      !state.running ? "Offline" : (state.armed ? "Running" : "Disarmed")
+    if !state.running {
+      headerStateLabel.stringValue = state.needsSetup ? "Setup" : "Offline"
+    } else {
+      switch state.remoteSudoState {
+      case .notInstalled, .helperInstalledNoPAM:
+        headerStateLabel.stringValue = "Desktop"
+      case .readyDisarmed:
+        headerStateLabel.stringValue = "Disarmed"
+      case .armed:
+        headerStateLabel.stringValue = "Armed"
+      }
+    }
     headerStateLabel.textColor = state.running ? .labelColor : .secondaryLabelColor
     armedSwitch.state = (state.running && state.armed) ? .on : .off
     armedSwitch.isEnabled = state.running
@@ -1179,7 +1547,11 @@ final class PopoverViewController: NSViewController {
     qrCard.isHidden = !showQRNow
     controlsCard.isHidden = !(state.running && !showQRNow && !hasPendingConfirm)
     biometricCard.isHidden = !(state.running && !showQRNow && !hasPendingConfirm && state.biometricAvailable)
-    offlineCard.isHidden = state.running
+    welcomeSetupCard.isHidden = !(!state.running && state.needsSetup)
+    if !welcomeSetupCard.isHidden {
+      welcomeSetupCard.setError(state.setupError)
+    }
+    offlineCard.isHidden = state.running || state.needsSetup
     setupButton.isHidden = !state.needsSetup
 
     if !biometricCard.isHidden {
@@ -1224,7 +1596,7 @@ final class PopoverViewController: NSViewController {
       }
     }
     if !screenSetupCard.animatingOut {
-      let showScreen = state.running && !state.screenTrusted
+      let showScreen = state.running && !state.peers.isEmpty && !state.screenTrusted
       let liftedScreen = state.liftedPermission == .screenRecording
       if showScreen {
         if !liftedScreen && !screenSetupCard.isLifted {
@@ -1235,6 +1607,14 @@ final class PopoverViewController: NSViewController {
         screenSetupCard.isHidden = true
       }
     }
+    let showRemoteSudo =
+      state.running && !state.peers.isEmpty && !hasPendingConfirm && !showQRNow
+      && state.remoteSudoState != .armed
+    remoteSudoCard.isHidden = !showRemoteSudo
+    if showRemoteSudo {
+      remoteSudoCard.update(
+        sudoState: state.remoteSudoState, copiedFlash: state.remoteSudoCopiedFlash)
+    }
 
     // Controls
     forwardSwitch.state = state.forwarding ? .on : .off
@@ -1244,6 +1624,13 @@ final class PopoverViewController: NSViewController {
     default: screenshotPopup.selectItem(at: 0)
     }
     shellSwitch.state = state.allowShell ? .on : .off
+    testAlertButton.title = state.testAlertStatus.isEmpty ? "Send Test Alert" : state.testAlertStatus
+    let shortSudoStatus = state.testSudoStatus == "Testing…" || state.testSudoStatus == "✓ Approved!"
+    testSudoButton.title = shortSudoStatus ? state.testSudoStatus : "Test sudo"
+    testSudoButton.isEnabled = state.testSudoStatus != "Testing…"
+    let longSudoStatus = !state.testSudoStatus.isEmpty && !shortSudoStatus
+    verifyStatusLabel.stringValue = longSudoStatus ? state.testSudoStatus : ""
+    verifyStatusLabel.isHidden = !longSudoStatus
 
     // Footer
     pairRow.isHidden = !state.running
@@ -1321,6 +1708,8 @@ final class PopoverViewController: NSViewController {
     return win.convertToScreen(target.convert(target.bounds, to: nil))
   }
   @objc private func configureClicked() { callbacks.onConfigure?() }
+  @objc private func testAlertClicked() { callbacks.onSendTestAlert?() }
+  @objc private func testSudoClicked() { callbacks.onTestSudo?() }
   @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
   @objc private func pairApproveClicked() { animatePairingDecision(approved: true) }
   @objc private func pairDenyClicked() { animatePairingDecision(approved: false) }

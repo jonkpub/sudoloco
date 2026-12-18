@@ -40,6 +40,18 @@ struct Settings: Codable {
   var domain: String
   var worker: String
   var hostname: String
+  static func sanitize(_ raw: String) -> String {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s.hasPrefix("https://") {
+      s = String(s.dropFirst("https://".count))
+    } else if s.hasPrefix("http://") {
+      s = String(s.dropFirst("http://".count))
+    }
+    while s.hasSuffix("/") {
+      s.removeLast()
+    }
+    return s
+  }
   static func valid(_ domain: String) -> Bool {
     domain.utf8.count <= 253 && domain.contains(".")
       && domain.split(separator: ".", omittingEmptySubsequences: false).allSatisfy {
@@ -64,8 +76,30 @@ struct Settings: Codable {
   }
 }
 
+enum RemoteSudoState: Equatable {
+  case notInstalled
+  case helperInstalledNoPAM
+  case readyDisarmed
+  case armed
+}
+
 enum Failure: Error { case invalid, unavailable }
 final class HostSession {
+  static func detectRemoteSudoState(running: Bool, disarmed: Bool) -> RemoteSudoState {
+    let helperInstalled = systemMode && files.fileExists(atPath: service)
+    guard helperInstalled else { return .notInstalled }
+
+    let pamPaths = ["/etc/pam.d/sudo_local", "/etc/pam.d/sudo"]
+    let pamEnabled = pamPaths.contains { path in
+      guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+      return content.components(separatedBy: .newlines).contains { rawLine in
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        return !line.isEmpty && !line.hasPrefix("#") && line.contains("pam_sudoloco.so")
+      }
+    }
+    guard pamEnabled else { return .helperInstalledNoPAM }
+    return (running && !disarmed) ? .armed : .readyDisarmed
+  }
   var daemon: Process?
   var agent: Process?
   var pipe: Pipe?

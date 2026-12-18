@@ -29,6 +29,12 @@ BarWidget {
   property bool demoPreview: false
   property bool daemonRunning: false
   property bool agentRunning: false
+  property bool pamWired: false
+  property bool grimAvailable: false
+  property bool notifySendAvailable: false
+  property string pendingPairPeer: ""
+  property string pendingPairFingerprint: ""
+  property bool testNotifySent: false
   property string permissionNote: ""
   property string pairingUrl: ""
   property string qrImagePath: ""
@@ -128,6 +134,22 @@ BarWidget {
     root.demoPreview = data.demo_preview === true
     root.daemonRunning = data.daemon_running === true
     root.agentRunning = data.agent_running === true
+    root.pamWired = data.pam_wired === true
+    root.grimAvailable = data.grim_available === true
+    root.notifySendAvailable = data.notify_send_available === true
+    if (data.pending_pair && typeof data.pending_pair === "object" && typeof data.pending_pair.fingerprint === "string") {
+      var fp = sanitizePlainText(data.pending_pair.fingerprint, 128).replace(/[^0-9a-fA-F]/g, "")
+      if (fp.length >= 16) {
+        root.pendingPairPeer = sanitizePlainText(data.pending_pair.peer_node_id || "", 96).replace(/[^a-zA-Z0-9_-]/g, "")
+        root.pendingPairFingerprint = fp
+      } else {
+        root.pendingPairPeer = ""
+        root.pendingPairFingerprint = ""
+      }
+    } else {
+      root.pendingPairPeer = ""
+      root.pendingPairFingerprint = ""
+    }
     root.permissionNote = sanitizePlainText(data.permission_note || "", 120)
 
     if (isValidPairingUrl(data.pairing_url)) {
@@ -218,6 +240,30 @@ BarWidget {
     copyProc.running = true
   }
 
+  function startAgent() {
+    if (actionProc.running) return
+    root.busyAction = true
+    root.statusError = ""
+    actionProc.command = [root.helperPath, "start-agent"]
+    actionProc.running = true
+  }
+
+  function sendTestNotification() {
+    if (!root.notifySendAvailable || notifyProc.running) return
+    notifyProc.command = [root.helperPath, "test-notify"]
+    notifyProc.running = true
+  }
+
+  function decidePendingPair(approved) {
+    if (pairDecisionProc.running) return
+    var fp = String(root.pendingPairFingerprint || "").replace(/[^0-9a-fA-F]/g, "")
+    if (fp.length < 16 || fp.length > 128) return
+    root.busyAction = true
+    root.statusError = ""
+    pairDecisionProc.command = [root.helperPath, "pair-decision", approved ? "approve" : "deny", fp]
+    pairDecisionProc.running = true
+  }
+
   Component.onCompleted: root.refreshStatus()
   onPopupOpenChanged: {
     if (popupOpen) root.refreshStatus()
@@ -238,6 +284,23 @@ BarWidget {
     repeat: false
     running: false
     onTriggered: root.biometricStatus = ""
+  }
+
+  Timer {
+    id: notifyResetTimer
+    interval: 2200
+    repeat: false
+    running: false
+    onTriggered: root.testNotifySent = false
+  }
+
+  // Polls only while popup is open and awaiting pairing or confirmation; zero idle timers when closed.
+  Timer {
+    id: pairingPollTimer
+    interval: 1000
+    repeat: true
+    running: root.popupOpen && (root.pairedPeers.length === 0 || root.pendingPairFingerprint !== "")
+    onTriggered: root.refreshStatus()
   }
 
   Process {
@@ -301,6 +364,32 @@ BarWidget {
       root.busyVerify = false
       root.biometricStatus = exitCode === 0 ? strings.t("bio.verified") : strings.t("bio.failed")
       bioResetTimer.restart()
+    }
+  }
+
+  Process {
+    id: notifyProc
+    stdout: StdioCollector { id: notifyOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      if (exitCode === 0) {
+        root.testNotifySent = true
+        notifyResetTimer.restart()
+      }
+    }
+  }
+
+  Process {
+    id: pairDecisionProc
+    stdout: StdioCollector { id: pairDecisionOut; waitForEnd: true }
+    onExited: function(exitCode) {
+      root.busyAction = false
+      if (exitCode === 0) {
+        root.pendingPairPeer = ""
+        root.pendingPairFingerprint = ""
+        root.refreshStatus()
+      } else {
+        root.statusError = strings.t("error.helper")
+      }
     }
   }
 

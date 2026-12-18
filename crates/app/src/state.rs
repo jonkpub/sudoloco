@@ -659,6 +659,7 @@ pub struct App {
     pub discovered_apps: Vec<String>,
     pub push_subscribed: bool,
     pub push_busy: bool,
+    pub notification_status: String,
     pub skip_alerts: bool,
     pub passkey_enrolled: bool,
     /// The Prefs tab's active sub-screen (the list, or one of its six panes).
@@ -983,6 +984,7 @@ pub fn sample() -> App {
         ],
         push_subscribed: true,
         push_busy: false,
+        notification_status: "granted".into(),
         skip_alerts: false,
         passkey_enrolled: true,
         prefs_pane: PrefsPane::List,
@@ -1158,6 +1160,7 @@ impl App {
         s.remote_armed = false;
         s.push_subscribed = false;
         s.push_busy = false;
+        s.notification_status = "default".into();
         s.passkey_enrolled = false;
         s
     }
@@ -1177,12 +1180,14 @@ impl App {
         let on_push = Closure::<dyn Fn(bool)>::new(move |enabled: bool| {
             push_app.update(move |app, tx| {
                 app.push_subscribed = enabled;
+                app.notification_status = crate::bridge::notification_status();
                 tx.instant();
             });
         });
         crate::bridge::watch_push(on_push.as_ref().unchecked_ref());
         on_push.forget(); // The push watcher lives for this app's lifetime.
         s.pwa_installed = crate::bridge::is_standalone_pwa();
+        s.notification_status = crate::bridge::notification_status();
         #[derive(serde::Deserialize)]
         struct Saved { node: String, name: String }
         let hosts = crate::bridge::paired_hosts().ok()
@@ -1743,11 +1748,31 @@ impl App {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             self.pwa_installed = crate::bridge::is_standalone_pwa();
+            self.notification_status = crate::bridge::notification_status();
         }
         if self.in_pwa_pair_stage() {
             self.show_toast("Installed PWA detected — scan QR again for direct iroh auth");
         } else {
             self.show_toast("Browser tab detected — Add to Home Screen for Push & Badges");
+        }
+    }
+
+    /// Re-check browser notification permission status and report readiness.
+    pub fn refresh_notification_status(&mut self) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        {
+            self.pwa_installed = crate::bridge::is_standalone_pwa();
+            self.notification_status = crate::bridge::notification_status();
+        }
+        match self.notification_status.as_str() {
+            "denied" => self.show_toast(
+                "Notifications are blocked. Open iOS Settings → Notifications → SudoLoco → Allow Notifications.",
+            ),
+            "needs-homescreen" => self.show_toast(
+                "Add SudoLoco to your Home Screen (Share ↑ → Add to Home Screen) to receive push alerts.",
+            ),
+            "granted" => self.show_toast("Notifications allowed — tap Enable Notifications to subscribe"),
+            _ => self.show_toast("Ready to enable notifications"),
         }
     }
 
@@ -1994,7 +2019,7 @@ impl App {
                     urgency: 1,
                     priority,
                     timestamp: ts,
-                    read: false,
+                    read: true,
                 },
                 request_id: None,
             };
@@ -2063,16 +2088,28 @@ impl App {
             wasm_bindgen_futures::spawn_local(async move {
                 let status = crate::bridge::notification_status();
                 if status == "needs-homescreen" {
-                    handle.update(|s, tx| {
+                    handle.update(move |s, tx| {
+                        s.notification_status = status;
                         s.push_busy = false;
-                        s.show_toast("iPhone: Share -> Add to Home Screen first for Web Push & badges");
+                        s.show_toast("Add SudoLoco to your Home Screen (Share ↑ → Add to Home Screen) to receive push alerts.");
+                        tx.instant();
+                    });
+                    return;
+                }
+                if status == "denied" {
+                    handle.update(move |s, tx| {
+                        s.notification_status = status;
+                        s.push_busy = false;
+                        s.show_toast("Notifications are blocked. Open iOS Settings → Notifications → SudoLoco → Allow Notifications.");
                         tx.instant();
                     });
                     return;
                 }
                 match crate::bridge::push_subscribe().await {
                     Ok(_endpoint) => {
+                        let next_status = crate::bridge::notification_status();
                         handle.update(move |s, tx| {
+                            s.notification_status = next_status;
                             s.push_busy = false;
                             s.push_subscribed = true;
                             s.sync_app_badge();
@@ -2089,7 +2126,9 @@ impl App {
                         });
                     }
                     Err(e) => {
+                        let next_status = crate::bridge::notification_status();
                         handle.update(move |s, tx| {
+                            s.notification_status = next_status;
                             s.push_busy = false;
                             s.show_toast(format!("Push setup failed: {e}"));
                             tx.instant();
@@ -2099,6 +2138,7 @@ impl App {
             });
             return;
         }
+        self.notification_status = "granted".into();
         self.push_subscribed = true;
         self.push_busy = false;
         self.sync_app_badge();

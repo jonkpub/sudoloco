@@ -663,46 +663,90 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
 
     // Step 1: Browser Tab -> Add to Home Screen (only shown until installed).
     if !s.in_pwa_pair_stage() {
-        let step = col()
-            .key("install-pwa-guide")
-            .w_full()
-            .gap(9.).items_center()
-            .child(
-                text("Add sudoloco to Home Screen")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .align(rune::Align::Center).wrap(),
-            )
-            .child(
-                text("Tap Share (↑) → Add to Home Screen in Safari to enable Face ID and push badges.")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .align(rune::Align::Center).wrap(),
-            )
-            .child(
-                Button::new("I've Added It · Continue")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .expanded(true)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.refresh_pwa_status();
-                        tx.instant();
-                    })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("pwa-recheck-btn"),
-            )
-            .child(
-                Button::new("Continue in Browser")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .expanded(true)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.continue_in_browser();
-                        tx.instant();
-                    })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("browser-continue-btn"),
-            );
+        let step = if s.pairing.is_some() {
+            col()
+                .key("install-pwa-guide")
+                .w_full()
+                .gap(9.).items_center()
+                .child(
+                    text("Pairing Link Ready")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .align(rune::Align::Center).wrap(),
+                )
+                .child(
+                    text("We received your Mac's pairing link. You can Add to Home Screen afterwards for push alerts.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .align(rune::Align::Center).wrap(),
+                )
+                .child(
+                    Button::new("Pairing Link Ready · Continue with Face ID")
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .icon(&FACE_ID)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.continue_in_browser();
+                            tx.instant();
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("browser-continue-btn"),
+                )
+                .child(
+                    Button::new("I've Added It · Continue")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.refresh_pwa_status();
+                            tx.instant();
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("pwa-recheck-btn"),
+                )
+        } else {
+            col()
+                .key("install-pwa-guide")
+                .w_full()
+                .gap(9.).items_center()
+                .child(
+                    text("Add sudoloco to Home Screen")
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .align(rune::Align::Center).wrap(),
+                )
+                .child(
+                    text("Tap Share (↑) → Add to Home Screen in Safari to enable Face ID and push badges.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .align(rune::Align::Center).wrap(),
+                )
+                .child(
+                    Button::new("I've Added It · Continue")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.refresh_pwa_status();
+                            tx.instant();
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("pwa-recheck-btn"),
+                )
+                .child(
+                    Button::new("Continue in Browser")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.continue_in_browser();
+                            tx.instant();
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("browser-continue-btn"),
+                )
+        };
         return body.child(card(step, k));
     }
 
@@ -865,7 +909,29 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             "Enable Notifications"
         };
         let push_disabled = s.push_busy || waiting_host;
-        let step = col()
+        let skip_btn = |primary: bool| {
+            let btn = Button::new("Continue without alerts")
+                .variant(if primary { ButtonVariant::Contrast } else { ButtonVariant::GhostMuted })
+                .control_size(if primary { ControlSize::Regular } else { ControlSize::Small })
+                .disabled(s.push_busy)
+                .expanded(primary)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.skip_alerts = true;
+                    s.toast = None;
+                    drop(s.pair_sheet.close());
+                    tx.haptic(rune::Haptic::Selection);
+                    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+                    crate::bridge::selection_tick();
+                    tx.animated();
+                })
+                .build(k);
+            if primary {
+                btn.h(46.).radius(15.).w_full().max_w(294.).self_center().key("skip-alerts-btn")
+            } else {
+                btn.key("skip-alerts-btn")
+            }
+        };
+        let mut step = col()
             .key("enable-alerts-step")
             .w_full()
             .gap(9.).items_center()
@@ -874,48 +940,79 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base)
                     .align(rune::Align::Center).wrap(),
-            )
-            .child(
-                text("Get instant blind push wakes and Home Screen badges whenever a host needs your approval.")
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .align(rune::Align::Center).wrap(),
-            )
-            .child(
-                Button::new(push_label)
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .disabled(push_disabled)
-                    .expanded(true)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        if s.push_busy { return; }
-                        s.enable_push_notifications();
-                        if !s.pair_sheet.is_open() {
-                            tx.haptic(rune::Haptic::Selection);
-                            tx.animated();
-                        } else {
-                            tx.instant();
-                        }
-                    })
-                    .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
-                    .key("enable-push-btn"),
-            )
-            .child(
-                Button::new("Continue without alerts")
-                    .variant(ButtonVariant::GhostMuted)
-                    .disabled(s.push_busy)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        s.skip_alerts = true;
-                        s.toast = None;
-                        drop(s.pair_sheet.close());
-                        tx.haptic(rune::Haptic::Selection);
-                        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
-                        crate::bridge::selection_tick();
-                        tx.animated();
-                    })
-                    .build(k)
-                    .key("skip-alerts-btn"),
             );
+        if s.notification_status == "denied" {
+            step = step
+                .child(
+                    Callout::warning()
+                        .title("Notifications blocked")
+                        .description("Notifications are blocked. Open iOS Settings → Notifications → SudoLoco → Allow Notifications.")
+                        .build(k)
+                        .key("push-denied-callout"),
+                )
+                .child(
+                    Button::new("Re-check")
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.refresh_notification_status();
+                            tx.instant();
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("push-recheck-btn"),
+                )
+                .child(skip_btn(false));
+        } else if s.notification_status == "needs-homescreen" {
+            step = step
+                .child(
+                    Callout::warning()
+                        .title("Add to Home Screen")
+                        .description("Add SudoLoco to your Home Screen (Share ↑ → Add to Home Screen) to receive push alerts.")
+                        .build(k)
+                        .key("push-homescreen-callout"),
+                )
+                .child(skip_btn(true))
+                .child(
+                    Button::new("Re-check")
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            s.refresh_notification_status();
+                            tx.instant();
+                        })
+                        .build(k)
+                        .key("push-recheck-btn"),
+                );
+        } else {
+            step = step
+                .child(
+                    text("Get instant blind push wakes and Home Screen badges whenever a host needs your approval.")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .align(rune::Align::Center).wrap(),
+                )
+                .child(
+                    Button::new(push_label)
+                        .variant(ButtonVariant::Contrast)
+                        .control_size(ControlSize::Regular)
+                        .disabled(push_disabled)
+                        .expanded(true)
+                        .on_press(|s: &mut App, tx: &mut Tx| {
+                            if s.push_busy { return; }
+                            s.enable_push_notifications();
+                            if !s.pair_sheet.is_open() {
+                                tx.haptic(rune::Haptic::Selection);
+                                tx.animated();
+                            } else {
+                                tx.instant();
+                            }
+                        })
+                        .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
+                        .key("enable-push-btn"),
+                )
+                .child(skip_btn(false));
+        }
         return body.child(card(step, k));
     }
 
@@ -1151,21 +1248,42 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
     if let Some(activity) = agent_activity { body = body.child(activity); }
 
     if s.feed_filter == FeedFilter::All && !has_requests && s.feed.is_empty() {
-        body = body.child(
-            col()
-                .key("all-quiet")
-                .w_full()
-                .py(30.0)
-                .gap(8.0)
-                .center()
-                .child(icon(&ic::SHIELD, 22.0).color(k.c.icon_faint))
-                .child(text("No recent activity").font(k.ty.ui_medium).color(k.c.text_muted))
-                .child(
-                    text("Requests and desktop notifications will appear here.")
-                        .font(k.ty.small)
-                        .color(k.c.text_faint),
-                ),
-        );
+        let mut quiet = col()
+            .key("all-quiet")
+            .w_full()
+            .py(30.0)
+            .gap(8.0)
+            .center()
+            .child(icon(&ic::SHIELD, 22.0).color(k.c.icon_faint))
+            .child(text("No recent activity").font(k.ty.ui_medium).color(k.c.text_muted))
+            .child(
+                text("Requests and desktop notifications will appear here.")
+                    .font(k.ty.small)
+                    .color(k.c.text_faint),
+            );
+        if s.hosts.is_empty() {
+            quiet = quiet.child(
+                Button::new("Pair a computer")
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Regular)
+                    .icon(&QR_ICON)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        let detent = if s.in_pwa_pair_stage() {
+                            rune_kit::SheetDetent::Medium
+                        } else {
+                            rune_kit::SheetDetent::Large
+                        };
+                        drop(s.pair_sheet.open_at(detent));
+                        tx.animated();
+                    })
+                    .build(k)
+                    .h(46.)
+                    .radius(15.)
+                    .px(20.)
+                    .key("empty-feed-pair-btn"),
+            );
+        }
+        body = body.child(quiet);
     }
 
     // Phase 4: paused psychoscript VM gates, collapsed behind one disclosure row.
@@ -1841,7 +1959,19 @@ fn live_peek_body(s: &App, k: &rune_kit::Kit, reduced: bool, space: [f32;2]) -> 
         tx.live_only();
     });
     let mut body = col().w_full().grow(1.0).shrink().gap(14.0).child(frame);
-    if let Some(reason) = &s.stream.blocked_reason {
+    let peek_off = s.peek_secondary.is_none() && s.rules.screenshot_mode == ScreenshotMode::Off;
+    if peek_off {
+        body = body.child(
+            text(format!(
+                "Live Peek is off on {}. Click the SudoLoco icon in your Mac menu bar and enable Live Peek.",
+                s.host.hostname
+            ))
+            .key("live-peek-blocked")
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap(),
+        );
+    } else if let Some(reason) = &s.stream.blocked_reason {
         body = body.child(text(reason.clone()).key("live-peek-blocked").font(k.ty.ui).color(k.c.text_base).wrap());
     }
     if s.view_only || s.peek_secondary.is_some() {
@@ -1910,6 +2040,23 @@ fn live_frame_art(k: &rune_kit::Kit) -> El {
 /// The sheet's footer: Stop, and the Remote Input opt-in (off by default).
 fn live_peek_footer(s: &App, k: &rune_kit::Kit) -> El {
     if !s.stream.active {
+        let peek_off = s.peek_secondary.is_none() && s.rules.screenshot_mode == ScreenshotMode::Off;
+        if peek_off {
+            return Button::new("Close")
+                .variant(ButtonVariant::Neutral)
+                .expanded(true)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.stop_live_peek();
+                    tx.instant();
+                })
+                .build(k)
+                .h(48.)
+                .radius(15.)
+                .w_full()
+                .max_w(288.)
+                .self_center()
+                .key("peek-close-btn");
+        }
         let label = if s.stream.blocked_reason.is_some() { "Retry" } else { "Start Live Peek" };
         return Button::new(label).variant(ButtonVariant::Submit).expanded(true)
             .on_press(|s: &mut App, tx: &mut Tx| { s.start_live_peek(); tx.instant(); })
@@ -2014,7 +2161,7 @@ static CHAT: Icon = Icon { name:"inbox-chat", view:24.0, body:r#"<path fill="cur
 
 fn app_icon(s: &App, app: &str, host: &str, request: bool) -> El {
     let tile = el().size(32.0,32.0).radius(8.5).clip_rounded(8.5).center();
-    if request {
+    if request || app.eq_ignore_ascii_case("sudoloco") {
         return tile.pixels_fit(brand_icon().pixels(), rune::SurfaceFit::Fill);
     }
     if let Some(img) = s.inbox.icons.get(&(host.to_owned(), app.to_owned())) {
@@ -2119,6 +2266,52 @@ fn feed_row(s: &App, r: &state::FeedRow, k: &rune_kit::Kit) -> El {
     }
     if open && !request && !welcome && s.selected_source(&n.host_id) {
         content = content.child(col().pt(8.0).child(rule_picker(s, &n.app_name, k)));
+    }
+    if welcome {
+        if n.id.starts_with("welcome-next-") {
+            let quick_shell = Button::new("Quick Shell")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .icon(&TERMINAL_ICON)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.open_quick_shell(ShellTarget::HostIroh);
+                    tx.instant();
+                })
+                .build(k)
+                .h(36.)
+                .radius(10.)
+                .key("welcome-quick-shell");
+            let live_peek = Button::new("Live Peek")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .icon(&marks::EYES)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    s.open_live_peek();
+                    tx.instant();
+                })
+                .build(k)
+                .h(36.)
+                .radius(10.)
+                .key("welcome-live-peek");
+            content = content.child(
+                row().w_full().pt(6.0).gap(8.0).wrap().child(quick_shell).child(live_peek),
+            );
+        } else if n.id.starts_with("welcome-intro-") && !s.push_subscribed {
+            let enable_alerts = Button::new(if s.push_busy { "Enabling…" } else { "Enable Alerts" })
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .disabled(s.push_busy)
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    if s.push_busy { return; }
+                    s.enable_push_notifications();
+                    tx.instant();
+                })
+                .build(k)
+                .h(36.)
+                .radius(10.)
+                .key("welcome-enable-alerts");
+            content = content.child(row().w_full().pt(6.0).child(enable_alerts));
+        }
     }
     let action = |id: &str, label: &str, op| {
         let target = key.clone();
@@ -2935,9 +3128,43 @@ fn prefs_notifications(s: &App, k: &rune_kit::Kit) -> El {
         .build(k).h(44.).radius(14.)
         .grow(1.0)
         .key("settings-push-test");
-    let push = col()
+    let mut push = col()
         .w_full()
-        .gap(10.0)
+        .gap(10.0);
+    if s.notification_status == "denied" {
+        push = push
+            .child(
+                Callout::warning()
+                    .title("Notifications blocked")
+                    .description("Notifications are blocked. Open iOS Settings → Notifications → SudoLoco → Allow Notifications.")
+                    .build(k)
+                    .key("settings-push-denied-callout"),
+            )
+            .child(
+                Button::new("Re-check")
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Regular)
+                    .expanded(true)
+                    .on_press(|s: &mut App, tx: &mut Tx| {
+                        s.refresh_notification_status();
+                        tx.instant();
+                    })
+                    .build(k)
+                    .h(44.)
+                    .radius(14.)
+                    .w_full()
+                    .key("settings-push-recheck"),
+            );
+    } else if s.notification_status == "needs-homescreen" {
+        push = push.child(
+            Callout::warning()
+                .title("Add to Home Screen")
+                .description("Add SudoLoco to your Home Screen (Share ↑ → Add to Home Screen) to receive push alerts.")
+                .build(k)
+                .key("settings-push-homescreen-callout"),
+        );
+    }
+    let push = push
         .child(
             row()
                 .w_full()
