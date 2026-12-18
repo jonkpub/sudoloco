@@ -70,10 +70,13 @@ fi
 
 echo "==> sudo-touch-v2 installer (dry_run=${dry_run}, prefix=${prefix}, user=${target_user}, deadbolt=${with_deadbolt})"
 
-if [[ -e "$prefix/sudoloco" || -L "$prefix/sudoloco" ]] && [[ $(readlink "$prefix/sudoloco") != sudo-touchd ]]; then
-    echo "Refusing to replace existing $prefix/sudoloco" >&2
-    exit 1
-fi
+for alias in sudoloco loco; do
+    existing=$(readlink "$prefix/$alias" 2>/dev/null || true)
+    if [[ -e "$prefix/$alias" || -L "$prefix/$alias" ]] && [[ "$existing" != sudo-touchd ]]; then
+        echo "Refusing to replace existing $prefix/$alias" >&2
+        exit 1
+    fi
+done
 
 echo "==> 1/5 Building release binaries"
 if $dry_run; then
@@ -89,9 +92,11 @@ echo "==> 2/5 Installing binaries to ${prefix}"
 run_step "sudo install -d -m 0755 \"${prefix}\""
 run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touch-pam\" \"${prefix}/sudo-touch-pam\""
 run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touchd\" \"${prefix}/sudo-touchd\""
-if [[ ! -L "$prefix/sudoloco" ]]; then
-    run_step "sudo ln -sT sudo-touchd \"$prefix/sudoloco\""
-fi
+for alias in sudoloco loco; do
+    if [[ ! -L "$prefix/$alias" ]]; then
+        run_step "sudo ln -sT sudo-touchd \"$prefix/$alias\""
+    fi
+done
 run_step "sudo install -m 0755 \"$build_dir/result/host/sudo-touch-agent\" \"${prefix}/sudo-touch-agent\""
 
 echo "==> 3/5 Preparing state directories & default environment file (${env_file})"
@@ -188,4 +193,4 @@ else
     fi
 fi
 
-echo "Done. Next: configure ${env_file}, restart sudo-touchd, and run: sudo ${prefix}/sudoloco qr"
+echo "Done. Next: configure ${env_file}, restart sudo-touchd, and run: sudo ${prefix}/loco pair (or sudo ${prefix}/sudoloco qr)"

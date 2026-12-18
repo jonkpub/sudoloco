@@ -148,7 +148,48 @@ enum Mode {
     Pair,
 }
 
+async fn daemon_socket_live(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let is_socket = std::fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.file_type().is_socket());
+    if !is_socket {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            tokio::net::UnixStream::connect(path),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+async fn daemon_already_serving(cfg: &Config) -> bool {
+    if daemon_socket_live(&cfg.pam_socket).await {
+        return true;
+    }
+    if daemon_socket_live(&cfg.agent_socket).await {
+        return true;
+    }
+    let revoke = cfg.state_path().with_file_name("revoke.sock");
+    daemon_socket_live(&revoke).await
+}
+
 async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
+    // `pair` is the single memorable entrypoint: if the daemon is already
+    // serving, rotate/print a pairing code for it instead of trying to bind a
+    // second daemon. Without a live socket keep the foreground serve behavior.
+    if matches!(mode, Mode::Pair) && daemon_already_serving(&cfg).await {
+        let info = sudo_touchd::generate_qr(&cfg, None)?;
+        println!(
+            "sudo-touchd is already serving on {}; minted a fresh pairing code for the running daemon.",
+            cfg.pam_socket.display()
+        );
+        println!("{}", pairing::format_pairing_output(&info));
+        return Ok(());
+    }
+
     // ---- state ----
     let hostname = cfg
         .hostname_override
@@ -423,6 +464,32 @@ fn reset(cfg: &Config) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pair_detects_a_live_daemon_socket() {
+        let dir = std::env::temp_dir().join(format!(
+            "sudo-touchd-pair-live-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: None,
+            webauthn_rp_id: "localhost".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        assert!(!daemon_already_serving(&cfg).await);
+        let listener = tokio::net::UnixListener::bind(&cfg.pam_socket).unwrap();
+        assert!(daemon_already_serving(&cfg).await);
+        drop(listener);
+        let _ = std::fs::remove_file(&cfg.pam_socket);
+        assert!(!daemon_already_serving(&cfg).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cli_parses_status_qr_and_toggle() {

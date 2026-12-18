@@ -4,6 +4,7 @@ import ServiceManagement
 
 let host = HostSession()
 let headless = args.contains("--headless")
+let isTestMenu = args.contains("--test-menu")
 let banners = Banners()
 
 func alert(_ title: String, _ detail: String) {
@@ -14,11 +15,244 @@ func alert(_ title: String, _ detail: String) {
   a.runModal()
 }
 
-final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
+enum Icons {
+  private static var statusCache: [String: NSImage] = [:]
+
+  static func status(running: Bool, armed: Bool) -> NSImage {
+    let key = !running ? "unavailable" : (armed ? "armed" : "disarmed")
+    if let cached = statusCache[key] { return cached }
+    let image: NSImage
+    if !running {
+      if let symbol = NSImage(
+        systemSymbolName: "exclamationmark.shield", accessibilityDescription: "SudoLoco unavailable")
+      {
+        symbol.isTemplate = true
+        image = symbol
+      } else {
+        image = sombrero(armed: false)
+      }
+    } else {
+      let drawn = sombrero(armed: armed)
+      if drawn.isValid {
+        image = drawn
+      } else if let fallback = NSImage(
+        systemSymbolName: armed ? "checkmark.shield.fill" : "shield",
+        accessibilityDescription: armed ? "SudoLoco armed" : "SudoLoco disarmed")
+      {
+        fallback.isTemplate = true
+        image = fallback
+      } else {
+        image = drawn
+      }
+    }
+    statusCache[key] = image
+    return image
+  }
+
+  static func playingCards() -> NSImage {
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+      let ink = NSColor.black
+      func card(_ cx: CGFloat, _ cy: CGFloat, _ degrees: CGFloat) -> (
+        NSBezierPath, AffineTransform
+      ) {
+        let path = NSBezierPath(
+          roundedRect: NSRect(x: -3.9, y: -5.9, width: 7.8, height: 11.8),
+          xRadius: 1.6, yRadius: 1.6)
+        var t = AffineTransform()
+        t.translate(x: cx, y: cy)
+        t.rotate(byDegrees: degrees)
+        path.transform(using: t)
+        path.lineWidth = 1.3
+        path.lineJoinStyle = .round
+        return (path, t)
+      }
+      let back = card(11.5, 9.3, 14)
+      let front = card(6.9, 9.0, -12)
+      ink.setStroke()
+      back.0.stroke()
+      if let ctx = NSGraphicsContext.current?.cgContext {
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        ink.setFill()
+        front.0.fill()
+        ctx.restoreGState()
+      }
+      ink.setStroke()
+      front.0.stroke()
+      let pip = NSBezierPath()
+      pip.move(to: NSPoint(x: 0, y: 1.7))
+      pip.line(to: NSPoint(x: 1.4, y: 0))
+      pip.line(to: NSPoint(x: 0, y: -1.7))
+      pip.line(to: NSPoint(x: -1.4, y: 0))
+      pip.close()
+      pip.transform(using: front.1)
+      ink.setFill()
+      pip.fill()
+      return true
+    }
+    image.isTemplate = true
+    guard image.isValid else {
+      if let fallback = NSImage(
+        systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: "Pair Phone")
+      {
+        fallback.isTemplate = true
+        return fallback
+      }
+      return image
+    }
+    return image
+  }
+
+  private static func sombrero(armed: Bool) -> NSImage {
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+      let ink = NSColor.black
+      let brim = NSBezierPath(ovalIn: NSRect(x: 1.4, y: 3.9, width: 15.2, height: 4.9))
+      let crown = NSBezierPath()
+      crown.move(to: NSPoint(x: 5.3, y: 8.1))
+      crown.curve(
+        to: NSPoint(x: 9.0, y: 14.6),
+        controlPoint1: NSPoint(x: 5.5, y: 12.0), controlPoint2: NSPoint(x: 6.8, y: 14.6))
+      crown.curve(
+        to: NSPoint(x: 12.7, y: 8.1),
+        controlPoint1: NSPoint(x: 11.2, y: 14.6), controlPoint2: NSPoint(x: 12.5, y: 12.0))
+      if armed {
+        crown.close()
+        ink.setFill()
+        crown.fill()
+        brim.fill()
+        if let ctx = NSGraphicsContext.current?.cgContext {
+          ctx.saveGState()
+          ctx.setBlendMode(.clear)
+          ctx.setLineWidth(1.6)
+          ctx.setLineCap(.round)
+          ctx.setLineJoin(.round)
+          ctx.move(to: NSPoint(x: 7.2, y: 10.5))
+          ctx.addLine(to: NSPoint(x: 8.5, y: 9.1))
+          ctx.addLine(to: NSPoint(x: 11.0, y: 11.9))
+          ctx.strokePath()
+          ctx.restoreGState()
+        }
+      } else {
+        ink.setStroke()
+        crown.lineWidth = 1.35
+        crown.lineJoinStyle = .round
+        crown.stroke()
+        brim.lineWidth = 1.35
+        brim.stroke()
+      }
+      return true
+    }
+    image.isTemplate = true
+    return image
+  }
+
+  static func qrImage(_ payload: String) -> NSImage? {
+    guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+    filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+    filter.setValue("L", forKey: "inputCorrectionLevel")
+    guard let code = filter.outputImage else { return nil }
+    let scale: CGFloat = 8
+    let qr = code.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    let quiet: CGFloat = 4 * scale
+    let canvas = CIImage(color: .white).cropped(to: qr.extent.insetBy(dx: -quiet, dy: -quiet))
+    guard let cg = CIContext().createCGImage(qr.composited(over: canvas), from: canvas.extent)
+    else { return nil }
+    return NSImage(cgImage: cg, size: NSSize(width: 224, height: 224))
+  }
+}
+
+struct PendingPairing {
+  let payload: String
+  let url: String?
+  let node: String
+  let image: NSImage
+}
+
+final class InlinePairingView: NSView {
+  let imageView = NSImageView(frame: .zero)
+  let titleLabel = NSTextField(labelWithString: "Pair this device")
+  let captionLabel = NSTextField(
+    wrappingLabelWithString:
+      "Scan with the installed SudoLoco web app and confirm this Mac before creating a passkey. Keep this code private."
+  )
+  let detailLabel = NSTextField(labelWithString: "")
+  let statusLabel = NSTextField(labelWithString: "")
+  let copyButton = NSButton(title: "Copy Link", target: nil, action: nil)
+  let rotateButton = NSButton(title: "Rotate QR", target: nil, action: nil)
+  private var hasURL = false
+
+  init(pairing: PendingPairing, target: AnyObject, copyAction: Selector, rotateAction: Selector) {
+    super.init(frame: NSRect(x: 0, y: 0, width: 360, height: 376))
+    imageView.frame = NSRect(x: 68, y: 112, width: 224, height: 224)
+    imageView.imageScaling = .scaleProportionallyUpOrDown
+    imageView.imageFrameStyle = .none
+    titleLabel.frame = NSRect(x: 18, y: 346, width: 324, height: 18)
+    titleLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    titleLabel.alignment = .center
+    captionLabel.frame = NSRect(x: 18, y: 72, width: 324, height: 34)
+    captionLabel.font = NSFont.systemFont(ofSize: 11)
+    captionLabel.textColor = .secondaryLabelColor
+    captionLabel.alignment = .center
+    captionLabel.isSelectable = false
+    detailLabel.frame = NSRect(x: 18, y: 52, width: 324, height: 16)
+    detailLabel.font = NSFont.systemFont(ofSize: 11)
+    detailLabel.textColor = .secondaryLabelColor
+    detailLabel.alignment = .center
+    statusLabel.frame = NSRect(x: 18, y: 38, width: 324, height: 12)
+    statusLabel.font = NSFont.systemFont(ofSize: 10)
+    statusLabel.textColor = .systemRed
+    statusLabel.alignment = .center
+    copyButton.frame = NSRect(x: 32, y: 8, width: 140, height: 26)
+    copyButton.bezelStyle = .rounded
+    copyButton.target = target
+    copyButton.action = copyAction
+    rotateButton.frame = NSRect(x: 188, y: 8, width: 140, height: 26)
+    rotateButton.bezelStyle = .rounded
+    rotateButton.target = target
+    rotateButton.action = rotateAction
+    let views: [NSView] = [
+      imageView, titleLabel, captionLabel, detailLabel, statusLabel, copyButton, rotateButton,
+    ]
+    for view in views { addSubview(view) }
+    update(with: pairing)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  func update(with pairing: PendingPairing) {
+    hasURL = pairing.url != nil
+    imageView.image = pairing.image
+    detailLabel.stringValue = "Confirm \(pairing.node.prefix(12))… before creating a passkey"
+    copyButton.title = hasURL ? "Copy Link" : "Copy Pairing Data"
+    statusLabel.stringValue = ""
+  }
+
+  func setStatus(_ text: String) { statusLabel.stringValue = text }
+
+  func flashCopied() {
+    copyButton.title = "Copied"
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      guard let self else { return }
+      self.copyButton.title = self.hasURL ? "Copy Link" : "Copy Pairing Data"
+    }
+  }
+}
+
+final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   var item: NSStatusItem?
   let menu = NSMenu()
   var signals = [DispatchSourceSignal]()
   var counter = 0
+  var pendingPairing: PendingPairing?
+  var autoHidePairing = false
+  var pairingBaseline = 0
+  var inlinePairingView: InlinePairingView?
+  var onboardingWindow: NSPanel?
+  var onboardingShown = false
   func applicationDidFinishLaunching(_ note: Notification) {
     for sig in [SIGINT, SIGTERM] {
       signal(sig, SIG_IGN)
@@ -32,13 +266,21 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
       menu.delegate = self
       item?.menu = menu
       item?.button?.toolTip = "SudoLoco"
+      updateStatusIcon()
     }
     if !systemMode && Settings.load() == nil {
       if headless { exit(64) }
       configure()
     }
     tick()
-    if args.contains("--test-menu") && overrideDir != nil {
+    if !headless && !isTestMenu {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        guard let self else { return }
+        if !host.running { host.refresh() }
+        self.maybeShowOnboarding()
+      }
+    }
+    if isTestMenu && overrideDir != nil {
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
         self.menuNeedsUpdate(self.menu)
         let titles = self.menu.items.map { $0.title }
@@ -53,14 +295,38 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     Timer.scheduledTimer(withTimeInterval: 0.9, repeats: true) { [weak self] _ in self?.tick() }
   }
   func applicationWillTerminate(_ note: Notification) { host.stop() }
+  func windowWillClose(_ notification: Notification) {
+    if let window = notification.object as? NSWindow, window === onboardingWindow {
+      onboardingWindow = nil
+    }
+  }
+  func updateStatusIcon() {
+    let running = host.running
+    let armed = running && host.status["disarmed"] as? Bool == false
+    item?.button?.image = Icons.status(running: running, armed: armed)
+    item?.button?.toolTip =
+      !running
+      ? "SudoLoco — unavailable"
+      : (armed ? "SudoLoco — remote sudo armed" : "SudoLoco — remote sudo disarmed")
+  }
+  func pairedPeers() -> [JSON] { host.status["paired_peers"] as? [JSON] ?? [] }
+  func prunePairingState() {
+    let peers = pairedPeers()
+    if autoHidePairing && peers.count > pairingBaseline {
+      pendingPairing = nil
+      autoHidePairing = false
+      inlinePairingView = nil
+    }
+    if !peers.isEmpty { closeOnboarding() }
+  }
   func tick() {
     if counter % 6 == 0 {
       do { try host.start() } catch { host.status = [:] }
-      let symbol =
-        !host.running
-        ? "exclamationmark.shield"
-        : (host.status["disarmed"] as? Bool == false ? "checkmark.shield.fill" : "shield")
-      item?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "SudoLoco")
+    }
+    updateStatusIcon()
+    if host.running {
+      prunePairingState()
+      maybeShowOnboarding()
     }
     counter += 1
     banners.poll(enabled: host.forwarding && host.running, send: host.send)
@@ -97,16 +363,22 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         "Use a hostname without a scheme, path or port. Existing settings are preserved.")
     }
   }
+  @discardableResult
   func row(
     _ title: String, _ action: Selector? = nil, _ checked: Bool = false, _ value: String? = nil
-  ) {
+  ) -> NSMenuItem {
     let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
     entry.target = self
     entry.state = checked ? .on : .off
     entry.representedObject = value
+    return entry
   }
+  func menuWillOpen(_ menu: NSMenu) { closeOnboarding() }
+  func menuDidClose(_ menu: NSMenu) { inlinePairingView = nil }
   func menuNeedsUpdate(_ menu: NSMenu) {
     host.refresh()
+    prunePairingState()
+    inlinePairingView = nil
     menu.removeAllItems()
     let s = host.status
     row(host.running ? "SudoLoco  •  Running" : "SudoLoco  •  Unavailable")
@@ -117,16 +389,29 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
       row(s["worker_url"] as? String ?? "Direct P2P")
       row("PWA  ·  " + (s["webauthn_rp_id"] as? String ?? ""))
       menu.addItem(.separator())
-      let peers = s["paired_peers"] as? [JSON] ?? []
+      let peers = pairedPeers()
       row("Devices  ·  \(peers.count)")
       for peer in peers {
         row(
           String((peer["device_name"] as? String ?? "Device").prefix(38))
             + (peer["webauthn_enrolled"] as? Bool == true ? "  ·  Passkey" : "  ·  No passkey"))
       }
-      row(
-        s["active_pairing"] as? Bool == true ? "Replace Pending QR…" : "Pair Phone via QR…",
+      let pairingActive = s["active_pairing"] as? Bool == true || pendingPairing != nil
+      let pairItem = row(
+        pairingActive ? "Replace Pending QR…" : "Pair Phone via QR…",
         #selector(pair))
+      pairItem.image = Icons.playingCards()
+      pairItem.toolTip = "Show a single-use pairing QR code"
+      if let pairing = pendingPairing {
+        menu.addItem(.separator())
+        let view = InlinePairingView(
+          pairing: pairing, target: self, copyAction: #selector(copyPairing(_:)),
+          rotateAction: #selector(rotateQR(_:)))
+        let qrItem = NSMenuItem(title: "Pairing QR", action: nil, keyEquivalent: "")
+        qrItem.view = view
+        inlinePairingView = view
+        menu.addItem(qrItem)
+      }
       menu.addItem(.separator())
       if systemMode {
         row("Remote sudo", #selector(toggle), s["disarmed"] as? Bool == false, "armed")
@@ -213,44 +498,111 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if key == "forward" && host.forwarding && !AXIsProcessTrusted() { access() }
     } catch { alert("Settings unchanged", "Check the service and administrator authorization.") }
   }
+  func makePendingPairing() throws -> PendingPairing {
+    let data = try host.request(["qr", "--json"])
+    guard let payload = data["qr_payload"] as? String,
+      let node = data["iroh_node_id"] as? String,
+      let image = Icons.qrImage(payload)
+    else { throw Failure.invalid }
+    return PendingPairing(
+      payload: payload, url: data["pairing_url"] as? String, node: node, image: image)
+  }
   @objc func pair() {
     do {
-      let data = try host.request(["qr", "--json"])
-      guard let payload = data["qr_payload"] as? String, let node = data["iroh_node_id"] as? String,
-        let filter = CIFilter(name: "CIQRCodeGenerator")
-      else { throw Failure.invalid }
-      filter.setValue(Data(payload.utf8), forKey: "inputMessage")
-      filter.setValue("L", forKey: "inputCorrectionLevel")
-      guard let code = filter.outputImage else { throw Failure.invalid }
-      let qr = code.transformed(by: CGAffineTransform(scaleX: 3, y: 3))
-      let canvas = CIImage(color: .white).cropped(to: qr.extent.insetBy(dx: -15, dy: -15))
-      guard let image = CIContext().createCGImage(qr.composited(over: canvas), from: canvas.extent)
-      else { throw Failure.invalid }
-      let a = NSAlert()
-      a.messageText = "Pair this device"
-      a.informativeText =
-        "Scan in the installed PWA and confirm \(node.prefix(12))… before creating a passkey. Keep this code private."
-      let view = NSImageView(frame: NSRect(x: 0, y: 0, width: 350, height: 350))
-      view.imageScaling = .scaleProportionallyUpOrDown
-      view.image = NSImage(cgImage: image, size: .zero)
-      a.accessoryView = view
-      a.addButton(withTitle: "Done")
-      a.addButton(withTitle: "New QR")
-      a.addButton(withTitle: data["pairing_url"] is String ? "Copy Link" : "Copy Pairing Data")
-      NSApp.activate(ignoringOtherApps: true)
-      let response = a.runModal()
-      if response == .alertSecondButtonReturn { DispatchQueue.main.async { self.pair() } }
-      if response == .alertThirdButtonReturn {
-        let board = NSPasteboard.general
-        board.prepareForNewContents(with: .currentHostOnly)
-        board.setString(payload, forType: .string)
-        let n = board.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-          if board.changeCount == n { board.clearContents() }
-        }
+      let pairing = try makePendingPairing()
+      pendingPairing = pairing
+      autoHidePairing = true
+      pairingBaseline = pairedPeers().count
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+        self?.item?.button?.performClick(nil)
       }
     } catch { alert("Pairing unavailable", "Check the host and try again.") }
   }
+  @objc func copyPairing(_ sender: Any?) {
+    guard let pairing = pendingPairing else { return }
+    let board = NSPasteboard.general
+    board.prepareForNewContents(with: .currentHostOnly)
+    board.setString(pairing.payload, forType: .string)
+    let n = board.changeCount
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+      if board.changeCount == n { board.clearContents() }
+    }
+    inlinePairingView?.flashCopied()
+  }
+  @objc func rotateQR(_ sender: Any?) {
+    do {
+      let pairing = try makePendingPairing()
+      pendingPairing = pairing
+      inlinePairingView?.update(with: pairing)
+    } catch {
+      inlinePairingView?.setStatus("Pairing unavailable. Check the host and try again.")
+    }
+  }
+  func maybeShowOnboarding() {
+    guard !headless, !isTestMenu, !onboardingShown else { return }
+    guard host.running else { return }
+    onboardingShown = true
+    guard pairedPeers().isEmpty else { return }
+    showOnboarding()
+  }
+  func showOnboarding() {
+    guard onboardingWindow == nil else { return }
+    let panel = NSPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 390, height: 180),
+      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    panel.title = "Welcome to SudoLoco"
+    panel.isReleasedWhenClosed = false
+    panel.isFloatingPanel = true
+    panel.level = .floating
+    panel.hidesOnDeactivate = false
+    panel.isMovableByWindowBackground = true
+    panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+    panel.delegate = self
+    let content = NSView(frame: NSRect(x: 0, y: 0, width: 390, height: 180))
+    let icon = NSImageView(frame: NSRect(x: 20, y: 110, width: 40, height: 40))
+    icon.image = NSImage(
+      systemSymbolName: "arrow.up.right.circle.fill", accessibilityDescription: "Menu bar")
+    icon.contentTintColor = .controlAccentColor
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    let title = NSTextField(labelWithString: "Pair your phone")
+    title.frame = NSRect(x: 72, y: 144, width: 298, height: 20)
+    title.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+    let body = NSTextField(
+      wrappingLabelWithString:
+        "Click the SudoLoco icon in the top menu bar to open the quick menu, then choose Pair Phone via QR. Scan the code with your installed SudoLoco web app and confirm this Mac before creating a passkey."
+    )
+    body.frame = NSRect(x: 72, y: 68, width: 298, height: 70)
+    body.font = NSFont.systemFont(ofSize: 12)
+    body.textColor = .secondaryLabelColor
+    body.isSelectable = false
+    let openButton = NSButton(
+      title: "Open Quick Menu", target: self, action: #selector(openQuickMenuFromOnboarding))
+    openButton.frame = NSRect(x: 248, y: 18, width: 122, height: 30)
+    openButton.bezelStyle = .rounded
+    let closeButton = NSButton(
+      title: "Got It", target: self, action: #selector(dismissOnboarding))
+    closeButton.frame = NSRect(x: 158, y: 18, width: 80, height: 30)
+    closeButton.bezelStyle = .rounded
+    let views: [NSView] = [icon, title, body, openButton, closeButton]
+    for view in views { content.addSubview(view) }
+    panel.contentView = content
+    panel.center()
+    onboardingWindow = panel
+    NSApp.activate(ignoringOtherApps: true)
+    panel.makeKeyAndOrderFront(nil)
+  }
+  func closeOnboarding() {
+    guard let panel = onboardingWindow else { return }
+    onboardingWindow = nil
+    panel.close()
+  }
+  @objc func openQuickMenuFromOnboarding() {
+    closeOnboarding()
+    DispatchQueue.main.async { [weak self] in
+      self?.item?.button?.performClick(nil)
+    }
+  }
+  @objc func dismissOnboarding() { closeOnboarding() }
 }
 
 umask(0o077)

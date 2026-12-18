@@ -132,8 +132,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   const {kind,id} = event.notification.data || {};
-  const route = kind === 'sudo' && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
-    ? id : '';
+  // Local onboarding notifications only focus or open the app shell; they
+  // never carry a review route or any host data.
+  const route = kind !== 'onboarding' && kind === 'sudo' &&
+    typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : '';
   event.notification.close();
   event.waitUntil(appWindows().then(async (clients) => {
     for (const client of clients) {

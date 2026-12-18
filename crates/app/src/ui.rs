@@ -182,7 +182,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let deal = if cx.is_reduced_motion() { App::DEAL_END } else { s.deal_time };
     let available = vh - cx.keyboard_inset();
-    let mut content = pair_sheet_body(s, k, deal, bottom, available, vw);
+    let mut content = pair_sheet_body(s, k, deal, bottom, available, vw, cx.is_reduced_motion());
     if !pairing { content = content.px(16.).pb(14.); }
     Sheet::new("pair-sheet",&pair).label(if pairing {s.pair_target.title()} else {"Setup"})
         .grabber(true).padding(0.).motion(motion).child(measure(content,1))
@@ -586,7 +586,37 @@ fn pair_action(s: &App, k: &rune_kit::Kit, size: ControlSize) -> El {
 /// Rex-inspired, native iOS **one-step-at-a-time** onboarding sheet.
 /// Only the single next incomplete step is presented — once a step is done,
 /// it disappears completely so it never clogs the interface.
-fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available: f32, width: f32) -> El {
+fn pair_waiting(s: &App) -> bool {
+    if s.pairing.is_none() {
+        return false;
+    }
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    {
+        s.pairing_busy || s.cancel_pairing.is_some()
+    }
+    #[cfg(not(all(target_arch = "wasm32", not(site_preview))))]
+    {
+        s.pairing_busy
+    }
+}
+
+fn pair_wait_detail(s: &App) -> &'static str {
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    {
+        if s.cancel_pairing.is_some() {
+            "Confirm on your computer"
+        } else {
+            "Finish the passkey prompt to connect"
+        }
+    }
+    #[cfg(not(all(target_arch = "wasm32", not(site_preview))))]
+    {
+        let _ = s;
+        "Confirm on your computer"
+    }
+}
+
+fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available: f32, width: f32, reduced: bool) -> El {
     let compact = available < 540.;
     let mut body = col().key("pair-sheet-body").w_full().gap(10.).py(6.0).items_center();
 
@@ -737,12 +767,22 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
 
     // Step 3: Enroll Face ID Passkey (only shown until enrolled).
     if !s.passkey_enrolled || s.pairing.is_some() || s.device_invite.is_some() {
-        let step = col()
+        let waiting = pair_waiting(s);
+        let mut step = col()
             .key("enroll-faceid-step")
             .w_full()
-            .gap(9.).items_center()
+            .gap(9.).items_center();
+        if waiting {
+            step = step.child(pour::connecting(
+                k,
+                reduced,
+                "Pouring a connection…",
+                pair_wait_detail(s),
+            ));
+        }
+        let step = step
             .child(
-                text("Protect with a passkey")
+                text(if waiting { "Connecting to host" } else { "Protect with a passkey" })
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base)
                     .align(rune::Align::Center).wrap(),
@@ -4137,6 +4177,56 @@ mod tests {
         assert!(rt.presented("pair-scan-btn").is_some());
         assert!(rt.presented("enroll-passkey-btn").is_none());
         assert!(rt.presented("enable-push-btn").is_none());
+    }
+
+    #[test]
+    fn pairing_wait_renders_the_pouring_indicator_with_and_without_reduced_motion() {
+        fn waiting() -> App {
+            let mut s = App::unpaired();
+            s.pwa_installed = true;
+            s.tab = Tab::Settings;
+            s.pairing = Some(state::ParsedPairing {
+                node_id: "ab".repeat(32),
+                host_pubkey_b64: "cHVibGlj".into(),
+                pairing_token: "token".into(),
+                rp_id: "localhost".into(),
+                hostname: Some("workstation".into()),
+                worker_url: None,
+            });
+            s.pairing_busy = true;
+            s.deal_time = App::DEAL_END;
+            drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
+            s
+        }
+        let has_text = |rt: &Runtime<App>, expected: &str| {
+            rt.elements().iter().any(|e| e.text.as_deref() == Some(expected))
+        };
+
+        let mut animated = Runtime::new(waiting(), view, (393., 852.), Env::new(true, 2.0));
+        animated.frame(0.0);
+        for _ in 0..8 {
+            animated.frame(1.0 / 60.0);
+        }
+        assert!(animated.presented("pair-pour").is_some());
+        assert!(has_text(&animated, "Pouring a connection…"));
+        assert!(has_text(&animated, "Confirm on your computer"));
+
+        let mut reduced = Runtime::new(waiting(), view, (393., 852.), Env::new(true, 2.0));
+        reduced.set_system_reduced_motion(true);
+        reduced.frame(0.0);
+        assert!(reduced.reduced_motion());
+        assert!(reduced.presented("pair-pour").is_some());
+        assert!(has_text(&reduced, "Pouring a connection…"));
+
+        let mut s = waiting();
+        s.pairing_busy = false;
+        let mut idle = Runtime::new(s, view, (393., 852.), Env::new(true, 2.0));
+        idle.frame(0.0);
+        assert!(
+            idle.elements().iter().all(|e| e.key.as_deref() != Some("pair-pour")),
+            "the indicator only appears while pairing is in flight"
+        );
+        assert!(idle.presented("enroll-passkey-btn").is_some());
     }
 
     #[test]
