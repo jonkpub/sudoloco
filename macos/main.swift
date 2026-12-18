@@ -104,42 +104,79 @@ enum Icons {
   }
 
   private static func sombrero(armed: Bool) -> NSImage {
-    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
-      let ink = NSColor.black
-      let brim = NSBezierPath(ovalIn: NSRect(x: 1.4, y: 3.9, width: 15.2, height: 4.9))
-      let crown = NSBezierPath()
-      crown.move(to: NSPoint(x: 5.3, y: 8.1))
-      crown.curve(
-        to: NSPoint(x: 9.0, y: 14.6),
-        controlPoint1: NSPoint(x: 5.5, y: 12.0), controlPoint2: NSPoint(x: 6.8, y: 14.6))
-      crown.curve(
-        to: NSPoint(x: 12.7, y: 8.1),
-        controlPoint1: NSPoint(x: 11.2, y: 14.6), controlPoint2: NSPoint(x: 12.5, y: 12.0))
-      if armed {
-        crown.close()
-        ink.setFill()
-        crown.fill()
-        brim.fill()
-        if let ctx = NSGraphicsContext.current?.cgContext {
-          ctx.saveGState()
-          ctx.setBlendMode(.clear)
-          ctx.setLineWidth(1.6)
-          ctx.setLineCap(.round)
-          ctx.setLineJoin(.round)
-          ctx.move(to: NSPoint(x: 7.2, y: 10.5))
-          ctx.addLine(to: NSPoint(x: 8.5, y: 9.1))
-          ctx.addLine(to: NSPoint(x: 11.0, y: 11.9))
-          ctx.strokePath()
-          ctx.restoreGState()
-        }
-      } else {
-        ink.setStroke()
-        crown.lineWidth = 1.35
-        crown.lineJoinStyle = .round
-        crown.stroke()
-        brim.lineWidth = 1.35
-        brim.stroke()
-      }
+    // Canonical 24x24 Papi-in-Face-ID-brackets mark matching crates/app/src/ui/marks.rs (FACE_ID).
+    let size: CGFloat = 20
+    let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+      guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+      let s = size / 24.0
+      ctx.scaleBy(x: s, y: s)
+      ctx.setStrokeColor(NSColor.black.cgColor)
+      ctx.setFillColor(NSColor.black.cgColor)
+      ctx.setLineWidth(armed ? 1.8 : 1.55)
+      ctx.setLineCap(.round)
+      ctx.setLineJoin(.round)
+
+      // 4 Face ID corner brackets
+      let brackets = CGMutablePath()
+      brackets.move(to: CGPoint(x: 2, y: 6))
+      brackets.addQuadCurve(to: CGPoint(x: 4, y: 2), control: CGPoint(x: 2, y: 2))
+      brackets.addLine(to: CGPoint(x: 6, y: 2))
+
+      brackets.move(to: CGPoint(x: 18, y: 2))
+      brackets.addQuadCurve(to: CGPoint(x: 22, y: 4), control: CGPoint(x: 22, y: 2))
+      brackets.addLine(to: CGPoint(x: 22, y: 6))
+
+      brackets.move(to: CGPoint(x: 2, y: 18))
+      brackets.addQuadCurve(to: CGPoint(x: 4, y: 22), control: CGPoint(x: 2, y: 22))
+      brackets.addLine(to: CGPoint(x: 6, y: 22))
+
+      brackets.move(to: CGPoint(x: 18, y: 22))
+      brackets.addQuadCurve(to: CGPoint(x: 22, y: 20), control: CGPoint(x: 22, y: 22))
+      brackets.addLine(to: CGPoint(x: 22, y: 18))
+      ctx.addPath(brackets)
+      ctx.strokePath()
+
+      // Sombrero crown + band + wide brim
+      let hat = CGMutablePath()
+      hat.move(to: CGPoint(x: 7, y: 8))
+      hat.addLine(to: CGPoint(x: 8.6, y: 4))
+      hat.addQuadCurve(to: CGPoint(x: 10.1, y: 3), control: CGPoint(x: 9.0, y: 3))
+      hat.addLine(to: CGPoint(x: 13.9, y: 3))
+      hat.addQuadCurve(to: CGPoint(x: 15.4, y: 4), control: CGPoint(x: 15.0, y: 3))
+      hat.addLine(to: CGPoint(x: 17, y: 8))
+      hat.move(to: CGPoint(x: 8, y: 6))
+      hat.addLine(to: CGPoint(x: 16, y: 6))
+      hat.move(to: CGPoint(x: 1.5, y: 8))
+      hat.addLine(to: CGPoint(x: 22.5, y: 8))
+      hat.addQuadCurve(to: CGPoint(x: 19.5, y: 10.5), control: CGPoint(x: 21.9, y: 10.5))
+      hat.addLine(to: CGPoint(x: 4.5, y: 10.5))
+      hat.addQuadCurve(to: CGPoint(x: 1.5, y: 8), control: CGPoint(x: 2.0, y: 10.5))
+      ctx.addPath(hat)
+      ctx.strokePath()
+
+      // Papi face + eyes + smile + necklace
+      let face = CGMutablePath()
+      face.move(to: CGPoint(x: 6.5, y: 11))
+      face.addQuadCurve(to: CGPoint(x: 12, y: 19), control: CGPoint(x: 7, y: 19))
+      face.addQuadCurve(to: CGPoint(x: 17.5, y: 11), control: CGPoint(x: 17, y: 19))
+      face.move(to: CGPoint(x: 10, y: 13))
+      face.addLine(to: CGPoint(x: 10, y: 13.9))
+      face.move(to: CGPoint(x: 14, y: 13))
+      face.addLine(to: CGPoint(x: 14, y: 13.9))
+      face.move(to: CGPoint(x: 10.8, y: 16))
+      face.addQuadCurve(to: CGPoint(x: 13.2, y: 16), control: CGPoint(x: 12, y: 17))
+      face.move(to: CGPoint(x: 7, y: 16))
+      face.addQuadCurve(to: CGPoint(x: 12, y: 21), control: CGPoint(x: 7.5, y: 20))
+      face.addQuadCurve(to: CGPoint(x: 17, y: 16), control: CGPoint(x: 16.5, y: 20))
+      ctx.addPath(face)
+      ctx.strokePath()
+
+      // Padlock pendant
+      let lock = CGPath(
+        roundedRect: CGRect(x: 10.8, y: 19.8, width: 2.4, height: 2.4),
+        cornerWidth: 0.6, cornerHeight: 0.6, transform: nil)
+      ctx.addPath(lock)
+      ctx.fillPath()
       return true
     }
     image.isTemplate = true

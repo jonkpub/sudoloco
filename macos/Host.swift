@@ -72,14 +72,19 @@ final class HostSession {
     p.executableURL = dir.appendingPathComponent(name)
     p.arguments = arguments
     let s = Settings.load()
-    p.environment = [
+    var env: [String: String] = [
       "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
       "HOME": files.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
+      "SUDOLOCO_AGENT_UID": String(getuid()),
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
       "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
       "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
       "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
+    for key in ["SUDOLOCO_HOST_TOKEN", "SUDOLOCO_PHONE_TOKEN"] {
+      if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { env[key] = v }
+    }
+    p.environment = env
     p.standardInput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     p.standardOutput = FileHandle.nullDevice
