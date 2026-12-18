@@ -4230,34 +4230,6 @@ mod tests {
     }
 
     #[test]
-    fn tmp_render_pairing_wait() {
-        use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
-        let mut s = App::unpaired();
-        s.pwa_installed = true;
-        s.tab = Tab::Settings;
-        s.pairing = Some(state::ParsedPairing {
-            node_id: "ab".repeat(32),
-            host_pubkey_b64: "cHVibGlj".into(),
-            pairing_token: "token".into(),
-            rp_id: "localhost".into(),
-            hostname: Some("workstation".into()),
-            worker_url: None,
-        });
-        s.pairing_busy = true;
-        s.deal_time = App::DEAL_END;
-        drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Large));
-        let gpu = Gpu::headless();
-        let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-        let target = Offscreen::new(&gpu.device, 393 * 2, 852 * 2);
-        let mut rt = Runtime::new(s, view, (393., 852.), Env::new(true, 2.0));
-        rt.frame(0.0);
-        for _ in 0..40 { rt.frame(1.0 / 60.0); }
-        renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-        let rgba = target.read(&gpu.device);
-        write_png(std::path::Path::new("/tmp/opencode/pair-pour.png"), target.width, target.height, &rgba).unwrap();
-    }
-
-    #[test]
     fn feed_opens_device_activity_below_pending_requests() {
         let rt = settled(Some("feed"));
         // The hero approval card is the only content out in the open.
