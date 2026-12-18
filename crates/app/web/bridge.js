@@ -415,6 +415,42 @@
     reconcilePush();
   }
 
+  // Only static onboarding copy lives here: never include the host token,
+  // endpoint, pairing URL, or any command text in these local notifications.
+  const ONBOARDING_NOTIFICATIONS = [
+    {
+      title: 'Welcome to SudoLoco — alerts are live!',
+      body: 'You’re ready to receive sudo approval alerts on this device.',
+      tag: 'sudoloco-welcome',
+      step: 'welcome',
+    },
+    {
+      title: 'Next steps',
+      body: 'Run a harmless sudo command or check Activity to test approvals.',
+      tag: 'sudoloco-next-steps',
+      step: 'next-steps',
+    },
+  ];
+  async function showOnboardingNotifications(registration) {
+    for (const note of ONBOARDING_NOTIFICATIONS) {
+      const options = {
+        body: note.body,
+        tag: note.tag,
+        icon: './icon-192x192.png',
+        badge: './icon-192x192.png',
+        data: { kind: 'onboarding', step: note.step },
+        silent: false,
+      };
+      try {
+        if (typeof registration?.showNotification === 'function') {
+          await registration.showNotification(note.title, options);
+        } else if (typeof Notification === 'function' && Notification.permission === 'granted') {
+          new Notification(note.title, options);
+        }
+      } catch { /* onboarding is best-effort and must not revoke the subscription */ }
+    }
+  }
+
   async function pushSubscribe() {
     const token = phoneToken;
     const node = phoneNode;
@@ -449,6 +485,7 @@
       await saveProfiles([{...hosts[0], alerts: true}, ...hosts.slice(1)]);
     }
     pushVersion++;
+    await showOnboardingNotifications(registration);
     return `endpoint ${new URL(subscription.endpoint).host}`;
   }
 
@@ -842,10 +879,13 @@
     return h;
   }
 
+  const prefersReducedMotion = () =>
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
   // Pairing motion belongs to the browser camera surface. Detection and
   // cancellation stay independent of the two one-shot card animations.
   function liftKings(frame, video, x, y) {
-    if (!frame.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!frame.animate || prefersReducedMotion()) return;
     const timing = {duration: 1060, fill: 'both'};
     const rect = frame.getBoundingClientRect();
     const size = rect.width;
@@ -919,6 +959,56 @@
     reveal.onfinish = () => { table.remove(); rim.cancel(); reveal.cancel(); };
   }
 
+  // Release the camera immediately, then close the fixed scanner overlay with
+  // a transform/opacity-only transition so the pairing sheet underneath never
+  // shifts layout. Reduced motion removes the overlay at once.
+  function dismissScanOverlay(overlay, video, release) {
+    release();
+    const finish = () => {
+      try { video.pause?.(); } catch { /* already stopped */ }
+      try { video.srcObject = null; } catch { /* detached */ }
+      overlay.remove();
+    };
+    if (prefersReducedMotion() || typeof overlay.animate !== 'function') {
+      finish();
+      return Promise.resolve();
+    }
+    let animation;
+    try {
+      animation = overlay.animate([
+        { opacity: 1, transform: 'translateY(0) scale(1)' },
+        { opacity: 0, transform: 'translateY(28px) scale(.94)' },
+      ], {
+        duration: 220,
+        easing: 'cubic-bezier(.22,.8,.2,1)',
+        fill: 'forwards',
+      });
+    } catch {
+      finish();
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer;
+      const complete = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        finish();
+        try { animation.cancel?.(); } catch { /* already finished */ }
+        resolve();
+      };
+      timer = setTimeout(complete, 360);
+      try {
+        if (animation.finished && typeof animation.finished.then === 'function') {
+          animation.finished.then(complete, complete);
+        } else {
+          animation.onfinish = complete;
+        }
+      } catch { complete(); }
+    });
+  }
+
   async function scanQrCode(x, y) {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Use your iPhone Camera app on the terminal QR, or paste the pairing URL.');
@@ -952,6 +1042,7 @@
       position: 'fixed', inset: '0', background: '#0b0c0e', zIndex: '90',
       display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '14px',
       fontFamily: 'system-ui, sans-serif', color: '#e8e8e8',
+      transformOrigin: 'center bottom', willChange: 'opacity, transform',
     });
     const video = document.createElement('video');
     video.playsInline = true;
@@ -986,13 +1077,20 @@
     }
     return await new Promise((resolve, reject) => {
       let done = false;
-      let stream;
-      const cleanup = () => {
-        done = true;
-        stream?.getTracks().forEach(t => t.stop());
-        overlay.remove();
+      let stream, closing, tickTimer;
+      const stopTracks = capture => {
+        try { capture?.getTracks?.().forEach(t => t.stop()); } catch { /* already released */ }
       };
-      cancel.onclick = () => { cleanup(); reject(new Error('Scan cancelled')); };
+      const cleanup = () => {
+        if (closing) return closing;
+        done = true;
+        clearTimeout(tickTimer);
+        closing = dismissScanOverlay(overlay, video, () => stopTracks(stream));
+        return closing;
+      };
+      cancel.onclick = () => {
+        if (!done) cleanup().then(() => reject(new Error('Scan cancelled')));
+      };
       const tick = async () => {
         if (done) return;
         try {
@@ -1000,8 +1098,9 @@
           if (done) return;
           failures = 0;
           if (hits.length > 0 && hits[0].rawValue) {
-            cleanup();
-            resolve(hits[0].rawValue);
+            const value = hits[0].rawValue;
+            await cleanup();
+            resolve(value);
             return;
           }
         } catch {
@@ -1012,23 +1111,27 @@
               fallback();
               failures = 0;
             } catch (error) {
-              cleanup();
+              await cleanup();
               reject(error);
               return;
             }
           }
         }
-        setTimeout(tick, 120);
+        if (!done) tickTimer = setTimeout(tick, 120);
       };
       camera.then(async capture => {
         stream = capture;
-        if (done) { cleanup(); return; }
+        if (done) {
+          stopTracks(capture);
+          try { video.srcObject = null; } catch { /* detached */ }
+          return;
+        }
         video.srcObject = stream;
         await video.play();
         const reveal = video.getAnimations?.() || [];
         if (reveal.length) await Promise.allSettled(reveal.map(a => a.finished));
         if (!done) requestAnimationFrame(tick);
-      }).catch(error => { cleanup(); reject(error); });
+      }).catch(error => { cleanup().then(() => reject(error)); });
     });
   }
 

@@ -55,6 +55,104 @@ static GLASS: Icon = Icon {
     </g>"##,
 };
 
+// Compact pairing indicator. Both variants share the same bottle and shot-glass
+// geometry from the artwork above, while the animated variant relies on Rune's
+// monochrome SVG tracks (which also hold at t=0 for reduced motion).
+macro_rules! connecting_art {
+    ($name:literal, $water:literal) => {
+        Icon {
+            name: $name,
+            view: 64.,
+            body: concat!(
+                r##"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##,
+                r##"<g transform="translate(4 8) scale(0.62) rotate(102 24 24)" stroke-width="2.6">"##,
+                r##"<path d="M20 6H28V15C28 19 36 17 36 25V41Q36 45 32 45H16Q12 45 12 41V25C12 17 20 19 20 15Z" fill="currentColor" fill-opacity="0.08"/>"##,
+                r##"<rect x="18.5" y="2" width="11" height="4" rx="1.5"/>"##,
+                r##"<path d="M15.5 27H19Q24 20 29 27H32.5V39H15.5Z"/>"##,
+                r##"<path d="M22 32V30a2 2 0 0 1 4 0v2"/>"##,
+                r##"<rect x="21" y="32" width="6" height="4" rx="1" fill="currentColor" stroke="none"/>"##,
+                r##"</g>"##,
+                r##"<g transform="translate(40 26) scale(1.05)">"##,
+                r##"<path d="M3 4L5 20Q12 23 19 20L21 4M5 17Q12 20 19 17"/>"##,
+                r##"<ellipse cx="12" cy="4" rx="9" ry="2"/>"##,
+                r##"<path d="M6 18.2Q12 21 18 18.2" stroke-opacity="0.55"/>"##,
+                r##"</g>"##,
+                $water,
+                r##"</g>"##,
+            ),
+        }
+    };
+}
+
+static CONNECTING_ANIMATED: Icon = connecting_art!(
+    "pair-connecting-pour",
+    r##"<path d="M32.5 25.8Q43 23.8 52.4 30.2" stroke-width="2.1" pathLength="1" stroke-dasharray="0.10 0.14">
+        <animate attributeName="stroke-dashoffset" values="0;-0.24" dur="0.6s" repeatCount="indefinite"/>
+    </path>
+    <ellipse cx="52.6" cy="30.2" rx="7.2" ry="1.5">
+        <animate attributeName="rx" values="6.6;7.8;6.6" dur="1.4s" repeatCount="indefinite"/>
+        <animate attributeName="ry" values="1.2;1.8;1.2" dur="1.4s" repeatCount="indefinite"/>
+    </ellipse>
+    <circle cx="46.4" cy="29.8" r="1.05" fill="currentColor" stroke="none">
+        <animateTransform attributeName="transform" type="translate" values="0 0;0.8 8;1.4 12" dur="1.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="0;1;1;0" dur="1.2s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="49.2" cy="30" r="0.9" fill="currentColor" stroke="none">
+        <animateTransform attributeName="transform" type="translate" values="0 0;-0.4 7;-0.8 11" begin="0.55s" dur="1.2s" repeatCount="indefinite"/>
+        <animate attributeName="opacity" values="0;1;1;0" begin="0.55s" dur="1.2s" repeatCount="indefinite"/>
+    </circle>"##
+);
+static CONNECTING_STILL: Icon = connecting_art!(
+    "pair-connecting-pour-still",
+    r##"<path d="M32.5 25.8Q43 23.8 52.4 30.2" stroke-width="2.1" stroke-dasharray="0.10 0.14"/>
+    <ellipse cx="52.6" cy="30.2" rx="7.2" ry="1.5" stroke-opacity="0.55"/>
+    <circle cx="47" cy="36" r="1.05" fill="currentColor" stroke="none"/>
+    <circle cx="49.4" cy="34.2" r="0.9" fill="currentColor" stroke="none"/>"##
+);
+
+/// Compact tequila pour used while the pairing sheet waits on the handshake.
+/// The still variant is an explicit reduced-motion fallback with no animation
+/// tags, so no frames are scheduled when motion is reduced.
+pub(super) fn connecting(
+    k: &rune_kit::Kit,
+    reduced: bool,
+    label: &str,
+    detail: &str,
+) -> El {
+    let gold_hex = if theme::dark() { "#ffc354" } else { "#ad5700" };
+    let gold = theme::c(gold_hex);
+    let art = if reduced {
+        icon(&CONNECTING_STILL, 52.)
+    } else {
+        icon(&CONNECTING_ANIMATED, 52.)
+    }
+    .color(gold)
+    .inert()
+    .a11y_hidden();
+    row()
+        .key("pair-pour")
+        .role("status")
+        .label(format!("{label}. {detail}"))
+        .w_full()
+        .max_w(294.)
+        .center_y()
+        .gap(10.)
+        .px(12.)
+        .py(9.)
+        .radius(16.)
+        .fill(theme::tint(theme::palette().card, 0.62))
+        .border(1., theme::tint(gold_hex, 0.24))
+        .child(art)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .gap(2.)
+                .child(text(label).key("pair-pour-label").font(k.ty.small_medium).color(k.c.text_base))
+                .child(text(detail).key("pair-pour-detail").font(k.ty.small).color(k.c.text_muted)),
+        )
+}
+
 pub(super) fn indicator(loading: bool, elapsed: f32, reduced: bool, gap: f32) -> El {
     let cream = theme::c(if theme::dark() { "#fff0d5" } else { "#64421d" });
     let gold = theme::c(if theme::dark() { "#ffc354" } else { "#ad5700" });
@@ -183,3 +281,4 @@ pub(super) fn indicator(loading: bool, elapsed: f32, reduced: bool, gap: f32) ->
         .child(flow.absolute(0., 0.).size(132., gap + 12.));
     slot.child(art)
 }
+

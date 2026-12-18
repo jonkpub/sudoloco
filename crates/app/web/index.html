@@ -56,8 +56,8 @@
 #status b{font-size:26px;letter-spacing:-1px}
 #status small{font:11px monospace;letter-spacing:2px;color:#bbb8af}
 #status .gold{color:#e8b649}
-#status .pour,#status .wink,#status .spill,#status .stream{opacity:0}
-#status .eye,#status .liquid,#status .papi{transform-box:fill-box;transform-origin:center}
+#status .pour,#status .wink,#status .smile,#status .spill,#status .stream{opacity:0}
+#status .eye,#status .mouth,#status .smile,#status .liquid,#status .papi{transform-box:fill-box;transform-origin:center}
 #status .liquid,#status .flood{transform-origin:bottom;transform:scaleY(0)}
 #status .art{position:relative}
 #status .drop{position:absolute;top:96%;left:66%;width:4px;height:12px;opacity:0;background:#e8b649;border-radius:50%}
@@ -65,16 +65,20 @@
 @keyframes sl-drop{0%{opacity:0;transform:translateY(0)}8%,95%{opacity:1}100%{opacity:0;transform:translateY(49vh)}}
 #status .flood{position:absolute;bottom:0;width:100%;height:22%;background:linear-gradient(#f7bf56,#af5718);border-top:3px solid #ffe0a0}
 #status .flood:before{content:"";position:absolute;top:-6px;width:110%;left:-5%;border-radius:50%;background:#ffda88;height:10px}
-@keyframes sl-wink{35%,75%{opacity:1}}
-@keyframes sl-eye{35%,75%{opacity:0;transform:scaleY(.05)}}
-@keyframes sl-hide{to{opacity:0;transform:scale(.9)}}
+@keyframes sl-wink{0%,100%{opacity:0}35%,75%{opacity:1}}
+@keyframes sl-eye{0%,100%{opacity:1;transform:scaleY(1)}35%,75%{opacity:0;transform:scaleY(.06)}}
+@keyframes sl-mouth{0%,100%{opacity:1}35%,75%{opacity:0}}
+@keyframes sl-smile{0%,100%{opacity:0}35%,75%{opacity:1}}
+@keyframes sl-hide{0%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(.9)}}
 @keyframes sl-show{to{opacity:1}}
 @keyframes sl-fill{to{transform:scaleY(1)}}
 @keyframes sl-pour{from{transform:rotate(-43deg)}to{transform:rotate(0deg)}}
 @keyframes sl-flow{5%,90%{opacity:1}100%{opacity:0}}
 @media(prefers-reduced-motion:no-preference){
-#status.play .eye{animation:sl-eye .36s .13s both}
-#status.play .wink{animation:sl-wink .36s .13s both}
+#status.play .eye{animation:sl-eye .36s cubic-bezier(.4,0,.2,1) .13s both}
+#status.play .wink{animation:sl-wink .36s cubic-bezier(.4,0,.2,1) .13s both}
+#status.play .mouth{animation:sl-mouth .36s cubic-bezier(.4,0,.2,1) .13s both}
+#status.play .smile{animation:sl-smile .36s cubic-bezier(.4,0,.2,1) .13s both}
 #status.play .papi{animation:sl-hide .22s 1.15s forwards}
 #status.play .pour{animation:sl-show .2s 1.38s forwards}
 #status.play .bottle{transform-origin:130px 97px;animation:sl-pour .5s 1.37s both}
@@ -85,7 +89,12 @@
 #status.play .drop.second{animation-delay:4.23s;animation-iteration-count:7}
 #status.play .flood{animation:sl-fill 5s 3.83s ease-out forwards}
 }
-@media(prefers-reduced-motion:reduce){#status{transition:none}}
+@media(prefers-reduced-motion:reduce){
+#status{transition:none}
+#status .eye,#status .wink,#status .mouth,#status .smile,#status .papi,#status .pour,#status .bottle,#status .liquid,#status .stream,#status .spill,#status .drop,#status .flood{animation:none!important}
+#status .wink,#status .smile,#status .pour,#status .spill,#status .stream{opacity:0}
+#status .mouth,#status .papi{opacity:1}
+}
 </style>
 <div id="status" role="status" aria-label="Loading sudoLoco">
  <div class="show">
@@ -93,8 +102,9 @@
  <svg class="papi" viewBox="0 0 192 192" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
  <path d="M32 54V43Q32 33 42 33H57M135 33H151Q160 33 160 43V54M32 133V150Q32 159 42 159H57M135 159H151Q160 159 160 150V133"/>
  <g fill="currentColor"><circle cx="57" cy="33" r="2"/><circle cx="135" cy="33" r="2"/><circle cx="57" cy="159" r="2"/><circle cx="135" cy="159" r="2"/></g>
- <path d="M65 65L77 37Q80 30 87 30H105Q112 30 115 37L127 65M70 55H122M27 65H165Q161 81 147 81H45Q31 81 27 65ZM64 81C58 152 134 152 128 81M63 90C52 90 52 104 65 110M129 90C140 90 140 104 127 110M83 98V102M86 118H106"/>
- <path class="eye" d="M110 98V102"/><path class="wink" d="M104 101Q110 95 116 100M106 118l4-3"/>
+ <path d="M65 65L77 37Q80 30 87 30H105Q112 30 115 37L127 65M70 55H122M27 65H165Q161 81 147 81H45Q31 81 27 65ZM64 81C58 152 134 152 128 81M63 90C52 90 52 104 65 110M129 90C140 90 140 104 127 110M83 98V102"/>
+ <path class="eye" d="M110 98V102"/><path class="wink" d="M104 101Q110 95 116 100"/>
+ <path class="mouth" d="M86 118H106"/><path class="smile" d="M85 117.5Q96 123 108 117.5"/>
  <g class="gold" stroke-width="3"><path d="M59 108v8m0 8v10m0-3h-4m78-23v8m0 8v10m0-3h4M69 121Q95 182 123 121M90 159V155A6 6 0 0 1 102 155V159"/>
  <circle cx="59" cy="120" r="4"/><circle cx="133" cy="120" r="4"/>
  <path stroke-dasharray="1 10" stroke-width="7" d="M70 123Q96 181 122 123"/>

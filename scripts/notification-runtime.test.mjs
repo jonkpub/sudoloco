@@ -103,6 +103,71 @@ test("push status restores for an opted-in host, resets on revocation and does n
   assert.equal(posts, 2);
 });
 
+test("successful push subscription shows welcome and next-steps onboarding notifications", async () => {
+  const shown = [];
+  const registration = {
+    pushManager: { getSubscription: async () => subscription },
+    async showNotification(title, options) {
+      shown.push({ title, options });
+    },
+  };
+  const ctx = app({
+    navigator: { serviceWorker: { ready: Promise.resolve(registration) } },
+    fetch: async () => Response.json({ public_key: "AQ==" }),
+  });
+  ctx.stBridge.setPhoneToken("private-phone-token");
+  assert.equal(await ctx.stBridge.pushSubscribe(), "endpoint push.example");
+  assert.equal(shown.length, 2);
+  assert.match(shown[0].title, /Welcome to SudoLoco — alerts are live!/);
+  assert.match(
+    shown[1].options.body,
+    /Run a harmless sudo command or check Activity to test approvals/,
+  );
+  assert.notEqual(shown[0].options.tag, shown[1].options.tag);
+  const serialized = JSON.stringify(shown);
+  assert.doesNotMatch(serialized, /private-phone-token/);
+  assert.doesNotMatch(serialized, /push\.example/);
+});
+
+test("onboarding notification errors do not break subscribe and failures stay silent", async () => {
+  let attempted = 0;
+  const registration = {
+    pushManager: { getSubscription: async () => subscription },
+    async showNotification() {
+      attempted++;
+      throw Error("blocked");
+    },
+  };
+  const ctx = app({
+    navigator: { serviceWorker: { ready: Promise.resolve(registration) } },
+    fetch: async () => Response.json({ public_key: "AQ==" }),
+  });
+  ctx.stBridge.setPhoneToken("test");
+  assert.equal(await ctx.stBridge.pushSubscribe(), "endpoint push.example");
+  assert.equal(attempted, 2);
+
+  let failedShown = 0;
+  const failed = app({
+    navigator: {
+      serviceWorker: {
+        ready: Promise.resolve({
+          pushManager: { getSubscription: async () => subscription },
+          async showNotification() {
+            failedShown++;
+          },
+        }),
+      },
+    },
+    fetch: async (path) =>
+      path.endsWith("vapid")
+        ? Response.json({ public_key: "AQ==" })
+        : new Response("", { status: 503 }),
+  });
+  failed.stBridge.setPhoneToken("test");
+  await assert.rejects(failed.stBridge.pushSubscribe(), /503/);
+  assert.equal(failedShown, 0);
+});
+
 test("badge snapshots survive restart and notification clicks preserve open drafts", async () => {
   const badges = [],
     actions = [],
@@ -219,6 +284,162 @@ test("a failing native QR detector falls back once and releases the camera", asy
   delete ctx.jsQR;
   await assert.rejects(ctx.stBridge.scanQrCode(), /paste the pairing URL/);
   assert.equal(stopped, 2);
+});
+
+test("QR scanner dismissal releases tracks then smoothly collapses and fades the overlay", async () => {
+  let stopped = 0,
+    removed = false,
+    resolveAnimation;
+  const animationDone = new Promise((resolve) => {
+    resolveAnimation = resolve;
+  });
+  const created = [];
+  class El {
+    constructor(tag) {
+      this.tagName = tag;
+      this.style = {};
+      this.children = [];
+      created.push(this);
+    }
+    append(...nodes) {
+      this.children.push(...nodes);
+    }
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    }
+    get childElementCount() {
+      return this.children.length;
+    }
+    getBoundingClientRect() {
+      return { width: 0, left: 0, top: 0 };
+    }
+    async play() {}
+    remove() {
+      if (this === created[0]) removed = true;
+    }
+    animate(frames, options) {
+      if (this === created[0]) this.anim = { frames, options };
+      return {
+        finished: this === created[0] ? animationDone : Promise.resolve(),
+        cancel() {},
+      };
+    }
+  }
+  const ctx = app({
+    document: { body: { appendChild() {} }, createElement: (tag) => new El(tag) },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getTracks: () => [
+            {
+              stop() {
+                stopped++;
+              },
+            },
+          ],
+        }),
+      },
+    },
+    BarcodeDetector: class {
+      async detect() {
+        return [{ rawValue: "pairing-link" }];
+      }
+    },
+    requestAnimationFrame: queueMicrotask,
+  });
+  const pending = ctx.stBridge.scanQrCode();
+  for (let i = 0; i < 8; i++) await settle();
+  const overlay = created[0];
+  assert.equal(stopped, 1);
+  assert.equal(removed, false);
+  assert.ok(overlay.anim);
+  assert.equal(overlay.anim.frames[0].opacity, 1);
+  assert.equal(overlay.anim.frames[1].opacity, 0);
+  assert.match(overlay.anim.frames[1].transform, /translateY/);
+  assert.match(overlay.anim.frames[1].transform, /scale/);
+  assert.equal(overlay.style.transformOrigin, "center bottom");
+  assert.ok(overlay.anim.options.duration > 0);
+  assert.match(overlay.anim.options.easing, /cubic-bezier/);
+  resolveAnimation();
+  assert.equal(await pending, "pairing-link");
+  assert.equal(removed, true);
+});
+
+test("QR scanner cancel and reduced-motion dismissal release the camera cleanly", async () => {
+  async function scanner({ reduced, cancel }) {
+    let stopped = 0,
+      removed = false,
+      animated = 0;
+    const created = [];
+    class El {
+      constructor(tag) {
+        this.tagName = tag;
+        this.style = {};
+        this.children = [];
+        created.push(this);
+      }
+      append(...nodes) {
+        this.children.push(...nodes);
+      }
+      replaceChildren(...nodes) {
+        this.children = nodes;
+      }
+      get childElementCount() {
+        return this.children.length;
+      }
+      getBoundingClientRect() {
+        return { width: 0, left: 0, top: 0 };
+      }
+      async play() {}
+      remove() {
+        if (this === created[0]) removed = true;
+      }
+      animate() {
+        animated++;
+        return { finished: Promise.resolve(), cancel() {} };
+      }
+    }
+    const ctx = app({
+      document: { body: { appendChild() {} }, createElement: (tag) => new El(tag) },
+      matchMedia: () => ({ matches: reduced, addEventListener() {} }),
+      navigator: {
+        mediaDevices: {
+          getUserMedia: async () => ({
+            getTracks: () => [
+              {
+                stop() {
+                  stopped++;
+                },
+              },
+            ],
+          }),
+        },
+      },
+      BarcodeDetector: class {
+        async detect() {
+          return cancel ? [] : [{ rawValue: "pairing-link" }];
+        }
+      },
+      requestAnimationFrame: queueMicrotask,
+      setTimeout: (fn) => setTimeout(fn, 5),
+    });
+    const pending = ctx.stBridge.scanQrCode();
+    if (cancel) {
+      for (let i = 0; i < 5; i++) await settle();
+      created[4].onclick(); // Cancel Scan button
+      await assert.rejects(pending, /Scan cancelled/);
+    } else {
+      assert.equal(await pending, "pairing-link");
+    }
+    return { stopped, removed, animated };
+  }
+  const reduced = await scanner({ reduced: true, cancel: false });
+  assert.deepEqual(reduced, { stopped: 1, removed: true, animated: 0 });
+  const cancelled = await scanner({ reduced: false, cancel: true });
+  assert.equal(cancelled.stopped, 1);
+  assert.equal(cancelled.removed, true);
+  assert.ok(cancelled.animated >= 1);
 });
 
 test("wake waits for unlock and ignores malformed IDs", async () => {
