@@ -380,6 +380,7 @@ fn pairing_lock_path(gui_dir: &std::path::Path, dedicated: bool) -> std::path::P
 fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Result<std::fs::File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    let uid = unsafe { libc::geteuid() };
     let lock_path = pairing_lock_path(gui_dir, dedicated);
     if let Some(parent) = lock_path.parent() {
         let meta = std::fs::symlink_metadata(parent)
@@ -387,8 +388,8 @@ fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Resu
         if meta.file_type().is_symlink() || !meta.is_dir() {
             anyhow::bail!("pairing lock directory must be a real directory");
         }
-        if dedicated && meta.uid() != 0 && unsafe { libc::geteuid() } == 0 {
-            anyhow::bail!("pairing lock directory must be owned by root");
+        if meta.uid() != uid || meta.mode() & 0o022 != 0 {
+            anyhow::bail!("pairing lock directory must be writable only by the daemon");
         }
     }
     if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
@@ -407,6 +408,9 @@ fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Resu
     let meta = file.metadata().context("inspecting pairing lock")?;
     if !meta.file_type().is_file() {
         anyhow::bail!("pairing lock must be a regular file");
+    }
+    if meta.uid() != uid || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+        anyhow::bail!("pairing lock must be private to the daemon");
     }
     Ok(file)
 }
@@ -632,6 +636,8 @@ mod tests {
             new_pairing_token().chars().take(8).collect::<String>()
         ));
         std::fs::create_dir_all(&d).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
         d
     }
 
@@ -783,6 +789,24 @@ mod tests {
         t.join().unwrap();
         assert!(ok);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dedicated_pairing_lock_requires_private_parent_and_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = gui_tmp("private-lock");
+        let gui = d.join("gui");
+        std::fs::create_dir(&gui).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(open_pairing_lock(&gui, true).is_err());
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        drop(open_pairing_lock(&gui, true).unwrap());
+        let lock = d.join(".sudoloco-pairing.lock");
+        std::fs::hard_link(lock, gui.join("alias")).unwrap();
+        assert!(open_pairing_lock(&gui, true).is_err());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[cfg(unix)]

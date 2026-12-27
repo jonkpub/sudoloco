@@ -134,13 +134,13 @@ struct Focus {
       throw NSError(domain: "SudoLoco", code: 1)
     }
     let content = try await SCShareableContent.excludingDesktopWindows(
-      true, onScreenWindowsOnly: true)
-    return content.windows.compactMap { w in
-      // Include every on-screen capturable layer. Full-display capture excludes
-      // no windows, so floating panels above layer 0 must still be policy-checked.
-      guard w.isOnScreen, w.frame.width > 1, w.frame.height > 1,
-        let app = w.owningApplication
-      else { return nil }
+      false, onScreenWindowsOnly: true)
+    // Full-display capture excludes no windows. Floating panels, menus and
+    // desktop windows must participate in the same blocklist check.
+    return try content.windows.map { w in
+      guard let app = w.owningApplication, !app.applicationName.isEmpty else {
+        throw NSError(domain: "SudoLoco", code: 2)
+      }
       let r = w.frame
       return [
         "class_name": app.applicationName, "title": w.title ?? "",
