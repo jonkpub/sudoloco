@@ -121,9 +121,18 @@ async fn read_frame_with_budget<R: AsyncReadExt + Unpin>(
     frame_budget: &Semaphore,
 ) -> anyhow::Result<Option<AgentIpcMessage>> {
     let mut header = [0u8; 4];
-    match timeout(FRAME_HEADER_TIMEOUT, reader.read_exact(&mut header)).await {
+    // Wait without an idle timeout for byte 0 on an authenticated agent socket;
+    // once a frame starts arriving, bytes 1..4 must complete within FRAME_HEADER_TIMEOUT.
+    match reader.read(&mut header[..1]).await {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(e) => return Err(e.into()),
+    }
+    match timeout(FRAME_HEADER_TIMEOUT, reader.read_exact(&mut header[1..])).await {
         Ok(Ok(_)) => {}
-        Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            anyhow::bail!("unexpected EOF reading agent IPC frame header");
+        }
         Ok(Err(e)) => return Err(e.into()),
         Err(_) => anyhow::bail!("timed out reading agent IPC frame header"),
     }
@@ -1130,5 +1139,24 @@ mod tests {
                 blocked_by_policy: false,
             },
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_agent_connection_survives_past_header_timeout_while_partial_header_times_out() {
+        // 1. Idle connection (>60s before byte 0) stays open and delivers the next frame.
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let reader_task = tokio::spawn(async move { read_frame(&mut server).await });
+        tokio::time::advance(Duration::from_secs(65)).await;
+        write_frame(&mut client, &AgentIpcMessage::StreamStop).await.unwrap();
+        let got = reader_task.await.unwrap().expect("idle connection must survive >60s");
+        assert_eq!(got, Some(AgentIpcMessage::StreamStop));
+
+        // 2. Partial header (1 byte written then stalled) still times out after FRAME_HEADER_TIMEOUT.
+        let (mut client2, mut server2) = tokio::io::duplex(4096);
+        let reader_task2 = tokio::spawn(async move { read_frame(&mut server2).await });
+        client2.write_all(&[0x04]).await.unwrap();
+        tokio::time::advance(FRAME_HEADER_TIMEOUT + Duration::from_secs(1)).await;
+        let err = reader_task2.await.unwrap().expect_err("partial header must time out");
+        assert!(err.to_string().contains("timed out reading agent IPC frame header"));
     }
 }

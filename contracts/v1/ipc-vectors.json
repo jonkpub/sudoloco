@@ -1,0 +1,56 @@
+{
+  "contract": "sudoloco-ipc-v1",
+  "description": "Versioned JSON wire contract fixtures for agent.sock and vault-agent.sock (4-byte LE length-prefixed JSON) enabling independent Blood/Rust implementations.",
+  "agent_ipc_messages": [
+    {
+      "name": "context_request",
+      "json": {
+        "type": "context_request",
+        "request_id": "req-001",
+        "screenshot_mode": "active_window",
+        "blocklist": ["1Password", "Bitwarden"]
+      }
+    },
+    {
+      "name": "context_response_blocked",
+      "json": {
+        "type": "context_response",
+        "request_id": "req-001",
+        "active_window": {
+          "class_name": "1Password",
+          "title": "Vault",
+          "workspace": null,
+          "at": null,
+          "size": null
+        },
+        "screenshot_bytes_b64": null,
+        "blocked_by_policy": true
+      }
+    },
+    {
+      "name": "shell_open",
+      "json": {
+        "type": "shell_open",
+        "session_id": "sh-1",
+        "cols": 80,
+        "rows": 24,
+        "command": "uname -a"
+      }
+    },
+    {
+      "name": "shell_output_exited",
+      "json": {
+        "type": "shell_output",
+        "session_id": "sh-1",
+        "data_b64": "TGludXgK",
+        "exited": 0
+      }
+    },
+    {
+      "name": "stream_stop",
+      "json": {
+        "type": "stream_stop"
+      }
+    }
+  ]
+}
