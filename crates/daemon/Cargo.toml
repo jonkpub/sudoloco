@@ -20,9 +20,9 @@ base64 = { workspace = true }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 rand = { workspace = true }
-# Native Linux iroh endpoint: ring TLS provider (matches the browser side's
-# `default-features = false` wasm build via the standard N0 relay/pkarr infra).
-iroh = { workspace = true, features = ["tls-ring"] }
+# Native Linux iroh endpoint: ring + ML-KEM-768 post-quantum hybrid TLS
+# (matches the browser side's `default-features = false` wasm build).
+iroh = { workspace = true, features = ["tls-ring-ml-kem"] }
 clap = { version = "4.6", features = ["derive"] }
 # WebAuthn ES256 (P-256 ECDSA + SHA-256) assertion verification.
 p256 = "0.14"

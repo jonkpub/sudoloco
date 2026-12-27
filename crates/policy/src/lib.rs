@@ -17,6 +17,11 @@ const DEFAULT_MAX_HEAP_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
 const DEFAULT_MAX_STEPS: u64 = 50_000;
 const DEFAULT_MAX_VALUE_DEPTH: usize = 32;
+const DEFAULT_MAX_SOURCE_BYTES: usize = 64 * 1024;
+const DEFAULT_MAX_OBJECTS: usize = 4_096;
+const DEFAULT_MAX_STRINGS: usize = 4_096;
+const DEFAULT_MAX_ARRAY_LENGTH: usize = 4_096;
+const DEFAULT_MAX_RESULT_BYTES: usize = 256 * 1024;
 
 const FORBIDDEN_AUTO_ALLOW_DECISIONS: &[&str] = &["allow", "bypass", "skip_auth", "auto_approve"];
 
@@ -60,6 +65,11 @@ fn sandboxed_limits() -> Limits {
         max_heap_bytes: Some(DEFAULT_MAX_HEAP_BYTES),
         max_steps: Some(DEFAULT_MAX_STEPS),
         max_value_depth: Some(DEFAULT_MAX_VALUE_DEPTH),
+        max_source_bytes: Some(DEFAULT_MAX_SOURCE_BYTES),
+        max_objects: Some(DEFAULT_MAX_OBJECTS),
+        max_strings: Some(DEFAULT_MAX_STRINGS),
+        max_array_length: Some(DEFAULT_MAX_ARRAY_LENGTH),
+        max_result_bytes: Some(DEFAULT_MAX_RESULT_BYTES),
         ..Limits::default()
     }
 }
