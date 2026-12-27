@@ -134,6 +134,8 @@ fn policy_matches_v1_contract_vectors() {
             peer_uid: 0,
             peer_pid: 0,
             peer_exe: String::new(),
+            exec_env: None,
+            exec_command: None,
             purpose: case.purpose.clone(),
             ttl_secs: case.ttl_secs,
             created_at: 0,

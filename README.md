@@ -218,10 +218,11 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
   `can_vault` phone paired,
   `loco secret-request --reference deadbolt://item/field --requester my-agent --purpose "deploy"`.
   The phone must Face ID-approve a kernel-verified caller identity
-  (`uid`/`pid`/`exe`); `--requester` is only a claimed label. `--exec --env NAME -- cmd`
-  has the daemon inject the value into a supervised child, and revoking that
-  lease kills the child. List or revoke leases with `loco secret-leases` and
-  `loco secret-revoke <lease-id>`.
+  (`uid`/`pid`/`exe`); `--requester` is only a claimed label. `--exec --env NAME -- /abs/cmd`
+  shows that command on the phone, binds it into the Face ID challenge, drops
+  to the caller uid/gid, injects the value into a supervised child, and
+  revoking that lease kills the child. List or revoke leases with
+  `loco secret-leases` and `loco secret-revoke <lease-id>`.
 - **Full build, targeted tests, logging, and release runbooks:**
   [HACKING.md](HACKING.md).
 

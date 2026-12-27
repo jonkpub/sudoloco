@@ -3944,6 +3944,8 @@ mod tests {
             peer_uid: 1000,
             peer_pid: 42,
             peer_exe: "/usr/bin/python3".into(),
+            exec_env: Some("DEADBOLT_SECRET".into()),
+            exec_command: Some(vec!["/usr/bin/deploy".into(), "--prod".into()]),
             purpose: "release train".into(),
             ttl_secs: 60,
             created_at: 1,
@@ -3955,6 +3957,7 @@ mod tests {
         for _ in 0..30 { rt.frame(1.0 / 60.0); }
         assert!(rt.find("secret-sec-1-approve").is_some());
         assert!(rt.find("secret-sec-1-deny").is_some());
+        assert!(rt.find("secret-sec-1-exec").is_some());
         let (x, y) = rt.find("secret-sec-1-approve").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

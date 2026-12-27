@@ -1225,6 +1225,8 @@ mod tests {
                 peer_uid: 1000,
                 peer_pid: 42,
                 peer_exe: "/usr/bin/loco".into(),
+                exec_env: None,
+                exec_command: None,
                 purpose: "release train".into(),
                 ttl_secs: 60,
                 created_at: 1,

@@ -19,7 +19,7 @@ pub const MAX_SECRET_REQUESTER_CHARS: usize = 80;
 pub const MAX_SECRET_PURPOSE_CHARS: usize = 280;
 pub const MAX_SECRET_REFERENCE_CHARS: usize = 256;
 /// Domain separator for the WebAuthn challenge that binds a release request.
-pub const SECRET_RELEASE_CHALLENGE_DOMAIN: &[u8] = b"sudoloco-secret-release-v1\0";
+pub const SECRET_RELEASE_CHALLENGE_DOMAIN: &[u8] = b"sudoloco-secret-release-v2\0";
 
 /// A `deadbolt://[vault/]item/field` reference safe to show on the phone and
 /// pass to the local Deadbolt CLI: ASCII path characters only.
@@ -96,18 +96,35 @@ pub fn secret_release_challenge_with_peer(
     peer_uid: u32,
     peer_pid: i32,
     peer_exe: &str,
+    exec_env: &str,
+    exec_command: &[String],
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(SECRET_RELEASE_CHALLENGE_DOMAIN);
     hasher.update(nonce);
-    for field in [request_id, reference, requester, purpose, peer_exe] {
+    for field in [
+        request_id, reference, requester, purpose, peer_exe, exec_env,
+    ] {
         hasher.update((field.len() as u64).to_be_bytes());
         hasher.update(field.as_bytes());
+    }
+    hasher.update((exec_command.len() as u64).to_be_bytes());
+    for arg in exec_command {
+        hasher.update((arg.len() as u64).to_be_bytes());
+        hasher.update(arg.as_bytes());
     }
     hasher.update(ttl_secs.to_be_bytes());
     hasher.update(peer_uid.to_be_bytes());
     hasher.update(peer_pid.to_be_bytes());
     hasher.finalize().into()
+}
+
+/// Stable encoding of a supervised `--exec` request for display and hashing.
+pub fn exec_command_binding(exec: Option<&SecretExecSpec>) -> (String, Vec<String>) {
+    match exec {
+        Some(spec) => (spec.env.clone(), spec.command.clone()),
+        None => (String::new(), Vec::new()),
+    }
 }
 
 /// Kernel-verified local caller identity shown on the phone.
@@ -138,6 +155,11 @@ pub struct SecretReleasePayload {
     pub peer_pid: i32,
     #[serde(default)]
     pub peer_exe: String,
+    /// Supervised command shown on the phone and bound into the Face ID challenge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_command: Option<Vec<String>>,
     pub purpose: String,
     pub ttl_secs: u64,
     pub created_at: u64,
@@ -307,9 +329,7 @@ mod tests {
     #[test]
     fn deadbolt_reference_accepts_item_field_and_vault_paths() {
         assert!(valid_deadbolt_reference("deadbolt://GitHub/token"));
-        assert!(valid_deadbolt_reference(
-            "deadbolt://personal/GitHub/token"
-        ));
+        assert!(valid_deadbolt_reference("deadbolt://personal/GitHub/token"));
         assert!(valid_deadbolt_reference(
             "deadbolt://vault/name_x@host/field-1"
         ));
@@ -411,6 +431,52 @@ mod tests {
     }
 
     #[test]
+    fn peer_challenge_binds_supervised_exec_command() {
+        let nonce = [9u8; 32];
+        let without_exec = secret_release_challenge_with_peer(
+            &nonce,
+            "req-1",
+            "deadbolt://GitHub/token",
+            "uid=1000 pid=42 exe=/usr/bin/loco",
+            "release train",
+            60,
+            1000,
+            42,
+            "/usr/bin/loco",
+            "",
+            &[],
+        );
+        let with_exec = secret_release_challenge_with_peer(
+            &nonce,
+            "req-1",
+            "deadbolt://GitHub/token",
+            "uid=1000 pid=42 exe=/usr/bin/loco",
+            "release train",
+            60,
+            1000,
+            42,
+            "/usr/bin/loco",
+            "DEADBOLT_SECRET",
+            &["/usr/bin/deploy".into(), "--prod".into()],
+        );
+        let swapped = secret_release_challenge_with_peer(
+            &nonce,
+            "req-1",
+            "deadbolt://GitHub/token",
+            "uid=1000 pid=42 exe=/usr/bin/loco",
+            "release train",
+            60,
+            1000,
+            42,
+            "/usr/bin/loco",
+            "DEADBOLT_SECRET",
+            &["/bin/sh".into(), "-c".into(), "id".into()],
+        );
+        assert_ne!(without_exec, with_exec);
+        assert_ne!(with_exec, swapped);
+    }
+
+    #[test]
     fn released_debug_never_prints_the_secret() {
         let response = SecretIpcResponse::Released {
             lease_id: "lease-1".into(),
@@ -436,6 +502,9 @@ mod tests {
             exec: None,
         };
         let json = serde_json::to_string(&req).unwrap();
-        assert_eq!(serde_json::from_str::<SecretIpcRequest>(&json).unwrap(), req);
+        assert_eq!(
+            serde_json::from_str::<SecretIpcRequest>(&json).unwrap(),
+            req
+        );
     }
 }

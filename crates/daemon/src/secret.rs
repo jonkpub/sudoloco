@@ -2,14 +2,15 @@
 //!
 //! A requester knocks on `secret.sock`. The daemon never auto-releases a
 //! secret: a paired phone with `can_vault` must approve the exact request
-//! (reference, requester, purpose, TTL) with a WebAuthn assertion. On
-//! approval the daemon fetches the field through `vault-agent.sock` and
-//! returns it only to the waiting caller. Audit records keep redacted
-//! metadata; secret values stay in memory for the lease TTL and are never
-//! written to disk, logs, or the hub.
+//! (reference, requester, purpose, TTL, and any `--exec` command) with a
+//! WebAuthn assertion. On approval the daemon fetches the field through
+//! `vault-agent.sock` and returns it only to the waiting caller. Supervised
+//! `--exec` children drop to the caller uid/gid before exec. Audit records
+//! keep redacted metadata; secret values stay in memory for the lease TTL
+//! and are never written to disk, logs, or the hub.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,10 +22,11 @@ use base64::Engine;
 use rand::Rng;
 use sudoloco_policy::SecretReleasePolicyAction;
 use sudoloco_protocol::secret::{
-    clamp_secret_ttl, sanitize_secret_label, secret_release_challenge_with_peer,
-    valid_deadbolt_reference, verified_requester_label, SecretAuditEvent, SecretExecSpec,
-    SecretIpcRequest, SecretIpcResponse, SecretLeaseMeta, SecretReleasePayload,
-    DEFAULT_SECRET_WAIT_SECS, MAX_SECRET_PURPOSE_CHARS, MAX_SECRET_REQUESTER_CHARS,
+    clamp_secret_ttl, exec_command_binding, sanitize_secret_label,
+    secret_release_challenge_with_peer, valid_deadbolt_reference, verified_requester_label,
+    SecretAuditEvent, SecretExecSpec, SecretIpcRequest, SecretIpcResponse, SecretLeaseMeta,
+    SecretReleasePayload, DEFAULT_SECRET_WAIT_SECS, MAX_SECRET_PURPOSE_CHARS,
+    MAX_SECRET_REQUESTER_CHARS,
 };
 use sudoloco_protocol::{sanitize_deny_reason, IrohMessage};
 #[cfg(test)]
@@ -82,6 +84,7 @@ struct ActiveLease {
 #[derive(Debug, Clone)]
 pub struct PeerIdentity {
     pub uid: u32,
+    pub gid: u32,
     pub pid: i32,
     pub exe: String,
 }
@@ -205,7 +208,10 @@ pub async fn bind_secret_socket(path: &Path) -> anyhow::Result<UnixListener> {
         "secret socket owner mismatch after bind"
     );
     let mode = meta.permissions().mode() & 0o777;
-    ensure!(mode == 0o660, "secret socket mode is {mode:o}, expected 660");
+    ensure!(
+        mode == 0o660,
+        "secret socket mode is {mode:o}, expected 660"
+    );
     Ok(listener)
 }
 
@@ -218,9 +224,7 @@ async fn write_secret_frame<T: serde::Serialize>(
         json.len() <= MAX_SECRET_FRAME_BYTES as usize,
         "secret IPC frame exceeds ceiling"
     );
-    writer
-        .write_all(&(json.len() as u32).to_le_bytes())
-        .await?;
+    writer.write_all(&(json.len() as u32).to_le_bytes()).await?;
     writer.write_all(&json).await?;
     writer.flush().await?;
     Ok(())
@@ -295,9 +299,78 @@ fn identity_from_cred(cred: tokio::net::unix::UCred) -> PeerIdentity {
     let pid = cred.pid().unwrap_or(0);
     PeerIdentity {
         uid: cred.uid(),
+        gid: cred.gid(),
         pid,
         exe: peer_exe_path(pid),
     }
+}
+
+struct PeerDrop {
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    user: Option<CString>,
+    home: Option<String>,
+    name: Option<String>,
+}
+
+fn plan_peer_drop(uid: u32, gid: u32) -> std::io::Result<Option<PeerDrop>> {
+    let daemon_uid = crate::current_uid();
+    if daemon_uid == uid {
+        return Ok(None);
+    }
+    if daemon_uid != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "refusing to exec: daemon cannot drop to the caller uid",
+        ));
+    }
+    let (user, home, name) = unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            (None, None, None)
+        } else {
+            let user = CString::new(std::ffi::CStr::from_ptr((*pw).pw_name).to_bytes()).ok();
+            let home = std::ffi::CStr::from_ptr((*pw).pw_dir)
+                .to_str()
+                .ok()
+                .map(str::to_string);
+            let name = std::ffi::CStr::from_ptr((*pw).pw_name)
+                .to_str()
+                .ok()
+                .map(str::to_string);
+            (user, home, name)
+        }
+    };
+    Ok(Some(PeerDrop {
+        uid: uid as libc::uid_t,
+        gid: gid as libc::gid_t,
+        user,
+        home,
+        name,
+    }))
+}
+
+fn apply_peer_drop(drop: &PeerDrop) -> std::io::Result<()> {
+    unsafe {
+        if let Some(user) = &drop.user
+            && libc::initgroups(user.as_ptr(), drop.gid) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::setgid(drop.gid) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::setuid(drop.uid) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::geteuid() != drop.uid || libc::getegid() != drop.gid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "privilege drop did not stick",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn kill_supervised_child(pid: i32) {
@@ -328,8 +401,17 @@ fn valid_exec_spec(spec: &SecretExecSpec) -> Result<(), String> {
             .env
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        || matches!(
+            spec.env.as_str(),
+            "PATH" | "HOME" | "USER" | "LOGNAME" | "SHELL" | "IFS"
+        )
+        || spec.env.starts_with("LD_")
+        || spec.env.starts_with("DYLD_")
     {
         return Err("exec env name is invalid".into());
+    }
+    if !spec.command[0].starts_with('/') {
+        return Err("exec command must be an absolute path".into());
     }
     for arg in &spec.command {
         if arg.is_empty() || arg.len() > 4096 || arg.contains('\0') {
@@ -511,6 +593,7 @@ pub async fn request_release(
     let request_id = crate::decision::new_request_id();
     let mut nonce = [0u8; 32];
     rand::thread_rng().fill(&mut nonce);
+    let (exec_env, exec_command) = exec_command_binding(exec.as_ref());
     let challenge = secret_release_challenge_with_peer(
         &nonce,
         &request_id,
@@ -521,6 +604,8 @@ pub async fn request_release(
         identity.uid,
         identity.pid,
         &identity.exe,
+        &exec_env,
+        &exec_command,
     );
     let now = unix_now();
     let payload = SecretReleasePayload {
@@ -533,6 +618,8 @@ pub async fn request_release(
         peer_uid: identity.uid,
         peer_pid: identity.pid,
         peer_exe: identity.exe.clone(),
+        exec_env: exec.as_ref().map(|spec| spec.env.clone()),
+        exec_command: exec.as_ref().map(|spec| spec.command.clone()),
         purpose: purpose.clone(),
         ttl_secs,
         created_at: now,
@@ -666,6 +753,7 @@ pub async fn request_release(
                         payload.ttl_secs,
                         secret,
                         spec,
+                        identity.clone(),
                     )
                     .await
                 } else {
@@ -740,18 +828,42 @@ async fn run_supervised_exec(
     ttl_secs: u64,
     secret: String,
     spec: SecretExecSpec,
+    identity: PeerIdentity,
 ) -> SecretIpcResponse {
+    let peer_drop = match plan_peer_drop(identity.uid, identity.gid) {
+        Ok(peer_drop) => peer_drop,
+        Err(error) => {
+            let _ = revoke_lease(ctx, &lease_id, "exec_privilege_drop_failed");
+            return SecretIpcResponse::Error {
+                error: format!("refusing to start supervised command: {error}"),
+            };
+        }
+    };
     let mut command = tokio::process::Command::new(&spec.command[0]);
     command
         .args(&spec.command[1..])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
         .env(&spec.env, &secret)
+        .current_dir("/")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    #[cfg(unix)]
-    {
-        command.process_group(0);
+    if let Some(plan) = &peer_drop {
+        if let Some(home) = &plan.home {
+            command.env("HOME", home);
+        }
+        if let Some(name) = &plan.name {
+            command.env("USER", name);
+            command.env("LOGNAME", name);
+        }
+    }
+    command.process_group(0);
+    if let Some(plan) = peer_drop {
+        unsafe {
+            command.pre_exec(move || apply_peer_drop(&plan));
+        }
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -970,7 +1082,10 @@ pub async fn broadcast_secret_state(ctx: &Arc<Ctx>) {
 }
 
 /// CLI client: send one request to the running daemon's `secret.sock`.
-pub async fn ipc_request(path: &Path, request: &SecretIpcRequest) -> anyhow::Result<SecretIpcResponse> {
+pub async fn ipc_request(
+    path: &Path,
+    request: &SecretIpcRequest,
+) -> anyhow::Result<SecretIpcResponse> {
     let mut socket = UnixStream::connect(path)
         .await
         .with_context(|| format!("start loco before requesting a secret ({})", path.display()))?;
@@ -1010,8 +1125,8 @@ fn decode_agent_frame(frame: &[u8]) -> AgentIpcMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{PairedPeer, State};
     use crate::Config;
+    use crate::state::{PairedPeer, State};
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::{Signature, SigningKey};
     use sha2::{Digest, Sha256};
@@ -1103,6 +1218,7 @@ mod tests {
     fn test_identity() -> PeerIdentity {
         PeerIdentity {
             uid: crate::current_uid(),
+            gid: unsafe { libc::getegid() },
             pid: std::process::id() as i32,
             exe: "/usr/bin/test-agent".into(),
         }
@@ -1457,9 +1573,8 @@ mod tests {
         let ctx = test_ctx("policy-deny", &passkey, true);
         {
             let mut state = ctx.state.lock().unwrap();
-            state.rules.policy_script = Some(
-                "function evaluateSecretRelease(ctx) { return 'deny'; }".into(),
-            );
+            state.rules.policy_script =
+                Some("function evaluateSecretRelease(ctx) { return 'deny'; }".into());
         }
         match request_release(
             &ctx,
@@ -1574,12 +1689,10 @@ mod tests {
             .await
             .unwrap();
         });
-        let response = read_secret_frame_with_idle::<SecretIpcResponse>(
-            &mut client,
-            Duration::from_secs(20),
-        )
-        .await
-        .unwrap();
+        let response =
+            read_secret_frame_with_idle::<SecretIpcResponse>(&mut client, Duration::from_secs(20))
+                .await
+                .unwrap();
         writer.await.unwrap();
         assert!(matches!(
             response,
@@ -1650,5 +1763,245 @@ mod tests {
             SecretIpcResponse::Executed { revoked: true, .. } => {}
             other => panic!("expected revoked exec, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn plan_peer_drop_fails_closed_without_root() {
+        let uid = crate::current_uid();
+        let gid = unsafe { libc::getegid() };
+        assert!(plan_peer_drop(uid, gid).unwrap().is_none());
+        if uid != 0 {
+            assert!(plan_peer_drop(uid.wrapping_add(1), gid).is_err());
+        }
+    }
+
+    #[test]
+    fn exec_spec_requires_absolute_command_and_safe_env() {
+        assert!(
+            valid_exec_spec(&SecretExecSpec {
+                env: "DEADBOLT_SECRET".into(),
+                command: vec!["sleep".into(), "1".into()],
+            })
+            .is_err()
+        );
+        assert!(
+            valid_exec_spec(&SecretExecSpec {
+                env: "PATH".into(),
+                command: vec!["/bin/sleep".into(), "1".into()],
+            })
+            .is_err()
+        );
+        assert!(
+            valid_exec_spec(&SecretExecSpec {
+                env: "DEADBOLT_SECRET".into(),
+                command: vec!["/bin/sleep".into(), "1".into()],
+            })
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_exec_request_binds_command_into_payload_and_challenge() {
+        let passkey = make_passkey();
+        let ctx = test_ctx("exec-bind", &passkey, true);
+        let waiter = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                request_release(
+                    &ctx,
+                    "deadbolt://GitHub/token".into(),
+                    "deploy-agent".into(),
+                    "ci".into(),
+                    Some(30),
+                    Some(5),
+                    test_identity(),
+                    Some(SecretExecSpec {
+                        env: "DEADBOLT_SECRET".into(),
+                        command: vec!["/bin/sleep".into(), "30".into()],
+                    }),
+                )
+                .await
+            })
+        };
+        let (request_id, challenge) = wait_for_pending(&ctx).await;
+        let payload = ctx
+            .secrets
+            .pending
+            .lock()
+            .unwrap()
+            .get(&request_id)
+            .unwrap()
+            .payload
+            .clone();
+        assert_eq!(payload.exec_env.as_deref(), Some("DEADBOLT_SECRET"));
+        assert_eq!(
+            payload.exec_command.as_deref(),
+            Some(["/bin/sleep".to_string(), "30".to_string()].as_slice())
+        );
+        assert_eq!(
+            B64.decode(payload.webauthn_challenge_b64.as_bytes())
+                .unwrap(),
+            challenge
+        );
+        apply_secret_verdict(
+            &ctx,
+            &"ab".repeat(32),
+            &IrohMessage::SecretReleaseDeny {
+                request_id,
+                reason: Some("stop".into()),
+            },
+        )
+        .unwrap();
+        let _ = waiter.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn supervised_exec_runs_as_caller_uid_without_daemon_env() {
+        let passkey = make_passkey();
+        let ctx = test_ctx("exec-uid", &passkey, true);
+        spawn_vault_broker(
+            ctx.clone(),
+            serde_json::json!({ "ok": true, "stdout": "exec-secret\n" }),
+        );
+        let marker = std::env::temp_dir().join(format!(
+            "loco-secret-exec-uid-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        unsafe {
+            std::env::set_var("SUDOLOCO_SECRET_EXEC_LEAK", "daemon-env");
+        }
+        let waiter = {
+            let ctx = ctx.clone();
+            let marker = marker.clone();
+            tokio::spawn(async move {
+                request_release(
+                    &ctx,
+                    "deadbolt://GitHub/token".into(),
+                    "deploy-agent".into(),
+                    "ci".into(),
+                    Some(30),
+                    Some(5),
+                    test_identity(),
+                    Some(SecretExecSpec {
+                        env: "DEADBOLT_SECRET".into(),
+                        command: vec![
+                            "/bin/sh".into(),
+                            "-c".into(),
+                            format!(
+                                "printf '%s %s %s' \"$(id -u)\" \"${{SUDOLOCO_SECRET_EXEC_LEAK-}}\" \"$DEADBOLT_SECRET\" > '{}'",
+                                marker.display()
+                            ),
+                        ],
+                    }),
+                )
+                .await
+            })
+        };
+        let (request_id, challenge) = wait_for_pending(&ctx).await;
+        let (auth, client, sig) = sign_assertion(&passkey, &challenge);
+        apply_secret_verdict(
+            &ctx,
+            &"ab".repeat(32),
+            &IrohMessage::SecretReleaseApprove {
+                request_id,
+                credential_id: passkey.cred_id.clone(),
+                authenticator_data_b64: auth,
+                client_data_json_b64: client,
+                signature_b64: sig,
+            },
+        )
+        .unwrap();
+        match waiter.await.unwrap() {
+            SecretIpcResponse::Executed {
+                revoked: false,
+                exit_code: Some(0),
+                ..
+            } => {}
+            other => panic!("expected successful exec, got {other:?}"),
+        }
+        let recorded = std::fs::read_to_string(&marker).unwrap();
+        let _ = std::fs::remove_file(&marker);
+        unsafe {
+            std::env::remove_var("SUDOLOCO_SECRET_EXEC_LEAK");
+        }
+        let expected = format!("{}  exec-secret", crate::current_uid());
+        assert_eq!(recorded, expected);
+    }
+
+    #[tokio::test]
+    async fn root_daemon_drops_supervised_exec_to_caller_uid() {
+        if crate::current_uid() != 0 {
+            return;
+        }
+        let passkey = make_passkey();
+        let ctx = test_ctx("exec-root-drop", &passkey, true);
+        spawn_vault_broker(
+            ctx.clone(),
+            serde_json::json!({ "ok": true, "stdout": "exec-secret\n" }),
+        );
+        let marker = std::env::temp_dir().join(format!(
+            "loco-secret-exec-root-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let caller = PeerIdentity {
+            uid: 1000,
+            gid: 1000,
+            pid: std::process::id() as i32,
+            exe: "/usr/bin/test-agent".into(),
+        };
+        let waiter = {
+            let ctx = ctx.clone();
+            let marker = marker.clone();
+            let caller = caller.clone();
+            tokio::spawn(async move {
+                request_release(
+                    &ctx,
+                    "deadbolt://GitHub/token".into(),
+                    "deploy-agent".into(),
+                    "ci".into(),
+                    Some(30),
+                    Some(5),
+                    caller,
+                    Some(SecretExecSpec {
+                        env: "DEADBOLT_SECRET".into(),
+                        command: vec![
+                            "/bin/sh".into(),
+                            "-c".into(),
+                            format!("printf '%s' \"$(id -u)\" > '{}'", marker.display()),
+                        ],
+                    }),
+                )
+                .await
+            })
+        };
+        let (request_id, challenge) = wait_for_pending(&ctx).await;
+        let (auth, client, sig) = sign_assertion(&passkey, &challenge);
+        apply_secret_verdict(
+            &ctx,
+            &"ab".repeat(32),
+            &IrohMessage::SecretReleaseApprove {
+                request_id,
+                credential_id: passkey.cred_id.clone(),
+                authenticator_data_b64: auth,
+                client_data_json_b64: client,
+                signature_b64: sig,
+            },
+        )
+        .unwrap();
+        match waiter.await.unwrap() {
+            SecretIpcResponse::Executed {
+                revoked: false,
+                exit_code: Some(0),
+                ..
+            } => {}
+            other => panic!("expected successful dropped exec, got {other:?}"),
+        }
+        let recorded = std::fs::read_to_string(&marker).unwrap();
+        let _ = std::fs::remove_file(&marker);
+        assert_eq!(recorded, "1000");
     }
 }

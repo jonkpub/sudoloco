@@ -1,6 +1,6 @@
 //! Face ID-gated Deadbolt secret-release cards and active lease rows.
 
-use rune::{col, row, text, El, Tx};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
 use crate::state::{App, PendingSecretRelease};
@@ -73,9 +73,36 @@ fn approval_card(pending: &PendingSecretRelease, k: &rune_kit::Kit) -> El {
                 .wrap(),
         )
         .child(
-            text(format!("Lease {}s after Face ID approval", request.ttl_secs))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
+            text(match (&request.exec_command, &request.exec_env) {
+                (Some(command), Some(env)) => {
+                    format!(
+                        "Will run as uid {}: {}={}",
+                        request.peer_uid,
+                        env,
+                        command.join(" ")
+                    )
+                }
+                (Some(command), None) => {
+                    format!(
+                        "Will run as uid {}: {}",
+                        request.peer_uid,
+                        command.join(" ")
+                    )
+                }
+                _ => format!("Direct delivery to uid {} after approval", request.peer_uid),
+            })
+            .key(format!("secret-{}-exec", request.id))
+            .font(k.ty.mono)
+            .color(k.c.text_muted)
+            .wrap(),
+        )
+        .child(
+            text(format!(
+                "Lease {}s after Face ID approval",
+                request.ttl_secs
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
         )
         .child(
             row()
@@ -141,7 +168,11 @@ pub fn lease_list(s: &App, k: &rune_kit::Kit) -> El {
                         .grow(1.0)
                         .shrink()
                         .gap(2.0)
-                        .child(text(lease.requester.clone()).font(k.ty.ui).color(k.c.text_base))
+                        .child(
+                            text(lease.requester.clone())
+                                .font(k.ty.ui)
+                                .color(k.c.text_base),
+                        )
                         .child(
                             text(lease.reference.clone())
                                 .font(k.ty.mono)

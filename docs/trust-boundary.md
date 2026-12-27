@@ -32,8 +32,9 @@ the unprivileged desktop user).
   - `/run/sudoloco/secret.sock` (`0660`, `crates/daemon/src/secret.rs`) accepts
     local secret-release requests from the daemon UID or `SUDOLOCO_AGENT_UID`.
     Approval still requires a `can_vault` phone Face ID assertion bound to the
-    request; secret values are returned only to the waiting caller and never
-    written to audit history.
+    request, including any `--exec` command and env name. Supervised children
+    drop to the caller uid/gid before exec; secret values are returned only to
+    the waiting caller and never written to audit history.
 - **Persistent key material on disk:** `state.json` (`0600` inside a `0700`
   directory, `crates/daemon/src/state.rs:145-160`) is written atomically via
   sibling lock (`state.lock`) and rename.

@@ -241,6 +241,8 @@ pub fn evaluate_secret_release_policy(
         "peer_uid": req.peer_uid,
         "peer_pid": req.peer_pid,
         "peer_exe": req.peer_exe,
+        "exec_env": req.exec_env,
+        "exec_command": req.exec_command,
         "purpose": req.purpose,
         "ttl_secs": req.ttl_secs,
     });
@@ -494,6 +496,8 @@ mod tests {
             peer_uid: 1000,
             peer_pid: 42,
             peer_exe: "/usr/bin/loco".into(),
+            exec_env: None,
+            exec_command: None,
             purpose: "release".into(),
             ttl_secs: 60,
             created_at: 0,

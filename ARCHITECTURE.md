@@ -332,7 +332,9 @@ Preserve these seven invariants across every future change:
   invoking whitelisted read-oriented `deadbolt` subcommands with passphrases on
   `stdin`. Local agents request a named field through `loco secret-request` /
   `/run/sudoloco/secret.sock`; the phone must Face ID-approve the bound
-  request before the daemon fetches and leases the value.
+  request before the daemon fetches and leases the value. `--exec` children
+  run as the caller uid/gid, never as the root daemon, and the approved
+  command is part of the WebAuthn challenge.
 
 - ***Why* three separate ALPNs instead of multiplexing over one QUIC connection?**
   Isolating `/auth/1`, `/stream/1`, and `/vault/1` lets `LaneHandler` enforce
