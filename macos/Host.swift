@@ -161,7 +161,9 @@ final class HostSession {
       "SUDOLOCO_GUI_CONFIRM": "1",
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
       "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
-      "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
+      "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock",
+      "SUDOLOCO_VAULT_AGENT_SOCKET": root + "/vault-agent.sock",
+      "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
       "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
     var fileSecrets: [String: String]?

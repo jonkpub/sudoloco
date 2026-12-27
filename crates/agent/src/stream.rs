@@ -1619,6 +1619,9 @@ pub async fn handle_stream_input_ticket(
         state: &state,
         ticket,
     };
+    // Acquire the ordering slot before any reject path so a later ticket
+    // cannot finish first and rewind `input_done`.
+    let _guard = state.lock_input(ticket).await;
     let rules = state.rules().await;
     if !rules.allow_remote_input {
         log_warn("stream input refused: `allow_remote_input` is disabled in the local rules");
@@ -1631,7 +1634,6 @@ pub async fn handle_stream_input_ticket(
             return;
         }
     };
-    let _guard = state.lock_input(ticket).await;
     if cfg!(target_os = "macos") {
         #[cfg(target_os = "macos")]
         let _ = tokio::time::timeout(
@@ -3004,5 +3006,73 @@ mod tests {
         .await;
         assert_eq!(executed.load(Ordering::SeqCst), 1);
         assert!(!state.key_was_pressed("shift"));
+    }
+
+    #[tokio::test]
+    async fn rejected_input_tickets_do_not_stall_later_events() {
+        let state = Arc::new(crate::AgentState::new());
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+        state.set_rules(rules).await;
+
+        let t0 = state.next_input_ticket();
+        let t1 = state.next_input_ticket();
+        let t2 = state.next_input_ticket();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let holder = {
+            let state = Arc::clone(&state);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                {
+                    let _guard = state.lock_input(t0).await;
+                    started.notify_one();
+                    release.notified().await;
+                }
+                state.finish_input(t0);
+            })
+        };
+        started.notified().await;
+
+        let rejected = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                handle_stream_input_ticket(
+                    state,
+                    InputEvent::KeyDown {
+                        key: "not a valid key!".into(),
+                    },
+                    Some(t1),
+                )
+                .await;
+            })
+        };
+        let later = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                handle_stream_input_ticket(
+                    state,
+                    InputEvent::KeyDown { key: "a".into() },
+                    Some(t2),
+                )
+                .await;
+            })
+        };
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        release.notify_one();
+        holder.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            rejected.await.unwrap();
+            later.await.unwrap();
+        })
+        .await
+        .expect("rejected tickets must not stall later input");
+        assert_eq!(
+            state.input_done.load(std::sync::atomic::Ordering::SeqCst),
+            3
+        );
     }
 }

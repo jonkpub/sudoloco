@@ -61,6 +61,7 @@ case ${1:-} in
     else
       echo 'System host registered, disarmed. PAM unchanged. Restart the app and pair the system identity.'
     fi
+    echo 'Optional Worker tokens: install root-readable host-token and phone-token files beside the system data directory.'
     ;;
   enable-pam)
     [[ -S $base/pam.sock && -f $base/pam_sudoloco.so && ! -L $pam ]]

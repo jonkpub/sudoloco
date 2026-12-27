@@ -33,4 +33,4 @@ clang -Wall -Wextra -Werror scripts/test-mac-pam.c -lpam -o "$build-mac/check-pa
 ## Experimental System PAM Cautions (`install-system.sh`, `pam_sudoloco.m`, `system-host`)
 
 - Never edit `/etc/pam.d/sudo*` or test `install-system.sh` outside a disposable Mac with a root recovery shell.
-- System install now resolves both sibling and bundled `SudoLoco.app` layouts, waits for `pam.sock`, and supports upgrade/reinstall while preserving private state. `system-host` exports `SUDOLOCO_GUI_CONFIRM=1`, `SUDOLOCO_GUI_DIR`, and loads `SUDOLOCO_HOST_TOKEN` from a root-readable token file. Live PAM policy and notarization remain unverified on CI.
+- System install now resolves both sibling and bundled `SudoLoco.app` layouts, waits for `pam.sock`, and supports upgrade/reinstall while preserving private state. `system-host` exports `SUDOLOCO_GUI_CONFIRM=1`, `SUDOLOCO_GUI_DIR`, `SUDOLOCO_VAULT_AGENT_SOCKET`, and loads `SUDOLOCO_HOST_TOKEN` / `SUDOLOCO_PHONE_TOKEN` from root-readable token files. Live PAM policy and notarization remain unverified on CI.

@@ -97,7 +97,7 @@ app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
 > 1. **Unsigned bundled PAM module policy:** macOS PAM may refuse ad-hoc signed modules — never disable SIP or system protections to load it.
 > 2. **No macOS CI:** installer upgrade, ScreenCaptureKit window enumeration, and live System PAM still need a disposable Mac.
 >
-> Re-running `install-system.sh install` upgrades binaries and preserves private state. `system-host` loads `SUDOLOCO_HOST_TOKEN` from a root-readable `host-token` file in the system data directory when present, and pairing confirmation uses `SUDOLOCO_GUI_DIR`.
+> Re-running `install-system.sh install` upgrades binaries and preserves private state. `system-host` loads `SUDOLOCO_HOST_TOKEN` and `SUDOLOCO_PHONE_TOKEN` from root-readable `host-token` and `phone-token` files in the system data directory when present, points `SUDOLOCO_VAULT_AGENT_SOCKET` at the system vault socket, and pairing confirmation uses `SUDOLOCO_GUI_DIR`.
 
 For isolated testing on a disposable Mac with a separate recovery root/terminal session open, review `bundle/System/install-system.sh`, `macos/system-host`, and `macos/pam_sudoloco.m` before running any privileged command. Run from the extracted `bundle/` directory (not `Contents/Resources/System/`):
 

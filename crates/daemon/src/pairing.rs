@@ -257,10 +257,10 @@ fn confirm_pairing_via_gui_file(
     }
     let req_path = gui_dir.join("pending_pair.json");
     let dec_path = gui_dir.join("pending_pair_decision.json");
-    if req_path.exists() {
-        anyhow::bail!("pairing confirmation already in progress");
-    }
-    let _ = std::fs::remove_file(&dec_path);
+    // The exclusive lock means any leftover handshake files are from a crashed
+    // previous attempt, not a live concurrent confirmation.
+    remove_handshake_file(&req_path)?;
+    remove_handshake_file(&dec_path)?;
 
     let payload = serde_json::json!({
         "peer_node_id": candidate.peer_node_id,
@@ -346,15 +346,41 @@ fn prepare_gui_dir(
         anyhow::bail!("GUI confirmation directory must be a real directory");
     }
     if dedicated && meta.uid() == 0 {
-        // Root-owned and traversable so the agent UID can open handshake files
-        // that are later chowned to that UID. Never apply this to SUDOLOCO_DATA_DIR.
-        std::os::unix::fs::chown(gui_dir, Some(0), None)
-            .context("keeping dedicated GUI directory owned by root")?;
-        std::fs::set_permissions(gui_dir, std::fs::Permissions::from_mode(0o711))
-            .context("setting dedicated GUI directory mode 0711")?;
-        let _ = agent_uid;
+        // Root-owned sticky directory, group-writable by the desktop user so
+        // the widget can create pending_pair_decision.json. Sticky bit stops
+        // the desktop user from replacing root-owned handshake files.
+        // Never apply this to SUDOLOCO_DATA_DIR.
+        let gid = agent_uid.and_then(primary_gid_for_uid);
+        std::os::unix::fs::chown(gui_dir, Some(0), gid)
+            .context("setting dedicated GUI directory owner root:agent-gid")?;
+        std::fs::set_permissions(gui_dir, std::fs::Permissions::from_mode(0o1770))
+            .context("setting dedicated GUI directory mode 1770")?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn primary_gid_for_uid(uid: u32) -> Option<u32> {
+    let pw = unsafe { libc::getpwuid(uid) };
+    if pw.is_null() {
+        None
+    } else {
+        Some(unsafe { (*pw).pw_gid })
+    }
+}
+
+#[cfg(unix)]
+fn remove_handshake_file(path: &std::path::Path) -> anyhow::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || meta.file_type().is_file() => {
+            std::fs::remove_file(path)
+                .with_context(|| format!("removing stale {}", path.display()))?;
+            Ok(())
+        }
+        Ok(_) => anyhow::bail!("{} is not a regular handshake file", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("inspecting {}", path.display())),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -678,6 +704,64 @@ mod tests {
             confirm_pairing_via_gui_file(&c, &link, None, std::time::Duration::from_millis(50))
                 .unwrap_err();
         assert!(err.to_string().contains("symlink") || err.to_string().contains("real directory"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn leftover_pending_pair_is_cleared_once_lock_is_held() {
+        let d = gui_tmp("stale");
+        let c = pairing_confirmation(&"ab".repeat(32), "cred-1", &[4u8; 64]);
+        std::fs::write(d.join("pending_pair.json"), r#"{"stale":true}"#).unwrap();
+        std::fs::write(
+            d.join("pending_pair_decision.json"),
+            r#"{"fingerprint":"old","approved":true}"#,
+        )
+        .unwrap();
+        let dd = d.clone();
+        let fp = c.fingerprint.clone();
+        let t = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if dd.join("pending_pair.json").exists() {
+                    let raw = std::fs::read_to_string(dd.join("pending_pair.json")).unwrap();
+                    if raw.contains(&fp) {
+                        std::fs::write(
+                            dd.join("pending_pair_decision.json"),
+                            format!(r#"{{"fingerprint":"{fp}","approved":true}}"#),
+                        )
+                        .unwrap();
+                        return;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let ok =
+            confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        assert!(ok);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dedicated_gui_dir_mode_allows_decision_writes() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let d = gui_tmp("mode");
+        let gui = d.join("gui");
+        std::fs::create_dir_all(&gui).unwrap();
+        prepare_gui_dir(&gui, true, Some(unsafe { libc::getuid() })).unwrap();
+        let meta = std::fs::symlink_metadata(&gui).unwrap();
+        assert!(meta.is_dir());
+        assert!(!meta.file_type().is_symlink());
+        if meta.uid() == 0 {
+            assert_eq!(meta.permissions().mode() & 0o7777, 0o1770);
+            std::fs::write(gui.join("pending_pair_decision.json"), "{}").unwrap();
+        } else {
+            // Unprivileged tests cannot chown to root; the directory must still
+            // accept a decision file from the current user.
+            std::fs::write(gui.join("pending_pair_decision.json"), "{}").unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

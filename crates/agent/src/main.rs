@@ -63,7 +63,7 @@ pub struct AgentState {
     input_lock: Mutex<()>,
     pressed_keys: std::sync::Mutex<HashSet<String>>,
     input_seq: std::sync::atomic::AtomicU64,
-    input_done: std::sync::atomic::AtomicU64,
+    pub(crate) input_done: std::sync::atomic::AtomicU64,
 }
 
 impl AgentState {
