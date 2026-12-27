@@ -494,15 +494,24 @@ pub enum IrohMessage {
         title: String,
         snapshot_b64: String,
         metadata_json: String,
+        #[serde(default)]
+        webauthn_challenge_b64: String,
     },
     /// Return a message to the caller without resuming the suspended program.
     VmReply { vm_id: String, message: String },
     VmResume {
         vm_id: String,
-        snapshot_b64: String,
         approved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authenticator_data_b64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_data_json_b64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature_b64: Option<String>,
     },
     // Vault lane (/sudoloco/vault/1): Face ID session unlock + TTL gating
     VaultChallengeRequest,

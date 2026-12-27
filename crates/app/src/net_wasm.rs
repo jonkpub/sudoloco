@@ -99,7 +99,7 @@ enum Cmd {
     },
     /// Phase 4: resume or abort a paused `psychoscript` VM gate.
     #[allow(dead_code)]
-    VmResume { vm_id: String, snapshot_b64: String, approved: bool, reason: Option<String> },
+    VmApprove { vm_id: String, challenge_b64: String, reason: Option<String> },
     Ping,
 }
 
@@ -526,10 +526,27 @@ async fn run(
                     tx.instant();
                 });
             }
-            Cmd::VmResume { vm_id, snapshot_b64, approved, reason } => {
-                let msg = IrohMessage::VmResume { vm_id, snapshot_b64, approved, reason };
-                if let Ok(Some(reply)) = request(&auth_conn, &msg).await {
-                    apply_event(&app, &auth_conn, reply);
+            Cmd::VmApprove { vm_id, challenge_b64, reason } => {
+                let key = RequestKey::Gate(vm_id.clone());
+                let fields = bridge::webauthn_assert(&challenge_b64, &node_id).await
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string()));
+                match fields {
+                    Ok(fields) => {
+                        let msg = IrohMessage::VmResume {
+                            vm_id,
+                            approved: true,
+                            reason,
+                            credential_id: Some(fields["credentialId"].as_str().unwrap_or_default().into()),
+                            authenticator_data_b64: Some(fields["authenticatorData"].as_str().unwrap_or_default().into()),
+                            client_data_json_b64: Some(fields["clientDataJSON"].as_str().unwrap_or_default().into()),
+                            signature_b64: Some(fields["signature"].as_str().unwrap_or_default().into()),
+                        };
+                        send_response(&app, &auth_conn, key, &msg).await;
+                    }
+                    Err(e) => app.update(move |s, tx| {
+                        s.finish_response(&key, false, format!("Passkey cancelled: {e}"));
+                        tx.instant();
+                    }),
                 }
             }
             Cmd::PairComplete {
@@ -1001,7 +1018,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         // Phase 4: a psychoscript gate suspended mid-run and teleported its VM
         // here. The gate's own `requestApproval(reason)` string rides inside
         // `metadata_json`; the snapshot resumes on the host after Face ID.
-        IrohMessage::VmTeleport { vm_id, title, snapshot_b64, metadata_json } => {
+        IrohMessage::VmTeleport { vm_id, title, snapshot_b64, metadata_json, webauthn_challenge_b64 } => {
             let reason = vm_gate_reason(&metadata_json, &title);
             app.update(move |s, tx| {
                 if s.vm_gates.iter().any(|g| g.vm_id == vm_id) { return; }
@@ -1013,6 +1030,7 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                     reason,
                     metadata_json,
                     snapshot_b64,
+                    webauthn_challenge_b64,
                 });
                 s.tab = crate::state::Tab::Feed;
                 s.sync_app_badge();
@@ -1129,10 +1147,25 @@ pub fn respond(net: &NetHandle, app: &App, key: RequestKey, action: Response, me
         },
         RequestKey::Gate(id) if action == Response::Reply =>
             IrohMessage::VmReply { vm_id: id.clone(), message: message.unwrap_or_default() },
-        RequestKey::Gate(id) => {
+        RequestKey::Gate(id) if action == Response::Approve => {
             let Some(gate) = app.vm_gates.iter().find(|g| g.vm_id == *id) else { return false };
-            IrohMessage::VmResume { vm_id: id.clone(), snapshot_b64: gate.snapshot_b64.clone(),
-                approved: action == Response::Approve, reason: message }
+            return net.tx.send(Cmd::VmApprove {
+                vm_id: id.clone(),
+                challenge_b64: gate.webauthn_challenge_b64.clone(),
+                reason: message,
+            }).is_ok();
+        }
+        RequestKey::Gate(id) => {
+            if !app.vm_gates.iter().any(|g| g.vm_id == *id) { return false; }
+            IrohMessage::VmResume {
+                vm_id: id.clone(),
+                approved: false,
+                reason: message,
+                credential_id: None,
+                authenticator_data_b64: None,
+                client_data_json_b64: None,
+                signature_b64: None,
+            }
         }
     };
     net.tx.send(Cmd::Respond(key, Box::new(msg))).is_ok()
