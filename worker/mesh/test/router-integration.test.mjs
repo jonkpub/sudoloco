@@ -478,12 +478,19 @@ test("router integration: mesh topology, link registration and revocation", asyn
 });
 
 test("router integration: hardware attestation challenge binding and replay fencing", async (t) => {
-  const { env, ownerKey, pullKey } = createEnv(t);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });
   const trustedHardwareKeyHex = spki
     .subarray(spki.length - 32)
     .toString("hex");
+  const measurement = "sha256:" + "c".repeat(64);
+  const reviewerKey = randomBytes(32).toString("hex");
+  const { env, ownerKey, pullKey } = createEnv(t, {
+    MESH_REVIEWER: reviewerKey,
+    MESH_HARDWARE_KEYS: JSON.stringify({
+      laptop: { trustedHardwareKeyHex, approvedMeasurements: [measurement] },
+    }),
+  });
 
   const unauthenticated = await call(
     env,
@@ -503,7 +510,6 @@ test("router integration: hardware attestation challenge binding and replay fenc
   assert.match(challenge.challengeNonce, /^[0-9a-f]{64}$/);
   assert.ok(challenge.expiresAt > challenge.issuedAt);
 
-  const measurement = "sha256:" + "c".repeat(64);
   const issuedAt = Date.now();
   const expiresAt = issuedAt + 30_000;
   const quote = {
@@ -528,12 +534,16 @@ test("router integration: hardware attestation challenge binding and replay fenc
     Buffer.from(statement),
     privateKey,
   ).toString("hex");
-  const attestBody = {
-    quote,
-    signature,
-    trustedHardwareKeyHex,
-    approvedMeasurements: [measurement],
-  };
+  // Trust anchors come from server config only; body-supplied ones are ignored.
+  const attestBody = { quote, signature };
+
+  // Reviewer tokens must not call node attestation.
+  const reviewerRes = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: reviewerKey,
+    body: attestBody,
+  });
+  assert.equal(reviewerRes.status, 401);
 
   // A structured challenge binds verification to the route node ID.
   const wrongNodeRes = await call(env, "/v1/nodes/other-node/attest", {
@@ -596,8 +606,8 @@ test("router integration: hardware attestation challenge binding and replay fenc
     body: {
       quote: quote2,
       signature: signature2,
-      trustedHardwareKeyHex,
-      approvedMeasurements: [measurement],
+      // Attacker-supplied anchors must not widen the server-pinned measurements.
+      approvedMeasurements: ["sha256:unapproved"],
     },
   });
   assert.equal(unapprovedRes.status, 403);
@@ -775,4 +785,48 @@ test("router integration: signed policy bundle load, readback and downgrade reje
     await call(env, "/v1/policy/bundles", { token: ownerKey })
   ).json();
   assert.equal(finalState.active.version, "2.0.0");
+});
+
+test("router integration: attestation fails closed without server-configured trust anchors", async (t) => {
+  const { env, pullKey } = createEnv(t);
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const trustedHardwareKeyHex = spki.subarray(spki.length - 32).toString("hex");
+  const ch = await (
+    await call(env, "/v1/nodes/laptop/attest-challenge", { method: "POST", token: pullKey, body: {} })
+  ).json();
+  const quote = {
+    nodeId: "laptop",
+    challengeNonce: ch.challengeNonce,
+    measurement: "sha256:" + "d".repeat(64),
+    hardwareModel: "TPM",
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 30_000,
+  };
+  const signature = sign(
+    null,
+    Buffer.from(
+      JSON.stringify([
+        "sudoloco-attest-v1",
+        quote.nodeId,
+        quote.challengeNonce,
+        quote.measurement,
+        quote.hardwareModel,
+        quote.issuedAt,
+        quote.expiresAt,
+      ]),
+    ),
+    privateKey,
+  ).toString("hex");
+  const res = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: pullKey,
+    body: {
+      quote,
+      signature,
+      trustedHardwareKeyHex,
+      approvedMeasurements: [quote.measurement],
+    },
+  });
+  assert.equal(res.status, 503, await res.clone().text());
 });

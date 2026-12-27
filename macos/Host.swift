@@ -33,6 +33,8 @@ let systemMode =
   overrideDir == nil
   && (try? String(contentsOfFile: systemDir + "/owner", encoding: .utf8)) == String(getuid())
 let root = systemMode ? systemDir : state.path
+// Pairing GUI handshake dir; must match SUDOLOCO_GUI_DIR exported by macos/system-host.
+let pairGuiDir = systemMode ? systemDir + "/gui" : state.path
 let config = state.appendingPathComponent("host.json")
 let args = CommandLine.arguments
 

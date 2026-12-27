@@ -49,16 +49,19 @@ pub fn pairing_confirmation(
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
     #[cfg(unix)]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
-        let gui_dir = std::env::var("SUDOLOCO_GUI_DIR")
-            .ok()
-            .filter(|d| !d.is_empty())
-            .or_else(|| {
-                std::env::var("SUDOLOCO_DATA_DIR")
-                    .ok()
-                    .filter(|d| !d.is_empty())
-            });
+        let gui_dir = resolve_gui_dir_from_env(
+            std::env::var("SUDOLOCO_GUI_DIR").ok().as_deref(),
+            std::env::var("SUDOLOCO_DATA_DIR").ok().as_deref(),
+        );
         if let Some(dir) = gui_dir {
-            return confirm_pairing_via_gui_file(candidate, std::path::Path::new(&dir));
+            let agent_uid =
+                configured_agent_uid_from_env(std::env::var("SUDOLOCO_AGENT_UID").ok().as_deref())?;
+            return confirm_pairing_via_gui_file(
+                candidate,
+                &dir,
+                agent_uid,
+                std::time::Duration::from_secs(55),
+            );
         }
         #[cfg(target_os = "macos")]
         return confirm_pairing_on_macos_dialog(candidate);
@@ -117,16 +120,174 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
 }
 
 #[cfg(unix)]
-fn confirm_pairing_via_gui_file(
-    candidate: &PairingConfirmation,
-    data_dir: &std::path::Path,
-) -> anyhow::Result<bool> {
-    use std::io::Write;
+fn resolve_gui_dir_from_env(
+    gui_dir: Option<&str>,
+    data_dir: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    gui_dir
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .or_else(|| data_dir.map(str::trim).filter(|d| !d.is_empty()))
+        .map(std::path::PathBuf::from)
+}
+
+#[cfg(unix)]
+fn configured_agent_uid_from_env(raw: Option<&str>) -> anyhow::Result<Option<u32>> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let uid = trimmed
+        .parse::<u32>()
+        .map_err(|_| anyhow!("SUDOLOCO_AGENT_UID must be a numeric UID, got {raw:?}"))?;
+    Ok(Some(uid))
+}
+
+#[cfg(target_os = "macos")]
+const fn o_nofollow_flag() -> i32 {
+    0x0100
+}
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "m68k"
+    )
+))]
+const fn o_nofollow_flag() -> i32 {
+    0o100000
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "m68k"
+    ))
+))]
+const fn o_nofollow_flag() -> i32 {
+    0o400000
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+const fn o_nofollow_flag() -> i32 {
+    0
+}
+
+#[cfg(target_os = "macos")]
+const fn o_nonblock_flag() -> i32 {
+    0x0004
+}
+
+#[cfg(all(
+    target_os = "linux",
+    not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))
+))]
+const fn o_nonblock_flag() -> i32 {
+    0o4000
+}
+
+#[cfg(all(
+    unix,
+    not(target_os = "macos"),
+    any(
+        not(target_os = "linux"),
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )
+))]
+const fn o_nonblock_flag() -> i32 {
+    0
+}
+
+#[cfg(unix)]
+fn open_regular_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let _ = std::fs::create_dir_all(data_dir);
-    let req_path = data_dir.join("pending_pair.json");
-    let dec_path = data_dir.join("pending_pair_decision.json");
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "refusing symlink",
+        ));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    opts.custom_flags(o_nofollow_flag() | o_nonblock_flag());
+    opts.open(path)
+}
+
+#[cfg(unix)]
+fn read_verified_pair_decision(
+    dec_path: &std::path::Path,
+    allowed_uids: &[u32],
+    expected_fingerprint: &str,
+) -> anyhow::Result<Option<bool>> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+
+    let file = match open_regular_nofollow(dec_path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).context("opening pending_pair_decision.json with O_NOFOLLOW");
+        }
+    };
+    let meta = file
+        .metadata()
+        .context("inspecting pending_pair_decision.json metadata")?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("pending_pair_decision.json is not a regular file");
+    }
+    if !allowed_uids.contains(&meta.uid()) {
+        anyhow::bail!(
+            "pending_pair_decision.json owned by uid {}, expected one of {:?}",
+            meta.uid(),
+            allowed_uids
+        );
+    }
+    let mut raw = String::new();
+    file.take(8192)
+        .read_to_string(&mut raw)
+        .context("reading pending_pair_decision.json")?;
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Ok(None);
+    };
+    if val["fingerprint"].as_str() == Some(expected_fingerprint) {
+        return Ok(Some(val["approved"].as_bool() == Some(true)));
+    }
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn confirm_pairing_via_gui_file(
+    candidate: &PairingConfirmation,
+    gui_dir: &std::path::Path,
+    agent_uid: Option<u32>,
+    timeout: std::time::Duration,
+) -> anyhow::Result<bool> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
+
+    let gui_dir_existed = std::fs::symlink_metadata(gui_dir).is_ok();
+    std::fs::create_dir_all(gui_dir).context("creating GUI confirmation directory")?;
+    let req_path = gui_dir.join("pending_pair.json");
+    let dec_path = gui_dir.join("pending_pair_decision.json");
+    let _ = std::fs::remove_file(&req_path);
     let _ = std::fs::remove_file(&dec_path);
 
     let payload = serde_json::json!({
@@ -135,27 +296,52 @@ fn confirm_pairing_via_gui_file(
         "public_key_sha256": candidate.public_key_sha256,
     });
     let mut f = std::fs::OpenOptions::new()
-        .create(true)
+        .create_new(true)
         .write(true)
-        .truncate(true)
         .mode(0o600)
         .open(&req_path)
         .context("writing pending_pair.json for GUI confirmation")?;
     f.write_all(payload.to_string().as_bytes())?;
+    f.flush()?;
+
+    let current_uid = f
+        .metadata()
+        .context("reading pending_pair.json metadata")?
+        .uid();
+    if current_uid == 0 {
+        if let Some(uid) = agent_uid.filter(|&uid| uid != 0) {
+            if !gui_dir_existed {
+                let _ = std::os::unix::fs::chown(gui_dir, Some(uid), None);
+                let _ = std::fs::set_permissions(gui_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            fchown(&f, Some(uid), None)
+                .context("setting pending_pair.json owner to SUDOLOCO_AGENT_UID")?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o640))
+                .context("setting pending_pair.json mode 0640")?;
+        }
+    } else if agent_uid.is_some_and(|uid| uid != current_uid) {
+        f.set_permissions(std::fs::Permissions::from_mode(0o640))
+            .context("setting pending_pair.json mode 0640")?;
+    }
     drop(f);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(55);
+    let mut allowed_decision_uids = vec![current_uid];
+    allowed_decision_uids.extend(agent_uid);
+    let deadline = std::time::Instant::now() + timeout;
     let mut approved = false;
     while std::time::Instant::now() < deadline {
-        if let Ok(raw) = std::fs::read_to_string(&dec_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if val["fingerprint"].as_str() == Some(candidate.fingerprint.as_str()) {
-                    approved = val["approved"].as_bool() == Some(true);
-                    break;
-                }
+        match read_verified_pair_decision(&dec_path, &allowed_decision_uids, &candidate.fingerprint)
+        {
+            Ok(Some(decision)) => {
+                approved = decision;
+                break;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!("ignoring untrusted pending_pair_decision.json: {err:#}");
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
     let _ = std::fs::remove_file(&req_path);
@@ -357,6 +543,101 @@ mod tests {
             pairing_token: new_pairing_token(),
             webauthn_rp_id: "sudoloco.example.workers.dev".into(),
         }
+    }
+
+    #[cfg(unix)]
+    fn gui_tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "sudoloco-gui-{tag}-{}-{}",
+            std::process::id(),
+            new_pairing_token().chars().take(8).collect::<String>()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decision_requires_regular_file_owned_by_allowed_uid() {
+        use std::os::unix::fs::MetadataExt;
+        let d = gui_tmp("dec");
+        let p = d.join("pending_pair_decision.json");
+        std::fs::write(&p, r#"{"fingerprint":"fp","approved":true}"#).unwrap();
+        let me = std::fs::metadata(&p).unwrap().uid();
+        assert_eq!(read_verified_pair_decision(&p, &[me], "fp").unwrap(), Some(true));
+        assert_eq!(read_verified_pair_decision(&p, &[me], "other").unwrap(), None);
+        assert!(read_verified_pair_decision(&p, &[me.wrapping_add(1)], "fp").is_err());
+        std::fs::write(&p, r#"{"fingerprint":"fp","approved":false}"#).unwrap();
+        assert_eq!(read_verified_pair_decision(&p, &[me], "fp").unwrap(), Some(false));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decision_symlink_is_rejected() {
+        use std::os::unix::fs::MetadataExt;
+        let d = gui_tmp("sym");
+        let real = d.join("real.json");
+        std::fs::write(&real, r#"{"fingerprint":"fp","approved":true}"#).unwrap();
+        let me = std::fs::metadata(&real).unwrap().uid();
+        let link = d.join("pending_pair_decision.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_verified_pair_decision(&link, &[me], "fp").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gui_dir_and_agent_uid_env_parsing() {
+        assert_eq!(
+            resolve_gui_dir_from_env(Some(" /g "), Some("/d")).unwrap(),
+            std::path::PathBuf::from("/g")
+        );
+        assert_eq!(
+            resolve_gui_dir_from_env(Some(""), Some("/d")).unwrap(),
+            std::path::PathBuf::from("/d")
+        );
+        assert!(resolve_gui_dir_from_env(None, None).is_none());
+        assert_eq!(configured_agent_uid_from_env(Some("1000")).unwrap(), Some(1000));
+        assert_eq!(configured_agent_uid_from_env(Some("")).unwrap(), None);
+        assert!(configured_agent_uid_from_env(Some("bob")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gui_file_roundtrip_approve_and_timeout_deny() {
+        let d = gui_tmp("rt");
+        let c = pairing_confirmation(&"ab".repeat(32), "cred-1", &[4u8; 64]);
+        // Pre-seeded decision is removed on start, so with no decision it times out as deny.
+        std::fs::write(
+            d.join("pending_pair_decision.json"),
+            format!(r#"{{"fingerprint":"{}","approved":true}}"#, c.fingerprint),
+        )
+        .unwrap();
+        let ok = confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_millis(300))
+            .unwrap();
+        assert!(!ok);
+        // A responder writing the decision after the request appears approves.
+        let dd = d.clone();
+        let fp = c.fingerprint.clone();
+        let t = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if dd.join("pending_pair.json").exists() {
+                    std::fs::write(
+                        dd.join("pending_pair_decision.json"),
+                        format!(r#"{{"fingerprint":"{fp}","approved":true}}"#),
+                    )
+                    .unwrap();
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let ok = confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_secs(5))
+            .unwrap();
+        t.join().unwrap();
+        assert!(ok);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

@@ -455,6 +455,71 @@ export async function checkinNode(ctx, origin, nodeId, data, now = Date.now()) {
   });
 }
 
+export const requestStatement = (origin, nodeId, endpointId, method, path, timestamp, nonce) =>
+  encoder.encode(
+    JSON.stringify([
+      "sudoloco-node-request-v1",
+      origin,
+      nodeId,
+      endpointId,
+      method,
+      path,
+      timestamp,
+      nonce,
+    ]),
+  );
+
+/**
+ * Authenticate a node request (`/claim`, `/complete`, `/cancel-ack`, relay) with the
+ * Ed25519 identity pinned at enrollment. `header` is `<timestamp>.<nonce>.<signature>`.
+ * The signature binds origin, node, endpoint, method, path, timestamp and a single-use
+ * nonce (consumed transactionally). Returns true or throws a Problem.
+ */
+export async function authenticateNodeRequest(
+  ctx,
+  origin,
+  nodeId,
+  method,
+  path,
+  header,
+  now = Date.now(),
+) {
+  const sql = ctx.storage.sql;
+  installNodes(sql);
+  check(validId(nodeId), 400, "Invalid node ID");
+  check(typeof header === "string" && header.length <= 256, 401, "Node authentication required");
+  const parts = header.split(".");
+  check(parts.length === 3, 401, "Node authentication required");
+  const [tsRaw, nonce, signature] = parts;
+  const timestamp = /^\d{1,16}$/.test(tsRaw) ? Number(tsRaw) : NaN;
+  check(
+    Number.isSafeInteger(timestamp) && Math.abs(timestamp - now) <= CLOCK_SKEW_MS,
+    401,
+    "Stale node request timestamp",
+  );
+  check(NONCE_RE.test(nonce), 401, "Invalid nonce");
+  const existing = sql.exec("SELECT * FROM enrolled_node WHERE id = ?", nodeId).toArray()[0];
+  check(existing, 401, "Unregistered node");
+  check(existing.status === "active", 403, "Node revoked");
+  await verifyEd25519(
+    existing.endpoint_id,
+    signature,
+    requestStatement(origin, nodeId, existing.endpoint_id, method, path, timestamp, nonce),
+  );
+  return ctx.storage.transactionSync(() => {
+    pruneExpired(sql, now);
+    check(
+      !sql.exec("SELECT 1 FROM node_nonce WHERE nonce = ?", nonce).toArray()[0],
+      409,
+      "Replayed node request nonce",
+    );
+    const row = sql.exec("SELECT status, endpoint_id FROM enrolled_node WHERE id = ?", nodeId).toArray()[0];
+    check(row && row.status === "active" && row.endpoint_id === existing.endpoint_id, 403, "Node unavailable");
+    sql.exec("INSERT INTO node_nonce (nonce, expires) VALUES (?, ?)", nonce, now + NONCE_TTL_MS);
+    return true;
+  });
+}
+
 export function revokeNode(ctx, nodeId, now = Date.now()) {
   const sql = ctx.storage.sql;
   installNodes(sql);

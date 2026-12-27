@@ -2,6 +2,7 @@ import { agentRequest } from "./agents.mjs";
 import { reviewAuth } from "./passkeys.mjs";
 import { issueGrant } from "./machine-grant.mjs";
 import {
+  authenticateNodeRequest,
   checkinNode,
   createNodeInvite,
   eligibleEnrolledNodeIds,
@@ -351,30 +352,38 @@ export class NodeRegistryDO extends DurableObject {
       check(!challenge.used, 409, "Attestation challenge already used");
       const now = Date.now();
       check(now < challenge.expires_at, 401, "Attestation challenge expired");
+      const config = nodeHardwareConfig(this.env, nodeId);
+      // Trust anchors come only from server configuration; never from the request body.
+      check(
+        typeof config.trustedHardwareKeyHex === "string" &&
+          config.trustedHardwareKeyHex.length > 0 &&
+          Array.isArray(config.approvedMeasurements) &&
+          config.approvedMeasurements.length > 0,
+        503,
+        "Attestation trust anchors not configured",
+      );
       const consumedNonces = new Set(
         this.sql
           .exec("SELECT nonce FROM attest_nonces")
           .toArray()
           .map((row) => row.nonce),
       );
-      const config = nodeHardwareConfig(this.env, nodeId);
+      // Claim the challenge synchronously (before any await) so concurrent attests race
+      // on a single winner; a failed verification still burns the challenge.
+      this.sql.exec(
+        "UPDATE attest_challenges SET used=1 WHERE nonce=?",
+        binding.challengeNonce,
+      );
       const verified = await verifyHardwareAttestation({
         quote: data.quote,
         signature: data.signature,
-        trustedHardwareKeyHex:
-          data.trustedHardwareKeyHex ??
-          data.hardwareKeyHex ??
-          data.hardwarePublicKey ??
-          config.trustedHardwareKeyHex,
+        trustedHardwareKeyHex: config.trustedHardwareKeyHex,
         expectedChallenge: {
           nodeId: challenge.node,
           challengeNonce: challenge.nonce,
           expiresAt: challenge.expires_at,
         },
-        approvedMeasurements:
-          data.approvedMeasurements ??
-          data.measurements ??
-          config.approvedMeasurements,
+        approvedMeasurements: config.approvedMeasurements,
         consumedNonces,
         now,
       });
@@ -461,6 +470,15 @@ export class NodeRegistryDO extends DurableObject {
       return {
         data: await enrollNode(this.ctx, origin, data, staticNodeIds),
       };
+    } catch (e) {
+      if (e instanceof Problem) return { status: e.status, error: e.message };
+      throw e;
+    }
+  }
+  async nodeRequestAuth(origin, nodeId, method, path, header) {
+    try {
+      await authenticateNodeRequest(this.ctx, origin, nodeId, method, path, header);
+      return { data: true };
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, error: e.message };
       throw e;
@@ -1108,9 +1126,23 @@ async function api(request, env, path) {
     ...Object.keys(workerServices),
   ];
   const nodeAuthenticated = (node) =>
-    actor !== null ||
+    actor === "owner" ||
     (Object.hasOwn(credentials, node) && same(token, credentials[node])) ||
     (Object.hasOwn(workerServices, node) && same(token, workerServices[node].key));
+  // Static MESH_NODES bearer credential, or an Ed25519-enrolled node's signed request
+  // (X-Sudoloco-Node-Auth: <timestamp>.<nonce>.<signature>).
+  const authenticateNode = async (node) => {
+    if (Object.hasOwn(credentials, node) && same(token, credentials[node])) return;
+    const header = request.headers.get("X-Sudoloco-Node-Auth");
+    check(
+      header && !Object.hasOwn(credentials, node) && !Object.hasOwn(workerServices, node),
+      401,
+      "Node authentication required",
+    );
+    const url = new URL(request.url);
+    const res = await registry(env).nodeRequestAuth(url.origin, node, request.method, url.pathname, header);
+    check(!res.error, res.status ?? 401, res.error ?? "Node authentication required");
+  };
   if (post && path === "/v1/nodes/invite") {
     check(actor === "owner", 403, "Owner required");
     const res = await registry(env).nodeInvite(await json(request), staticNodeIds);
@@ -1205,21 +1237,13 @@ async function api(request, env, path) {
     };
   } else if (post && relayRoute) {
     const [, node, action] = relayRoute;
-    check(
-      Object.hasOwn(credentials, node) && same(token, credentials[node]),
-      401,
-      "Node authentication required",
-    );
+    await authenticateNode(node);
     const body = await json(request);
     command = { op: "relay", node, id: body.workflowId, action, body };
     await registry(env).seen(node);
   } else if (nodeRoute && post) {
     const [, node, op] = nodeRoute;
-    check(
-      Object.hasOwn(credentials, node) && same(token, credentials[node]),
-      401,
-      "Node authentication required",
-    );
+    await authenticateNode(node);
     const body = await json(request);
     command = { op, node, id: body.workflowId, taskId: body.taskId, body };
     await registry(env).seen(node);

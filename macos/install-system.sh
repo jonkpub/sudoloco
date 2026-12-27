@@ -17,11 +17,18 @@ case ${1:-} in
     [[ "$uid" =~ ^[0-9]+$ && $uid -ge 501 && "$domain" =~ ^[a-z0-9.-]+\.[a-z0-9-]+$ ]] || exit 1
     [[ ! -e $base && ! -e $job && ! -e $helper ]] || { echo 'Existing installation preserved.'; exit 1; }
     [[ ${3:-} == "" || ${3:-} == --worker ]] || exit 64
-    app=../SudoLoco.app
+    if [[ -d ../SudoLoco.app ]]; then
+      app=../SudoLoco.app  # sibling (zip) layout
+    elif [[ $(basename "$(cd ../../.. && pwd)") == SudoLoco.app ]]; then
+      app=$(cd ../../.. && pwd)  # bundled Contents/Resources/System layout
+    else
+      echo 'SudoLoco.app not found.' >&2; exit 1
+    fi
     codesign --verify --deep --strict "$app"
     codesign --verify pam_sudoloco.so
     install -d -m 0711 -o root -g wheel "$base"
     install -d -m 0700 -o root -g wheel "$base/private"
+    install -d -m 0700 -o "$uid" -g wheel "$base/gui"
     install -m 0700 -o root -g wheel "$app/Contents/MacOS/loco" "$base/"
     install -m 0755 -o root -g wheel pam_sudoloco.so "$base/"
     printf %s "$uid" >"$base/owner"
@@ -33,6 +40,8 @@ case ${1:-} in
     install -m 0700 -o root -g wheel system-host "$helper"
     install -m 0644 -o root -g wheel dev.sudoloco.host.plist "$job"
     launchctl bootstrap system "$job"
+    for _ in $(seq 1 30); do [[ -S $base/pam.sock ]] && break; sleep 1; done
+    [[ -S $base/pam.sock ]] || echo 'Warning: pam.sock not ready; check launchctl print system/dev.sudoloco.host.' >&2
     echo 'System host registered, disarmed. PAM unchanged. Restart the app and pair the system identity.'
     ;;
   enable-pam)

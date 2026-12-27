@@ -124,6 +124,8 @@ User=root
 Group=${target_group}
 EnvironmentFile=-${env_file}
 Environment=SUDOLOCO_AGENT_UID=${target_uid}
+Environment=SUDOLOCO_GUI_CONFIRM=1
+Environment=SUDOLOCO_GUI_DIR=/run/sudoloco/gui
 RuntimeDirectory=sudoloco
 RuntimeDirectoryMode=0750
 StateDirectory=sudoloco

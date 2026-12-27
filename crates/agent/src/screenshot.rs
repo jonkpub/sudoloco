@@ -63,6 +63,21 @@ pub fn effective_screenshot_mode(
     }
 }
 
+/// Merge the non-negotiable default secret-manager blocklist, the local
+/// rules' blocklist, and any request-specific blocklist.
+pub fn effective_blocklist(
+    request_blocklist: &[String],
+    rules: &NotificationRules,
+) -> Vec<String> {
+    let mut blocklist: Vec<String> = crate::stream::DEFAULT_STREAM_BLOCKLIST
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    blocklist.extend(rules.screenshot_blocklist.iter().cloned());
+    blocklist.extend(request_blocklist.iter().cloned());
+    blocklist
+}
+
 /// Blocklist enforcement: the local rules' list AND the list the daemon
 /// attached to this request, with the same substring semantics as
 /// `NotificationRules::is_window_blocked` (case-insensitive, matched against
@@ -97,23 +112,50 @@ pub fn geometry_arg(win: Option<&WindowContext>) -> Option<String> {
     Some(format!("{x},{y} {w}x{h}"))
 }
 
-/// Decide what a `ContextRequest` should capture. Pure; fully unit-tested.
-pub fn decide_capture(
+/// Decide what a `ContextRequest` should capture from a full window snapshot
+/// (`active` + all `visible` windows on active workspaces). Pure; fully unit-tested.
+pub fn decide_capture_snapshot(
     requested: ScreenshotMode,
     request_blocklist: &[String],
     rules: &NotificationRules,
-    win: Option<&WindowContext>,
+    snapshot: &crate::stream::WindowSnapshot,
 ) -> CaptureDecision {
-    if window_blocked(win, request_blocklist, rules) {
+    let blocklist = effective_blocklist(request_blocklist, rules);
+    if crate::stream::window_matches_blocklist(snapshot.active.as_ref(), &blocklist) {
         return CaptureDecision::BlockedByPolicy;
     }
     match effective_screenshot_mode(requested, rules) {
         ScreenshotMode::Off => CaptureDecision::Off,
-        ScreenshotMode::ActiveWindow => match geometry_arg(win) {
-            Some(geo) => CaptureDecision::ActiveWindow(geo),
-            None => CaptureDecision::Off,
-        },
-        ScreenshotMode::FullDisplay => CaptureDecision::FullDisplay,
+        ScreenshotMode::ActiveWindow => {
+            if geometry_arg(snapshot.active.as_ref()).is_some()
+                && !cfg!(target_os = "macos")
+                && snapshot.visible.is_none()
+                && crate::stream::has_effective_blocklist(&blocklist)
+            {
+                return CaptureDecision::BlockedByPolicy;
+            }
+            match crate::stream::gate_frame_snapshot(
+                snapshot,
+                &blocklist,
+                sudoloco_protocol::StreamMode::ActiveWindow,
+            ) {
+                crate::stream::FrameGate::Blocked => CaptureDecision::BlockedByPolicy,
+                crate::stream::FrameGate::Skip => CaptureDecision::Off,
+                crate::stream::FrameGate::Capture(Some(geo)) => CaptureDecision::ActiveWindow(geo),
+                crate::stream::FrameGate::Capture(None) => CaptureDecision::Off,
+            }
+        }
+        ScreenshotMode::FullDisplay => {
+            match crate::stream::gate_frame_snapshot(
+                snapshot,
+                &blocklist,
+                sudoloco_protocol::StreamMode::FullDisplay,
+            ) {
+                crate::stream::FrameGate::Blocked => CaptureDecision::BlockedByPolicy,
+                crate::stream::FrameGate::Skip => CaptureDecision::Off,
+                crate::stream::FrameGate::Capture(_) => CaptureDecision::FullDisplay,
+            }
+        }
     }
 }
 
@@ -218,6 +260,19 @@ mod tests {
             at,
             size,
         }
+    }
+
+    fn decide_capture(
+        requested: ScreenshotMode,
+        request_blocklist: &[String],
+        rules: &NotificationRules,
+        win: Option<&WindowContext>,
+    ) -> CaptureDecision {
+        let snapshot = crate::stream::WindowSnapshot {
+            active: win.cloned(),
+            visible: Some(win.cloned().into_iter().collect()),
+        };
+        decide_capture_snapshot(requested, request_blocklist, rules, &snapshot)
     }
 
     #[test]
@@ -351,6 +406,115 @@ mod tests {
         assert_eq!(
             decide_capture(ScreenshotMode::FullDisplay, &[], &rules, Some(&win)),
             CaptureDecision::FullDisplay
+        );
+    }
+
+    #[test]
+    fn decide_capture_snapshot_blocks_unfocused_overlapping_secret_manager() {
+        let rules = NotificationRules::default(); // ActiveWindow
+        let terminal = window("ghostty", "sudo apt update", Some([0, 0]), Some([1280, 1440]));
+        let floating_vault = window("Deadbolt", "Vault", Some([200, 200]), Some([600, 400]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal.clone(), floating_vault]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::ActiveWindow, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
+        );
+
+        // Even if an unfocused overlapping secret manager lacks geometry, fail closed.
+        let unpositioned_vault = window("1Password", "Quick Access", None, None);
+        let unpositioned_snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, unpositioned_vault]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(
+                ScreenshotMode::ActiveWindow,
+                &[],
+                &rules,
+                &unpositioned_snapshot
+            ),
+            CaptureDecision::BlockedByPolicy
+        );
+    }
+
+    #[test]
+    fn decide_capture_snapshot_allows_non_overlapping_blocked_window_in_active_mode() {
+        let rules = NotificationRules::default(); // ActiveWindow
+        let terminal = window("ghostty", "cargo test", Some([0, 0]), Some([1000, 1000]));
+        let side_by_side_vault =
+            window("1Password", "Secrets", Some([1000, 0]), Some([1000, 1000]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, side_by_side_vault]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::ActiveWindow, &[], &rules, &snapshot),
+            CaptureDecision::ActiveWindow("0,0 1000x1000".into())
+        );
+    }
+
+    #[test]
+    fn decide_capture_snapshot_blocks_any_unfocused_visible_secret_manager_in_full_display() {
+        let rules = NotificationRules {
+            screenshot_mode: ScreenshotMode::FullDisplay,
+            ..Default::default()
+        };
+        let terminal = window("ghostty", "cargo test", Some([0, 0]), Some([1000, 1000]));
+        let side_by_side_vault =
+            window("keepassxc", "Database", Some([1000, 0]), Some([1000, 1000]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, side_by_side_vault]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::FullDisplay, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
+        );
+    }
+
+    #[test]
+    fn decide_capture_snapshot_fails_closed_when_visible_windows_unavailable() {
+        let mut rules = NotificationRules::default();
+        let terminal = window("ghostty", "cargo test", Some([0, 0]), Some([1000, 1000]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal),
+            visible: None,
+        };
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                decide_capture_snapshot(ScreenshotMode::ActiveWindow, &[], &rules, &snapshot),
+                CaptureDecision::BlockedByPolicy
+            );
+        }
+        rules.screenshot_mode = ScreenshotMode::FullDisplay;
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::FullDisplay, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
+        );
+        // ScreenshotMode::Off captures nothing, so non-blocked active window stays Off.
+        rules.screenshot_mode = ScreenshotMode::Off;
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::FullDisplay, &[], &rules, &snapshot),
+            CaptureDecision::Off
+        );
+    }
+
+    #[test]
+    fn decide_capture_snapshot_always_enforces_default_secret_managers() {
+        let mut rules = NotificationRules::default();
+        rules.screenshot_blocklist.clear();
+        let terminal = window("ghostty", "sudo ls", Some([0, 0]), Some([1000, 1000]));
+        let vault = window("bitwarden", "Vault", Some([100, 100]), Some([400, 300]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, vault]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::ActiveWindow, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
         );
     }
 

@@ -1486,13 +1486,24 @@ pub fn translate_input(event: &SanitizedEvent, display: Option<(u32, u32)>) -> O
     }
 }
 
+/// Whether remote input is permitted given the current window snapshot and
+/// effective blocklist. Fails closed when any active or visible window matches
+/// the blocklist, or when visible windows cannot be enumerated.
+pub fn stream_input_allowed(snapshot: &WindowSnapshot, blocklist: &[String]) -> bool {
+    !matches!(
+        gate_frame_snapshot(snapshot, blocklist, StreamMode::FullDisplay),
+        FrameGate::Blocked
+    )
+}
+
 /// Entry point used by the IPC dispatcher for `AgentIpcMessage::StreamInput`.
 ///
 /// Defense in depth: even though the daemon already gates on the remote
 /// device's request, the agent refuses input unless the locally synced rules
-/// have `allow_remote_input` enabled; then it sanitizes, translates, and
-/// runs the tool — logging gracefully when wtype/ydotool/wl-copy are not
-/// installed instead of erroring.
+/// have `allow_remote_input` enabled AND no active or visible window matches
+/// the secret-manager blocklist (failing closed if visibility is unavailable);
+/// then it sanitizes, translates, and runs the tool — logging gracefully when
+/// wtype/ydotool/wl-copy are not installed instead of erroring.
 pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEvent) {
     let rules = state.rules().await;
     if !rules.allow_remote_input {
@@ -1511,7 +1522,54 @@ pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEven
         let _ = tokio::time::timeout(Duration::from_secs(2), crate::macos::input(sanitized, &rules)).await;
         return;
     }
-    let display = match hyprland::query_monitor_size().await {
+    handle_linux_stream_input_with(
+        &rules,
+        sanitized,
+        query_window_snapshot,
+        hyprland::query_monitor_size,
+        execute_plan,
+    )
+    .await;
+}
+
+/// Testable core of Linux `handle_stream_input`: re-checks the active and
+/// visible window blocklist (failing closed on query failure or unavailable
+/// visibility) before resolving display geometry or executing any input tool.
+pub async fn handle_linux_stream_input_with<S, SF, D, DF, E, EF>(
+    rules: &NotificationRules,
+    sanitized: SanitizedEvent,
+    snapshot_provider: S,
+    display_provider: D,
+    executor: E,
+) where
+    S: FnOnce() -> SF,
+    SF: Future<Output = anyhow::Result<WindowSnapshot>>,
+    D: FnOnce() -> DF,
+    DF: Future<Output = anyhow::Result<Option<(u32, u32)>>>,
+    E: FnOnce(ToolPlan) -> EF,
+    EF: Future<Output = ()>,
+{
+    if !rules.allow_remote_input {
+        log_warn("stream input refused: `allow_remote_input` is disabled in the local rules");
+        return;
+    }
+    let blocklist = crate::screenshot::effective_blocklist(&[], rules);
+    let snapshot = match snapshot_provider().await {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            log_warn(&format!(
+                "stream input refused: window visibility query failed: {err}"
+            ));
+            return;
+        }
+    };
+    if !stream_input_allowed(&snapshot, &blocklist) {
+        log_warn(
+            "stream input refused: blocked secret-manager window is visible or visibility is unavailable",
+        );
+        return;
+    }
+    let display = match display_provider().await {
         Ok(size) => size,
         Err(err) => {
             log_warn(&format!("monitor size query failed: {err}"));
@@ -1519,7 +1577,7 @@ pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEven
         }
     };
     match translate_input(&sanitized, display) {
-        Some(plan) => execute_plan(plan).await,
+        Some(plan) => executor(plan).await,
         None => log_warn("pointer input dropped: display size unavailable"),
     }
 }
@@ -2593,6 +2651,147 @@ mod tests {
         assert_eq!(
             gate_frame_snapshot(&overlapping, &bl, StreamMode::ActiveWindow),
             FrameGate::Blocked
+        );
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_drops_when_focused_or_visible_secret_manager_is_present() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+
+        let terminal = win("ghostty", "cargo test");
+        let focused_secret = win("Deadbolt", "Vault");
+        let visible_secret = win("bitwarden", "Vault");
+
+        let cases = [
+            // Focused secret manager
+            WindowSnapshot {
+                active: Some(focused_secret.clone()),
+                visible: Some(vec![focused_secret]),
+            },
+            // Unfocused visible secret manager
+            WindowSnapshot {
+                active: Some(terminal.clone()),
+                visible: Some(vec![terminal.clone(), visible_secret]),
+            },
+            // Visibility unavailable -> fail closed
+            WindowSnapshot {
+                active: Some(terminal),
+                visible: None,
+            },
+        ];
+
+        for snapshot in cases {
+            for event in [
+                SanitizedEvent::KeyDown { key: "a".into() },
+                SanitizedEvent::PointerMove { x: 0.5, y: 0.5 },
+                SanitizedEvent::Paste {
+                    text: "echo hi".into(),
+                },
+            ] {
+                let executed = Arc::new(AtomicUsize::new(0));
+                let executed_clone = Arc::clone(&executed);
+                let snap = snapshot.clone();
+                handle_linux_stream_input_with(
+                    &rules,
+                    event,
+                    move || std::future::ready(Ok(snap)),
+                    || std::future::ready(Ok(Some((1920, 1080)))),
+                    move |_plan| {
+                        executed_clone.fetch_add(1, Ordering::SeqCst);
+                        std::future::ready(())
+                    },
+                )
+                .await;
+                assert_eq!(
+                    executed.load(Ordering::SeqCst),
+                    0,
+                    "blocked or unknown snapshot must drop input without executing tool"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_fails_closed_on_snapshot_error_and_even_with_cleared_rules_blocklist() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+        rules.screenshot_blocklist.clear();
+
+        // Snapshot provider error -> fail closed.
+        let executed = Arc::new(AtomicUsize::new(0));
+        let executed_first = Arc::clone(&executed);
+        handle_linux_stream_input_with(
+            &rules,
+            SanitizedEvent::KeyDown {
+                key: "Return".into(),
+            },
+            || std::future::ready(Err(anyhow::anyhow!("hyprctl unavailable"))),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |_plan| {
+                executed_first.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(executed.load(Ordering::SeqCst), 0);
+
+        // Default secret managers remain blocked even if rules.screenshot_blocklist is empty.
+        let terminal = win("ghostty", "cargo test");
+        let keepass = win("keepassxc", "Database");
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, keepass]),
+        };
+        let executed_second = Arc::clone(&executed);
+        handle_linux_stream_input_with(
+            &rules,
+            SanitizedEvent::KeyDown { key: "a".into() },
+            move || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |_plan| {
+                executed_second.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(executed.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_executes_when_all_visible_windows_are_safe() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+
+        let terminal = win("ghostty", "cargo test");
+        let browser = win("firefox", "Docs");
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, browser]),
+        };
+
+        let plans = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let plans_clone = Arc::clone(&plans);
+        handle_linux_stream_input_with(
+            &rules,
+            SanitizedEvent::KeyDown { key: "a".into() },
+            move || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |plan| {
+                let plans = Arc::clone(&plans_clone);
+                async move {
+                    plans.lock().await.push(plan);
+                }
+            },
+        )
+        .await;
+
+        let recorded = plans.lock().await;
+        assert_eq!(
+            *recorded,
+            vec![ToolPlan::Wtype {
+                args: vec!["-P".into(), "a".into()]
+            }]
         );
     }
 }

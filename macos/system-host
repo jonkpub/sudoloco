@@ -8,6 +8,7 @@ cd "$base"
 uid=$(cat owner)
 [[ $EUID == 0 && $uid =~ ^[0-9]+$ && $uid -ge 501 ]] || exit 1
 export SUDOLOCO_DATA_DIR="$base/private" SUDOLOCO_SOCKET="$base/pam.sock" SUDOLOCO_AGENT_SOCKET="$base/agent.sock"
+export SUDOLOCO_GUI_CONFIRM=1 SUDOLOCO_GUI_DIR="$base/gui" SUDOLOCO_AGENT_UID="$uid"
 export SUDOLOCO_RP_ID="$(cat domain)" SUDOLOCO_WORKER_URL="$(cat worker)" SUDOLOCO_HOSTNAME="$(hostname -s)"
 case "$1" in
   serve)

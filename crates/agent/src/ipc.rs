@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 use crate::screenshot::{self, CaptureDecision};
 use crate::shell::ShellManager;
 use crate::stream::{self, StreamManager};
-use crate::{deadbolt, hyprland, log_info, log_warn, AgentState};
+use crate::{deadbolt, log_info, log_warn, AgentState};
 
 /// Default socket owned by the root daemon.
 pub const DEFAULT_SOCKET_PATH: &str = "/run/sudoloco/agent.sock";
@@ -403,8 +403,8 @@ async fn dispatch(
     Ok(())
 }
 
-/// Handle one `ContextRequest`: query Hyprland, enforce screenshot policy,
-/// maybe capture, and answer with a `ContextResponse`.
+/// Handle one `ContextRequest`: query Hyprland for active and visible windows,
+/// enforce screenshot policy, maybe capture, and answer with a `ContextResponse`.
 ///
 /// Blocked windows (deadbolt, 1password, keepassxc, bitwarden, gnome-keyring,
 /// ...) answer `blocked_by_policy: true` with NO screenshot and NO window
@@ -416,21 +416,47 @@ pub async fn handle_context_request(
     requested: ScreenshotMode,
     blocklist: Vec<String>,
 ) {
+    handle_context_request_with(
+        state,
+        out_tx,
+        request_id,
+        requested,
+        blocklist,
+        stream::query_window_snapshot,
+    )
+    .await;
+}
+
+/// Testable core of `handle_context_request` accepting an injectable window-snapshot provider.
+pub async fn handle_context_request_with<P, F>(
+    state: Arc<AgentState>,
+    out_tx: mpsc::Sender<AgentIpcMessage>,
+    request_id: String,
+    requested: ScreenshotMode,
+    blocklist: Vec<String>,
+    snapshot_provider: P,
+) where
+    P: FnOnce() -> F,
+    F: std::future::Future<Output = anyhow::Result<stream::WindowSnapshot>>,
+{
     let rules = state.rules().await;
-    let win = match hyprland::query_activewindow().await {
-        Ok(win) => win,
+    let snapshot = match snapshot_provider().await {
+        Ok(snapshot) => snapshot,
         Err(err) => {
-            log_warn(&format!("active window query failed: {err}"));
-            None
+            log_warn(&format!("window snapshot query failed: {err}"));
+            stream::WindowSnapshot::default()
         }
     };
-    let decision = screenshot::decide_capture(requested, &blocklist, &rules, win.as_ref());
+    let decision = screenshot::decide_capture_snapshot(requested, &blocklist, &rules, &snapshot);
     if matches!(decision, CaptureDecision::BlockedByPolicy) {
         log_info("context request blocked by screenshot policy");
     }
     let capture = screenshot::capture(&decision);
     #[cfg(target_os = "macos")]
-    let capture = crate::macos::WINDOW.scope(win.as_ref().and_then(|w| w.workspace.clone()), capture);
+    let capture = crate::macos::WINDOW.scope(
+        snapshot.active.as_ref().and_then(|w| w.workspace.clone()),
+        capture,
+    );
     let bytes = match capture.await {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -438,7 +464,7 @@ pub async fn handle_context_request(
             None
         }
     };
-    let response = context_response(request_id, &decision, win, bytes);
+    let response = context_response(request_id, &decision, snapshot.active, bytes);
     if out_tx.send(response).await.is_err() {
         log_warn("context response dropped: IPC channel closed");
     }
@@ -699,6 +725,110 @@ mod tests {
                 assert_eq!(screenshot_bytes_b64, None);
             }
             _ => panic!("expected ContextResponse"),
+        }
+    }
+
+    #[tokio::test]
+    async fn context_request_blocks_unfocused_overlapping_secret_manager() {
+        let state = Arc::new(AgentState::new());
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let active = WindowContext {
+            class_name: "ghostty".into(),
+            title: "sudo pacman -Syu".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1280, 1440]),
+        };
+        let overlapping_secret = WindowContext {
+            class_name: "1Password".into(),
+            title: "Vault".into(),
+            workspace: Some("1".into()),
+            at: Some([200, 150]),
+            size: Some([600, 400]),
+        };
+        let snapshot = stream::WindowSnapshot {
+            active: Some(active.clone()),
+            visible: Some(vec![active, overlapping_secret]),
+        };
+
+        handle_context_request_with(
+            state,
+            out_tx,
+            "req-overlap".into(),
+            ScreenshotMode::ActiveWindow,
+            vec![],
+            move || std::future::ready(Ok(snapshot)),
+        )
+        .await;
+
+        let msg = out_rx.recv().await.expect("expected ContextResponse");
+        match msg {
+            AgentIpcMessage::ContextResponse {
+                request_id,
+                active_window,
+                screenshot_bytes_b64,
+                blocked_by_policy,
+            } => {
+                assert_eq!(request_id, "req-overlap");
+                assert!(blocked_by_policy);
+                assert_eq!(active_window, None);
+                assert_eq!(screenshot_bytes_b64, None);
+            }
+            other => panic!("expected ContextResponse, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn context_request_blocks_unfocused_visible_secret_manager_in_full_display() {
+        let state = Arc::new(AgentState::new());
+        let mut rules = sudoloco_protocol::NotificationRules::default();
+        rules.screenshot_mode = ScreenshotMode::FullDisplay;
+        state.set_rules(rules).await;
+
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let active = WindowContext {
+            class_name: "ghostty".into(),
+            title: "sudo ls".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1000, 1000]),
+        };
+        let side_by_side_secret = WindowContext {
+            class_name: "keepassxc".into(),
+            title: "Passwords.kdbx".into(),
+            workspace: Some("1".into()),
+            at: Some([1000, 0]),
+            size: Some([1000, 1000]),
+        };
+        let snapshot = stream::WindowSnapshot {
+            active: Some(active.clone()),
+            visible: Some(vec![active, side_by_side_secret]),
+        };
+
+        handle_context_request_with(
+            state,
+            out_tx,
+            "req-full".into(),
+            ScreenshotMode::FullDisplay,
+            vec![],
+            move || std::future::ready(Ok(snapshot)),
+        )
+        .await;
+
+        let msg = out_rx.recv().await.expect("expected ContextResponse");
+        match msg {
+            AgentIpcMessage::ContextResponse {
+                request_id,
+                active_window,
+                screenshot_bytes_b64,
+                blocked_by_policy,
+            } => {
+                assert_eq!(request_id, "req-full");
+                assert!(blocked_by_policy);
+                assert_eq!(active_window, None);
+                assert_eq!(screenshot_bytes_b64, None);
+            }
+            other => panic!("expected ContextResponse, got {other:?}"),
         }
     }
 }
