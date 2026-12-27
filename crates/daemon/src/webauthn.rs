@@ -83,6 +83,9 @@ pub fn parse_client_data(json: &[u8]) -> anyhow::Result<ClientData> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("client_data_json missing \"origin\""))?
         .to_string();
+    if value.get("crossOrigin").and_then(|v| v.as_bool()) == Some(true) {
+        bail!("cross-origin WebAuthn assertions are not permitted");
+    }
     Ok(ClientData {
         ty,
         challenge_raw: b64url_decode(challenge)?,
@@ -180,10 +183,7 @@ pub fn verify_assertion(c: &AssertionChecks<'_>) -> anyhow::Result<()> {
     }
     let origin_ok = match c.expected_origin {
         Some(expected) => client.origin == expected,
-        None => {
-            client.origin.starts_with("https://")
-                || client.origin.starts_with("http://localhost")
-        }
+        None => is_allowed_fallback_origin(&client.origin),
     };
     if !origin_ok {
         bail!("unexpected origin {:?}", client.origin);
@@ -201,6 +201,24 @@ pub fn verify_assertion(c: &AssertionChecks<'_>) -> anyhow::Result<()> {
         .map_err(|_| anyhow!("ES256 signature verification failed"))
 }
 
+fn is_allowed_fallback_origin(origin: &str) -> bool {
+    if let Some(rest) = origin.strip_prefix("https://") {
+        return !rest.is_empty() && !rest.contains('/') && !rest.contains('?') && !rest.contains('#');
+    }
+    if let Some(rest) = origin.strip_prefix("http://") {
+        if rest == "localhost" || rest == "127.0.0.1" {
+            return true;
+        }
+        if let Some(port) = rest
+            .strip_prefix("localhost:")
+            .or_else(|| rest.strip_prefix("127.0.0.1:"))
+        {
+            return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
 fn parse_signature(bytes: &[u8]) -> anyhow::Result<Signature> {
     if bytes.len() == 64 {
         Signature::from_slice(bytes).map_err(|e| anyhow!("raw signature: {e}"))
@@ -211,6 +229,9 @@ fn parse_signature(bytes: &[u8]) -> anyhow::Result<Signature> {
 
 // ---- Minimal CBOR (just enough for COSE EC2 P-256 keys) ----
 
+const MAX_CBOR_DEPTH: usize = 4;
+const MAX_CBOR_ENTRIES: u64 = 16;
+
 #[derive(Debug, Clone)]
 enum Cbor {
     Uint(u64),
@@ -220,6 +241,13 @@ enum Cbor {
 }
 
 fn cbor_read(data: &[u8]) -> anyhow::Result<(Cbor, &[u8])> {
+    cbor_read_depth(data, 0)
+}
+
+fn cbor_read_depth(data: &[u8], depth: usize) -> anyhow::Result<(Cbor, &[u8])> {
+    if depth > MAX_CBOR_DEPTH {
+        bail!("cbor: nesting depth exceeds {MAX_CBOR_DEPTH}");
+    }
     if data.is_empty() {
         bail!("cbor: unexpected end of input");
     }
@@ -262,11 +290,14 @@ fn cbor_read(data: &[u8]) -> anyhow::Result<(Cbor, &[u8])> {
             (Cbor::Bytes(rest[..len].to_vec()), &rest[len..])
         }
         5 => {
+            if value > MAX_CBOR_ENTRIES {
+                bail!("cbor: map entry count {value} exceeds {MAX_CBOR_ENTRIES}");
+            }
             let mut rest = rest;
-            let mut entries = Vec::new();
+            let mut entries = Vec::with_capacity(value as usize);
             for _ in 0..value {
-                let (key, tail) = cbor_read(rest)?;
-                let (val, tail) = cbor_read(tail)?;
+                let (key, tail) = cbor_read_depth(rest, depth + 1)?;
+                let (val, tail) = cbor_read_depth(tail, depth + 1)?;
                 entries.push((key, val));
                 rest = tail;
             }
@@ -300,6 +331,11 @@ fn parse_cose_p256(bytes: &[u8]) -> anyhow::Result<([u8; 32], [u8; 32])> {
     });
     if kty.is_none() {
         bail!("cose: not an EC2 key");
+    }
+    // alg (3) must be ES256 (-7, encoded in CBOR NegInt as 6 since -1 - 6 = -7).
+    match key(0, 3) {
+        Some(Cbor::NegInt(6)) => {}
+        _ => bail!("cose: algorithm is not ES256 (-7)"),
     }
     // crv -1 must be P-256 (1)
     match key(1, 0) {
@@ -711,5 +747,45 @@ mod tests {
         assert!(parse_passkey_pubkey(&B64.encode(vec![0u8; 33])).is_err());
         assert!(parse_passkey_pubkey("not base64 !!").is_err());
         assert!(parse_passkey_pubkey("").is_err());
+    }
+
+    #[test]
+    fn webauthn_hardening_rejects_nested_cbor_spoofed_localhost_cross_origin_and_non_es256() {
+        // 1. Deeply nested CBOR map (depth > MAX_CBOR_DEPTH) is rejected.
+        let mut nested = Vec::new();
+        for _ in 0..8 {
+            nested.extend_from_slice(&[0xa1, 0x01]); // map(1), key=1
+        }
+        nested.push(0x00);
+        assert!(cbor_read(&nested).unwrap_err().to_string().contains("nesting depth"));
+
+        // 2. Oversized CBOR map entry count (> MAX_CBOR_ENTRIES) is rejected.
+        assert!(cbor_read(&[0xb8, 0x20]).unwrap_err().to_string().contains("entry count"));
+
+        // 3. Spoofed localhost origin is rejected; exact localhost/127.0.0.1 with port allowed.
+        assert!(is_allowed_fallback_origin("https://app.example"));
+        assert!(is_allowed_fallback_origin("http://localhost"));
+        assert!(is_allowed_fallback_origin("http://localhost:8787"));
+        assert!(is_allowed_fallback_origin("http://127.0.0.1:3000"));
+        assert!(!is_allowed_fallback_origin("http://localhost.evil.com"));
+        assert!(!is_allowed_fallback_origin("http://localhost:evil"));
+        assert!(!is_allowed_fallback_origin("http://evil.example"));
+
+        // 4. crossOrigin: true is rejected.
+        let cross = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": "AQID",
+            "origin": "https://app.example",
+            "crossOrigin": true,
+        })
+        .to_string();
+        assert!(parse_client_data(cross.as_bytes()).unwrap_err().to_string().contains("cross-origin"));
+
+        // 5. COSE key with alg != -7 (e.g. alg = -8 / EdDSA = NegInt(7)) is rejected.
+        let mut bad_cose = vec![0xa5, 0x01, 0x02, 0x03, 0x27, 0x20, 0x01, 0x21, 0x58, 0x20];
+        bad_cose.extend_from_slice(&[1u8; 32]);
+        bad_cose.extend_from_slice(&[0x22, 0x58, 0x20]);
+        bad_cose.extend_from_slice(&[2u8; 32]);
+        assert!(parse_cose_p256(&bad_cose).unwrap_err().to_string().contains("ES256"));
     }
 }
