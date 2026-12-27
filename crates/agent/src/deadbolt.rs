@@ -449,7 +449,7 @@ mod plugin {
                 args: vec![],
                 stdin: None,
             };
-            let result = execute(&spec, "/bin/false", Duration::from_secs(5)).await;
+            let result = execute(&spec, "/usr/bin/false", Duration::from_secs(5)).await;
             assert_eq!(result["ok"], json!(false));
             assert_eq!(result["exit_code"], json!(1));
         }

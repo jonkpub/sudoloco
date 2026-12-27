@@ -37,3 +37,4 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "env-filter", "std"] }
+libc = "0.2"

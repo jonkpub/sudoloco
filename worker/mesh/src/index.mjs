@@ -3,9 +3,11 @@ import { reviewAuth } from "./passkeys.mjs";
 import { issueGrant } from "./machine-grant.mjs";
 import {
   authenticateNodeRequest,
+  activeEnrolledNodeIds,
   checkinNode,
   createNodeInvite,
   eligibleEnrolledNodeIds,
+  enrolledNodeRecord,
   enrollNode,
   installNodes,
   listEnrolledNodes,
@@ -43,7 +45,7 @@ import {
   verifyAndLoadBundle,
 } from "./governance.mjs";
 
-import { digest, receipt, signature, same } from "./crypto.mjs";
+import { digest, mac, receipt, signature, same } from "./crypto.mjs";
 import {
   activeTransfers,
   setupTransfers,
@@ -100,7 +102,10 @@ function nodeHardwareConfig(env, nodeId) {
   if (!config || typeof config !== "object" || Array.isArray(config))
     return {};
   const entry = config[nodeId];
-  if (typeof entry === "string") return { trustedHardwareKeyHex: entry };
+  // Shorthand string form is a hardware public key only. Measurements are
+  // still required, so callers must use the object form in production.
+  if (typeof entry === "string")
+    return { trustedHardwareKeyHex: entry, approvedMeasurements: null, shorthand: true };
   if (entry && typeof entry === "object" && !Array.isArray(entry))
     return {
       trustedHardwareKeyHex:
@@ -109,6 +114,33 @@ function nodeHardwareConfig(env, nodeId) {
         entry.approvedMeasurements ?? entry.measurements,
     };
   return {};
+}
+
+async function grantKeyFor(env, node) {
+  const staticNodes = nodes(env);
+  if (Object.hasOwn(staticNodes, node)) return staticNodes[node];
+  check(
+    typeof env.MESH_OWNER === "string" && env.MESH_OWNER.length >= 32,
+    503,
+    "Invalid credentials configuration",
+  );
+  return mac(env.MESH_OWNER, ["mesh-enrolled-grant-v1", node]);
+}
+
+function pullEndpoints(env, enrolledIds = []) {
+  const endpoints = { ...nodes(env) };
+  for (const id of enrolledIds) {
+    if (typeof id === "string" && !Object.hasOwn(endpoints, id)) endpoints[id] = true;
+  }
+  return endpoints;
+}
+
+function secureOrigin(url) {
+  return (
+    !url.search &&
+    (url.protocol === "https:" ||
+      ["127.0.0.1", "localhost"].includes(url.hostname))
+  );
 }
 
 function freezeValue(value) {
@@ -355,6 +387,11 @@ export class NodeRegistryDO extends DurableObject {
       const config = nodeHardwareConfig(this.env, nodeId);
       // Trust anchors come only from server configuration; never from the request body.
       check(
+        !config.shorthand,
+        503,
+        "MESH_HARDWARE_KEYS shorthand is unsupported; set trustedHardwareKeyHex and approvedMeasurements",
+      );
+      check(
         typeof config.trustedHardwareKeyHex === "string" &&
           config.trustedHardwareKeyHex.length > 0 &&
           Array.isArray(config.approvedMeasurements) &&
@@ -364,7 +401,10 @@ export class NodeRegistryDO extends DurableObject {
       );
       const consumedNonces = new Set(
         this.sql
-          .exec("SELECT nonce FROM attest_nonces")
+          .exec(
+            "SELECT nonce FROM attest_nonces WHERE nonce=?",
+            binding.challengeNonce,
+          )
           .toArray()
           .map((row) => row.nonce),
       );
@@ -475,9 +515,17 @@ export class NodeRegistryDO extends DurableObject {
       throw e;
     }
   }
-  async nodeRequestAuth(origin, nodeId, method, path, header) {
+  async nodeRequestAuth(origin, nodeId, method, path, header, bodyDigest) {
     try {
-      await authenticateNodeRequest(this.ctx, origin, nodeId, method, path, header);
+      await authenticateNodeRequest(
+        this.ctx,
+        origin,
+        nodeId,
+        method,
+        path,
+        header,
+        bodyDigest,
+      );
       return { data: true };
     } catch (e) {
       if (e instanceof Problem) return { status: e.status, error: e.message };
@@ -504,6 +552,12 @@ export class NodeRegistryDO extends DurableObject {
   }
   eligibleEnrolled() {
     return eligibleEnrolledNodeIds(this.sql);
+  }
+  activeEnrolled() {
+    return activeEnrolledNodeIds(this.sql);
+  }
+  enrolledNode(nodeId) {
+    return enrolledNodeRecord(this.sql, nodeId);
   }
   selectNode(criteria) {
     try {
@@ -700,7 +754,13 @@ export class CoordinatorDO extends DurableObject {
           cancelTransfers(w, this.sql, actor, now);
       }
       if (op === "transferReview")
-        result = reviewTransfer(w, this.sql, nodes(this.env), command, now);
+        result = reviewTransfer(
+          w,
+          this.sql,
+          pullEndpoints(this.env, command.enrolledNodes ?? []),
+          command,
+          now,
+        );
       if (op === "relay") result = relay(w, this.sql, command, now);
       if (op === "claim") result = claim(w, node, now, "pull");
       if (op === "reserve-services") {
@@ -861,11 +921,15 @@ export class CoordinatorDO extends DurableObject {
         );
         return { data: ledger };
       }
+      const grantKey =
+        op === "complete" || op === "claim" || op === "relay"
+          ? await grantKeyFor(this.env, node)
+          : null;
       if (op === "complete") {
         const t = active(this.current().w, node, body.grant, Date.now());
         check((t.executor ?? "pull") === "pull", 403, "Invalid executor");
         command.body = { grant: body.grant, ok: body.ok, output: body.output };
-        const sig = await signature(nodes(this.env)[node], id, t, body.grant);
+        const sig = await signature(grantKey, id, t, body.grant);
         check(same(sig, body.grant.signature), 403, "Invalid grant signature");
         if (body.ok === true)
           check(
@@ -874,19 +938,23 @@ export class CoordinatorDO extends DurableObject {
             "Incorrect digest",
           );
       }
-      if (op === "relay")
-        await verifyTransfer(
-          this.current().w,
-          this.sql,
-          command,
-          nodes(this.env)[node],
-        );
+      if (op === "relay") {
+        const enrolled = await registry(this.env).enrolledNode(node);
+        await verifyTransfer(this.current().w, this.sql, command, {
+          grantKey,
+          endpointKey: Object.hasOwn(nodes(this.env), node)
+            ? nodes(this.env)[node]
+            : null,
+          endpointId:
+            enrolled && enrolled.status === "active" ? enrolled.endpoint_id : null,
+        });
+      }
       const snapshot = this.change(command);
       await this.sync(snapshot);
       let result = snapshot.result;
       if (op === "claim" && result.task) {
         result.grant.signature = await signature(
-          nodes(this.env)[node],
+          grantKey,
           id,
           result.task,
           result.grant,
@@ -918,7 +986,7 @@ export class CoordinatorDO extends DurableObject {
             () => this.current().w,
             id,
             result,
-            nodes(this.env)[node],
+            grantKey,
           ),
         };
       const workflow = {
@@ -942,7 +1010,7 @@ export class CoordinatorDO extends DurableObject {
   }
 }
 
-async function json(request) {
+async function readRawBody(request) {
   check(
     request.headers.get("Content-Type")?.split(";")[0].trim() ===
       "application/json",
@@ -962,7 +1030,15 @@ async function json(request) {
       check(bytes <= 65536, 413, "Payload too large");
       text += decoder.decode(value, { stream: true });
     }
-    const result = JSON.parse(text + decoder.decode());
+    return text + decoder.decode();
+  } catch (e) {
+    if (e instanceof Problem) throw e;
+    throw new Problem(400, "Invalid JSON");
+  }
+}
+function parseJsonObject(text) {
+  try {
+    const result = JSON.parse(text);
     check(
       result && typeof result === "object" && !Array.isArray(result),
       400,
@@ -974,9 +1050,17 @@ async function json(request) {
     throw new Problem(400, "Invalid JSON");
   }
 }
+async function json(request) {
+  return parseJsonObject(await readRawBody(request));
+}
 async function optionalJson(request) {
   if (!request.body) return {};
   return json(request);
+}
+async function optionalRawJson(request) {
+  if (!request.body) return { raw: "", value: {} };
+  const raw = await readRawBody(request);
+  return { raw, value: parseJsonObject(raw) };
 }
 const reply = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -1131,7 +1215,7 @@ async function api(request, env, path) {
     (Object.hasOwn(workerServices, node) && same(token, workerServices[node].key));
   // Static MESH_NODES bearer credential, or an Ed25519-enrolled node's signed request
   // (X-Sudoloco-Node-Auth: <timestamp>.<nonce>.<signature>).
-  const authenticateNode = async (node) => {
+  const authenticateNode = async (node, rawBody) => {
     if (Object.hasOwn(credentials, node) && same(token, credentials[node])) return;
     const header = request.headers.get("X-Sudoloco-Node-Auth");
     check(
@@ -1140,7 +1224,16 @@ async function api(request, env, path) {
       "Node authentication required",
     );
     const url = new URL(request.url);
-    const res = await registry(env).nodeRequestAuth(url.origin, node, request.method, url.pathname, header);
+    check(secureOrigin(url), 403, "Secure origin required");
+    const bodyDigest = await digest(rawBody ?? "");
+    const res = await registry(env).nodeRequestAuth(
+      url.origin,
+      node,
+      request.method,
+      url.pathname,
+      header,
+      bodyDigest,
+    );
     check(!res.error, res.status ?? 401, res.error ?? "Node authentication required");
   };
   if (post && path === "/v1/nodes/invite") {
@@ -1187,16 +1280,14 @@ async function api(request, env, path) {
   }
   if (post && (nodeAttestChallengeRoute || nodeAttestRoute)) {
     const node = (nodeAttestChallengeRoute ?? nodeAttestRoute)[1];
-    check(nodeAuthenticated(node), 401, "Node authentication required");
     const url = new URL(request.url);
-    check(
-      !url.search &&
-        (url.protocol === "https:" ||
-          ["127.0.0.1", "localhost"].includes(url.hostname)),
-      403,
-      "Secure origin required",
-    );
-    const body = await optionalJson(request);
+    check(secureOrigin(url), 403, "Secure origin required");
+    const { raw, value: body } = await optionalRawJson(request);
+    if (actor === "owner" || nodeAuthenticated(node)) {
+      // Owner and matching static pull nodes may attest. Reviewers stay excluded.
+    } else {
+      await authenticateNode(node, raw);
+    }
     const res = nodeAttestChallengeRoute
       ? await registry(env).attestChallenge(node, body)
       : await registry(env).attest(node, body);
@@ -1227,6 +1318,7 @@ async function api(request, env, path) {
   if (post && transferRoute) {
     check(actor, 401, "Authentication required");
     const [, id, transferId, action = "request"] = transferRoute;
+    const enrolledNodes = await registry(env).activeEnrolled();
     command = {
       op: "transferReview",
       id,
@@ -1234,17 +1326,20 @@ async function api(request, env, path) {
       transferId,
       action,
       body: verifiedBody ?? (await json(request)),
+      enrolledNodes,
     };
   } else if (post && relayRoute) {
     const [, node, action] = relayRoute;
-    await authenticateNode(node);
-    const body = await json(request);
+    const raw = await readRawBody(request);
+    await authenticateNode(node, raw);
+    const body = parseJsonObject(raw);
     command = { op: "relay", node, id: body.workflowId, action, body };
     await registry(env).seen(node);
   } else if (nodeRoute && post) {
     const [, node, op] = nodeRoute;
-    await authenticateNode(node);
-    const body = await json(request);
+    const raw = await readRawBody(request);
+    await authenticateNode(node, raw);
+    const body = parseJsonObject(raw);
     command = { op, node, id: body.workflowId, taskId: body.taskId, body };
     await registry(env).seen(node);
   } else {
