@@ -103,7 +103,7 @@ For isolated testing on a disposable Mac with a separate recovery root/terminal 
 
 ```sh
 # 1. Quit the user app, then install the root LaunchDaemon (starts disarmed; PAM untouched)
-sudo ./System/install-system.sh install phone.example.org   # add --worker for Worker push
+sudo ./System/install-system.sh install phone.example.org   # add --worker for Worker push; upgrades keep the persisted owner and domain unless --migrate-identity is set
 
 # 2. Reopen SudoLoco, pair the new system identity (no user pairings migrate), and verify passkey enrollment
 # 3. Once /private/var/db/sudoloco/pam.sock exists, enable the single sudo_local line:

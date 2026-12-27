@@ -842,6 +842,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn context_request_blocks_floating_secret_panel_and_returns_no_image() {
+        let state = Arc::new(AgentState::new());
+        let mut rules = sudoloco_protocol::NotificationRules::default();
+        rules.screenshot_mode = ScreenshotMode::FullDisplay;
+        state.set_rules(rules).await;
+
+        let (out_tx, mut out_rx) = mpsc::channel(4);
+        let active = WindowContext {
+            class_name: "ghostty".into(),
+            title: "cargo test".into(),
+            workspace: Some("1".into()),
+            at: Some([0, 0]),
+            size: Some([1280, 800]),
+        };
+        let floating_panel = WindowContext {
+            class_name: "1Password".into(),
+            title: "Unlock".into(),
+            workspace: Some("1".into()),
+            at: Some([420, 180]),
+            size: Some([360, 240]),
+        };
+        let snapshot = stream::WindowSnapshot {
+            active: Some(active.clone()),
+            visible: Some(vec![active, floating_panel]),
+        };
+
+        handle_context_request_with(
+            state,
+            out_tx,
+            "req-float".into(),
+            ScreenshotMode::FullDisplay,
+            vec![],
+            {
+                let snapshot = snapshot.clone();
+                move || std::future::ready(Ok(snapshot.clone()))
+            },
+        )
+        .await;
+
+        let msg = out_rx.recv().await.expect("expected ContextResponse");
+        match msg {
+            AgentIpcMessage::ContextResponse {
+                request_id,
+                active_window,
+                screenshot_bytes_b64,
+                blocked_by_policy,
+            } => {
+                assert_eq!(request_id, "req-float");
+                assert!(blocked_by_policy);
+                assert_eq!(active_window, None);
+                assert_eq!(screenshot_bytes_b64, None);
+            }
+            other => panic!("expected ContextResponse, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn context_request_blocks_unfocused_visible_secret_manager_in_full_display() {
         let state = Arc::new(AgentState::new());
         let mut rules = sudoloco_protocol::NotificationRules::default();

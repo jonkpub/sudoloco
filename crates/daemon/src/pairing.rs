@@ -239,13 +239,7 @@ fn confirm_pairing_via_gui_file(
         .filter(|d| !d.is_empty())
         .is_some_and(|d| std::path::Path::new(&d) == gui_dir);
     prepare_gui_dir(gui_dir, dedicated, agent_uid)?;
-    let lock_path = gui_dir.join(".pairing.lock");
-    let lock_file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .mode(0o600)
-        .open(&lock_path)
-        .context("opening pairing lock")?;
+    let lock_file = open_pairing_lock(gui_dir, dedicated)?;
     let lock_rc = unsafe {
         libc::flock(
             std::os::unix::io::AsRawFd::as_raw_fd(&lock_file),
@@ -367,6 +361,54 @@ fn primary_gid_for_uid(uid: u32) -> Option<u32> {
     } else {
         Some(unsafe { (*pw).pw_gid })
     }
+}
+
+#[cfg(unix)]
+fn pairing_lock_path(gui_dir: &std::path::Path, dedicated: bool) -> std::path::PathBuf {
+    if dedicated {
+        gui_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(gui_dir)
+            .join(".sudoloco-pairing.lock")
+    } else {
+        gui_dir.join(".pairing.lock")
+    }
+}
+
+#[cfg(unix)]
+fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let lock_path = pairing_lock_path(gui_dir, dedicated);
+    if let Some(parent) = lock_path.parent() {
+        let meta = std::fs::symlink_metadata(parent)
+            .with_context(|| format!("inspecting pairing lock directory {}", parent.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            anyhow::bail!("pairing lock directory must be a real directory");
+        }
+        if dedicated && meta.uid() != 0 && unsafe { libc::geteuid() } == 0 {
+            anyhow::bail!("pairing lock directory must be owned by root");
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&lock_path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            anyhow::bail!("pairing lock must be a regular file");
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)
+        .context("opening pairing lock")?;
+    let meta = file.metadata().context("inspecting pairing lock")?;
+    if !meta.file_type().is_file() {
+        anyhow::bail!("pairing lock must be a regular file");
+    }
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -740,6 +782,50 @@ mod tests {
             confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_secs(5)).unwrap();
         t.join().unwrap();
         assert!(ok);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pairing_lock_rejects_symlink_and_serializes_confirmations() {
+        let d = gui_tmp("lock");
+        let target = d.join("lock-target");
+        std::fs::write(&target, b"lock").unwrap();
+        std::os::unix::fs::symlink(&target, d.join(".pairing.lock")).unwrap();
+        let c = pairing_confirmation(&"ab".repeat(32), "cred-1", &[4u8; 64]);
+        let err = confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_millis(50))
+            .unwrap_err();
+        assert!(err.to_string().contains("pairing lock"));
+        std::fs::remove_file(d.join(".pairing.lock")).unwrap();
+
+        let started = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let first_started = std::sync::Arc::clone(&started);
+        let dir = d.clone();
+        let candidate = c.clone();
+        let first = std::thread::spawn(move || {
+            first_started.wait();
+            confirm_pairing_via_gui_file(
+                &candidate,
+                &dir,
+                None,
+                std::time::Duration::from_millis(400),
+            )
+        });
+        started.wait();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let second =
+            confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_millis(50));
+        assert!(
+            second.is_err(),
+            "second confirmation must not enter cleanup"
+        );
+        assert!(
+            second
+                .unwrap_err()
+                .to_string()
+                .contains("already in progress")
+        );
+        let _ = first.join().unwrap();
         let _ = std::fs::remove_dir_all(&d);
     }
 

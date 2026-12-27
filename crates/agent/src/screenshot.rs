@@ -457,6 +457,29 @@ mod tests {
     }
 
     #[test]
+    fn decide_capture_snapshot_blocks_floating_secret_panel_above_allowed_app() {
+        let rules = NotificationRules {
+            screenshot_mode: ScreenshotMode::FullDisplay,
+            ..Default::default()
+        };
+        let terminal = window("ghostty", "cargo test", Some([0, 0]), Some([1280, 800]));
+        // A floating secret-manager panel sits above the allowed foreground app.
+        let floating_panel = window("1Password", "Unlock", Some([420, 180]), Some([360, 240]));
+        let snapshot = crate::stream::WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, floating_panel]),
+        };
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::FullDisplay, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
+        );
+        assert_eq!(
+            decide_capture_snapshot(ScreenshotMode::ActiveWindow, &[], &rules, &snapshot),
+            CaptureDecision::BlockedByPolicy
+        );
+    }
+
+    #[test]
     fn decide_capture_snapshot_blocks_any_unfocused_visible_secret_manager_in_full_display() {
         let rules = NotificationRules {
             screenshot_mode: ScreenshotMode::FullDisplay,

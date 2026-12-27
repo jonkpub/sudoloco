@@ -136,7 +136,9 @@ struct Focus {
     let content = try await SCShareableContent.excludingDesktopWindows(
       true, onScreenWindowsOnly: true)
     return content.windows.compactMap { w in
-      guard w.windowLayer == 0, w.isOnScreen, w.frame.width > 1, w.frame.height > 1,
+      // Include every on-screen capturable layer. Full-display capture excludes
+      // no windows, so floating panels above layer 0 must still be policy-checked.
+      guard w.isOnScreen, w.frame.width > 1, w.frame.height > 1,
         let app = w.owningApplication
       else { return nil }
       let r = w.frame

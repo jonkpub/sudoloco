@@ -4,6 +4,8 @@ set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 cd "$(dirname "$0")"
+# shellcheck source=upgrade-identity.sh
+source ./upgrade-identity.sh
 base=/private/var/db/sudoloco
 helper=/Library/PrivilegedHelperTools/dev.sudoloco.host
 job=/Library/LaunchDaemons/dev.sudoloco.host.plist
@@ -15,13 +17,23 @@ case ${1:-} in
     uid=${SUDO_UID:?Run from the desktop account using sudo}
     domain=${2:?Supply the PWA hostname}
     [[ "$uid" =~ ^[0-9]+$ && $uid -ge 501 && "$domain" =~ ^[a-z0-9.-]+\.[a-z0-9-]+$ ]] || exit 1
-    [[ ${3:-} == "" || ${3:-} == --worker ]] || exit 64
+    worker=0
+    migrate=0
+    shift 2
+    for arg in "$@"; do
+      case $arg in
+        --worker) worker=1 ;;
+        --migrate-identity) migrate=1 ;;
+        *) echo 'Use install PWA_HOST [--worker] [--migrate-identity].' >&2; exit 64 ;;
+      esac
+    done
     upgrade=0
     if [[ -e $base || -e $job || -e $helper ]]; then
       [[ -d $base && ! -L $base && -d $base/private && ! -L $base/private ]] || {
         echo 'Existing installation is incomplete; refusing to overwrite.' >&2
         exit 1
       }
+      check_upgrade_identity "$base" "$uid" "$domain" "$migrate" || exit 1
       upgrade=1
     fi
     if [[ -d ../SudoLoco.app ]]; then
@@ -40,13 +52,15 @@ case ${1:-} in
     install -d -m 0700 -o "$uid" -g wheel "$base/gui"
     install -m 0700 -o root -g wheel "$app/Contents/MacOS/loco" "$base/"
     install -m 0755 -o root -g wheel pam_sudoloco.so "$base/"
-    printf %s "$uid" >"$base/owner"
-    chmod 644 "$base/owner"
-    printf %s "$domain" >"$base/domain"
+    if [[ $upgrade == 0 || $migrate == 1 ]]; then
+      printf %s "$uid" >"$base/owner"
+      chmod 644 "$base/owner"
+      printf %s "$domain" >"$base/domain"
+    fi
     if [[ $upgrade == 0 ]]; then
       : >"$base/worker"
     fi
-    if [[ ${3:-} == --worker ]]; then printf 'https://%s' "$domain" >"$base/worker"; fi
+    if [[ $worker == 1 ]]; then printf 'https://%s' "$domain" >"$base/worker"; fi
     if [[ ! -d /Library/PrivilegedHelperTools ]]; then install -d -m 0755 /Library/PrivilegedHelperTools; fi
     install -m 0700 -o root -g wheel system-host "$helper"
     install -m 0644 -o root -g wheel dev.sudoloco.host.plist "$job"
@@ -90,5 +104,5 @@ case ${1:-} in
       echo "Preserved private state under $base."
     fi
     ;;
-  *) echo 'Use install PWA_HOST [--worker], enable-pam, disable-pam, or uninstall. Re-running install upgrades binaries and preserves private state.'; exit 64 ;;
+  *) echo 'Use install PWA_HOST [--worker] [--migrate-identity], enable-pam, disable-pam, or uninstall. Re-running install upgrades binaries and preserves private state and identity.'; exit 64 ;;
 esac
