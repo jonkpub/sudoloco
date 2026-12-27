@@ -9,7 +9,9 @@ use base64::Engine;
 use psychoscript::{to_bytes, ProgramOptions};
 use psychoscript::{from_bytes, HostFunction, HostValue, Limits, RunOutcome, Runtime};
 use serde::{Deserialize, Serialize};
-use sudoloco_protocol::{AppRule, DesktopNotification, SudoRequestPayload};
+use sudoloco_protocol::{
+    secret::SecretReleasePayload, AppRule, DesktopNotification, SudoRequestPayload,
+};
 use thiserror::Error;
 
 const DEFAULT_TIMEOUT_MS: u64 = 150;
@@ -42,6 +44,15 @@ pub enum PolicyError {
 pub enum SudoPolicyAction {
     RequireFaceId,
     RequireFaceIdAndScreenshot,
+    Deny,
+}
+
+/// Outcome of `evaluateSecretRelease`. A policy may deny a request or require
+/// Face ID; it can never auto-release a secret.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretReleasePolicyAction {
+    RequireFaceId,
     Deny,
 }
 
@@ -95,6 +106,8 @@ pub fn validate_policy(script: &str) -> Result<(), PolicyError> {
             &["normal", "mute", "muted", "priority"][..]),
         ("evaluateSudo", "{command:'id',user:'root',ruser:'user',cwd:'/',process_chain:['sh'],active_window:null}",
             &["deny", "require_faceid", "faceid", "require_faceid_and_screenshot", "screenshot"][..]),
+        ("evaluateSecretRelease", "{reference:'deadbolt://item/field',requester:'agent',purpose:'ci',ttl_secs:60}",
+            &["deny", "require_faceid", "faceid"][..]),
     ] {
         let wrapper = format!(
             "const ctx = {ctx};\n{script}\n\
@@ -105,7 +118,9 @@ pub fn validate_policy(script: &str) -> Result<(), PolicyError> {
         if result.is_null() { continue; }
         let Some([answer]) = result.as_array().map(Vec::as_slice) else { return Err(invalid()); };
         let decision = answer.as_str().ok_or_else(invalid)?.trim().to_ascii_lowercase();
-        if hook == "evaluateSudo" && FORBIDDEN_AUTO_ALLOW_DECISIONS.contains(&decision.as_str()) {
+        if (hook == "evaluateSudo" || hook == "evaluateSecretRelease")
+            && FORBIDDEN_AUTO_ALLOW_DECISIONS.contains(&decision.as_str())
+        {
             return Err(PolicyError::ForbiddenAutoAllow);
         }
         if !allowed.contains(&decision.as_str()) { return Err(invalid()); }
@@ -205,6 +220,50 @@ pub fn evaluate_sudo_policy(
             Ok(SudoPolicyAction::RequireFaceIdAndScreenshot)
         }
         "deny" => Ok(SudoPolicyAction::Deny),
+        other => Err(PolicyError::InvalidDecision(other.to_string())),
+    }
+}
+
+/// Evaluates a user-supplied PsychoScript secret-release policy:
+/// `function evaluateSecretRelease(ctx)` returning
+/// `"require_faceid" | "deny"`.
+///
+/// SECURITY INVARIANT: a policy script can NEVER return `"allow"` or bypass
+/// Face ID. Missing hooks default to `RequireFaceId`.
+pub fn evaluate_secret_release_policy(
+    script: &str,
+    req: &SecretReleasePayload,
+) -> Result<SecretReleasePolicyAction, PolicyError> {
+    let ctx_json = serde_json::json!({
+        "reference": req.reference,
+        "requester": req.requester,
+        "purpose": req.purpose,
+        "ttl_secs": req.ttl_secs,
+    });
+    let wrapper = format!(
+        "const ctx = {ctx_json};\n\
+         {script}\n\
+         if (typeof evaluateSecretRelease === 'function') {{ return evaluateSecretRelease(ctx); }}\n\
+         return 'require_faceid';"
+    );
+    let rt = base_runtime();
+    let outcome = rt.execute(wrapper.as_str());
+    let val = outcome
+        .json()
+        .map_err(|d| PolicyError::Execution(d.message.to_string()))?;
+
+    let s = val
+        .as_str()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .ok_or_else(|| PolicyError::InvalidDecision(val.to_string()))?;
+
+    if FORBIDDEN_AUTO_ALLOW_DECISIONS.contains(&s.as_str()) {
+        return Err(PolicyError::ForbiddenAutoAllow);
+    }
+
+    match s.as_str() {
+        "require_faceid" | "faceid" => Ok(SecretReleasePolicyAction::RequireFaceId),
+        "deny" => Ok(SecretReleasePolicyAction::Deny),
         other => Err(PolicyError::InvalidDecision(other.to_string())),
     }
 }
@@ -416,6 +475,53 @@ mod tests {
         assert_eq!(
             evaluate_notification_policy(script, &sample_notif("Slack", "hi"), 14).unwrap(),
             AppRule::Normal
+        );
+    }
+
+    #[test]
+    fn secret_release_policy_never_auto_releases() {
+        let payload = sudoloco_protocol::secret::SecretReleasePayload {
+            id: "sec-1".into(),
+            host_id: "h-1".into(),
+            hostname: "host".into(),
+            reference: "deadbolt://GitHub/token".into(),
+            requester: "deploy-agent".into(),
+            purpose: "release".into(),
+            ttl_secs: 60,
+            created_at: 0,
+            expires_at: 60,
+            webauthn_challenge_b64: String::new(),
+        };
+        let evil = r#"function evaluateSecretRelease(ctx) { return "allow"; }"#;
+        assert!(matches!(
+            evaluate_secret_release_policy(evil, &payload),
+            Err(PolicyError::ForbiddenAutoAllow)
+        ));
+        assert!(matches!(
+            validate_policy(evil),
+            Err(PolicyError::ForbiddenAutoAllow)
+        ));
+
+        let deny = r#"
+            function evaluateSecretRelease(ctx) {
+                if (ctx.reference.includes("prod")) return "deny";
+                return "require_faceid";
+            }
+        "#;
+        assert_eq!(
+            evaluate_secret_release_policy(deny, &payload).unwrap(),
+            SecretReleasePolicyAction::RequireFaceId
+        );
+        let mut prod = payload.clone();
+        prod.reference = "deadbolt://prod/GitHub/token".into();
+        assert_eq!(
+            evaluate_secret_release_policy(deny, &prod).unwrap(),
+            SecretReleasePolicyAction::Deny
+        );
+        assert_eq!(
+            evaluate_secret_release_policy("function evaluateSudo(ctx) { return 'deny'; }", &payload)
+                .unwrap(),
+            SecretReleasePolicyAction::RequireFaceId
         );
     }
 

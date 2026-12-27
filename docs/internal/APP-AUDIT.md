@@ -179,7 +179,7 @@ The evidence labels describe the original discovery method. Observed means a bro
 
 - [ ] **S06 · Manage per-environment secret references**  
   P1 · Partial · Transport → Access review · Depends on S03  
-  **Progress** — The Worker handles grants for secret references. Vault resolution, runtime enforcement and app controls still need integration.  
+  **Progress** — Host-side Face ID-gated Deadbolt secret release, TTL leases, and PWA revoke controls now exist for local agents. Per-environment secret references, rotation, and cross-box rejection still need integration.  
   **Original gap** — Receiving a Deadbolt field does not establish a lifecycle for environment secrets.  
   **Acceptance** — Bind a synthetic secret reference to A only. Verify expiry, rotation, revocation and rejection in B. No plaintext in activity, logs or demo output.  
   **Trace** — crates/app/src/state.rs receive_field, crates/policy/src/lib.rs and worker/src/sandbox.ts

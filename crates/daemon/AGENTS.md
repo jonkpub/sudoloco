@@ -18,6 +18,7 @@ Always pass `-p sudoloco-daemon` (never `-p loco`).
   - `pam.sock` (`0600`, root-only, default `/run/sudoloco/pam.sock`) is the **only** socket allowed to gate privilege escalation (`src/pam.rs:22`).
   - `agent.sock` (`0660`) is advisory only (notifications, context, stream/PTY) and can never approve `sudo`. `vault-agent.sock` (`0660`, single-client) validates peer UID against `SUDOLOCO_AGENT_UID` (`src/agent.rs:68-81`).
   - `revoke.sock` (`0600`) lives beside `state.json` in the state dir (`/var/lib/sudoloco/revoke.sock`, `src/admin.rs:43`), **not** `/run/sudoloco/`.
+  - `secret.sock` (`0660`, default `/run/sudoloco/secret.sock`) accepts local `loco secret-request` / `secret-leases` / `secret-revoke` callers after `SO_PEERCRED` checks. It never auto-releases a Deadbolt field: a `can_vault` phone must Face ID-approve the bound request first (`src/secret.rs`).
 - **Persistence & async locking:**
   - Serialize every `state.json` write with `crate::state_lock(&ctx.state_path)` (`src/lib.rs:496`) and atomic rename.
   - Never hold `ctx.state` (`std::sync::MutexGuard`) across `.await`, and never block Tokio worker threads with synchronous TTY/file polling (use `tokio::task::spawn_blocking`; `complete_pairing` in `src/iroh_node.rs:654-672` is a known blocking defect).

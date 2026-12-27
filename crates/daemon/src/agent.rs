@@ -308,7 +308,7 @@ impl AgentBus {
     }
 
     /// Reserve the sole authenticated vault-broker connection.
-    fn register_vault(
+    pub(crate) fn register_vault(
         &self,
     ) -> Option<(u64, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>)> {
         let mut inner = self.inner.lock().unwrap();
@@ -422,7 +422,7 @@ impl AgentBus {
         }
     }
 
-    fn fulfill_vault(
+    pub(crate) fn fulfill_vault(
         &self,
         connection_id: u64,
         call_id: &str,

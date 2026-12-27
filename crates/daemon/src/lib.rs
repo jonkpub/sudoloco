@@ -1,7 +1,8 @@
 //! loco — the root daemon of sudoloco-v2.
 //!
 //! Owns the local Unix sockets (`pam.sock` 0600, advisory `agent.sock` 0660,
-//! and single-client `vault-agent.sock` 0660), the persisted host state
+//! single-client `vault-agent.sock` 0660, and secret-release `secret.sock` 0660),
+//! the persisted host state
 //! (`state.json` 0600), the `iroh` direct-device plane (ALPN
 //! `/sudoloco/1`), and the E2EE control plane uplink to the Cloudflare
 //! Worker. See `ARCHITECTURE.md` for the full two-plane security contract:
@@ -22,6 +23,7 @@ pub mod iroh_node;
 pub mod pairing;
 pub mod pam;
 pub mod screens;
+pub mod secret;
 pub mod state;
 pub mod stream;
 pub mod vm_gate;
@@ -137,6 +139,8 @@ pub struct Ctx {
     pub auth_connections: Arc<iroh_node::AuthConnectionTracker>,
     /// Peers connected specifically over `/sudoloco/stream/1`.
     pub stream_peers: Arc<iroh_node::PeerRegistry>,
+    /// Peers connected specifically over `/sudoloco/vault/1`.
+    pub vault_peers: Arc<iroh_node::PeerRegistry>,
     /// One listener per connection, including vault and superseded lanes.
     pub(crate) revocations: tokio::sync::broadcast::Sender<String>,
     /// Short-lived WebAuthn unlock sessions for `/sudoloco/vault/1`.
@@ -158,6 +162,8 @@ pub struct Ctx {
     pub expected_origin: Option<String>,
     /// Approval window per sudo request; tests shrink this.
     pub sudo_wait: Duration,
+    /// In-memory Deadbolt secret-release requests, leases, and redacted audit.
+    pub secrets: Arc<secret::SecretHub>,
 }
 
 impl Ctx {
@@ -183,6 +189,7 @@ impl Ctx {
             peers: Arc::new(iroh_node::PeerRegistry::new()),
             auth_connections: Arc::new(iroh_node::AuthConnectionTracker::new()),
             stream_peers: Arc::new(iroh_node::PeerRegistry::new()),
+            vault_peers: Arc::new(iroh_node::PeerRegistry::new()),
             revocations: tokio::sync::broadcast::channel(64).0,
             vault_sessions: Arc::new(iroh_node::VaultSessions::new(DEFAULT_VAULT_TTL)),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -195,6 +202,7 @@ impl Ctx {
             rp_id: cfg.webauthn_rp_id.clone(),
             expected_origin,
             sudo_wait: DEFAULT_SUDO_WAIT,
+            secrets: Arc::new(secret::SecretHub::new()),
         }))
     }
 
@@ -324,6 +332,7 @@ impl Ctx {
             peers: base.peers.clone(),
             auth_connections: base.auth_connections.clone(),
             stream_peers: base.stream_peers.clone(),
+            vault_peers: base.vault_peers.clone(),
             revocations: base.revocations.clone(),
             vault_sessions: base.vault_sessions.clone(),
             pending: base.pending.clone(),
@@ -336,6 +345,7 @@ impl Ctx {
             rp_id: base.rp_id.clone(),
             expected_origin: base.expected_origin.clone(),
             sudo_wait: base.sudo_wait,
+            secrets: base.secrets.clone(),
         }
     }
 }

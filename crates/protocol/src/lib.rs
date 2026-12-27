@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod secret;
+
 use std::collections::BTreeMap;
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -541,6 +543,40 @@ pub enum IrohMessage {
         ok: bool,
         payload_json: String,
     },
+    // Vault lane: Face ID-gated Deadbolt secret release for a local agent.
+    // Pending payloads and lease snapshots never carry secret values.
+    SecretReleasePending {
+        requests: Vec<secret::SecretReleasePayload>,
+    },
+    SecretReleaseApprove {
+        request_id: String,
+        credential_id: String,
+        authenticator_data_b64: String,
+        client_data_json_b64: String,
+        signature_b64: String,
+    },
+    SecretReleaseDeny {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    SecretReleaseResult {
+        request_id: String,
+        accepted: bool,
+        message: String,
+    },
+    SecretLeaseSnapshot {
+        leases: Vec<secret::SecretLeaseMeta>,
+    },
+    SecretLeaseRevoke {
+        lease_id: String,
+    },
+    SecretLeaseRevoked {
+        lease_id: String,
+        ok: bool,
+        message: String,
+    },
+    SecretLeaseListRequest,
     PairComplete {
         pairing_token: String,
         device_name: String,
@@ -1177,6 +1213,27 @@ mod tests {
         };
         let vault_json = serde_json::to_string(&vault).unwrap();
         assert_eq!(serde_json::from_str::<IrohMessage>(&vault_json).unwrap(), vault);
+
+        let pending = IrohMessage::SecretReleasePending {
+            requests: vec![secret::SecretReleasePayload {
+                id: "sec-1".into(),
+                host_id: "h-1".into(),
+                hostname: "workstation".into(),
+                reference: "deadbolt://GitHub/token".into(),
+                requester: "deploy-agent".into(),
+                purpose: "release train".into(),
+                ttl_secs: 60,
+                created_at: 1,
+                expires_at: 61,
+                webauthn_challenge_b64: "abc".into(),
+            }],
+        };
+        let pending_json = serde_json::to_string(&pending).unwrap();
+        assert!(!pending_json.contains("secret_value"));
+        assert_eq!(
+            serde_json::from_str::<IrohMessage>(&pending_json).unwrap(),
+            pending
+        );
 
         let shell_open = IrohMessage::ShellOpen {
             session_id: "sh-1".into(),

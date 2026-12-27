@@ -1,4 +1,5 @@
-//! loco CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`, `vm-gate`.
+//! loco CLI: `serve`, `pair`, `qr`, `toggle`, `status`, `revoke`, `reset`,
+//! `vm-gate`, `secret-request`, `secret-leases`, `secret-revoke`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -80,6 +81,41 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout_secs: u64,
     },
+    /// Ask a paired phone to Face ID-approve releasing a Deadbolt secret.
+    SecretRequest {
+        /// `deadbolt://item/field` reference to release after approval.
+        #[arg(long)]
+        reference: String,
+        /// Agent or process identity shown on the phone.
+        #[arg(long)]
+        requester: String,
+        /// Why the secret is needed.
+        #[arg(long)]
+        purpose: String,
+        /// Lease TTL in seconds (clamped to 15..=300; default 60).
+        #[arg(long)]
+        ttl: Option<u64>,
+        /// Seconds to wait for phone approval (default 60).
+        #[arg(long, default_value_t = 60)]
+        timeout_secs: u64,
+        /// Inject the secret into a child environment instead of printing it.
+        #[arg(long)]
+        exec: bool,
+        /// Environment variable name used with `--exec` (default `DEADBOLT_SECRET`).
+        #[arg(long, default_value = "DEADBOLT_SECRET")]
+        env: String,
+        /// Command and arguments to run after `--` when `--exec` is set.
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
+    /// List active secret leases (redacted metadata only).
+    SecretLeases {
+        /// Output machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke an active secret lease immediately.
+    SecretRevoke { lease_id: String },
 }
 
 #[tokio::main]
@@ -110,6 +146,18 @@ async fn main() -> anyhow::Result<()> {
         Command::VmGate { script, title, timeout_secs } => {
             vm_gate(cfg, script, title, timeout_secs).await
         }
+        Command::SecretRequest {
+            reference,
+            requester,
+            purpose,
+            ttl,
+            timeout_secs,
+            exec,
+            env,
+            command,
+        } => secret_request(reference, requester, purpose, ttl, timeout_secs, exec, env, command).await,
+        Command::SecretLeases { json } => secret_leases(json).await,
+        Command::SecretRevoke { lease_id } => secret_revoke(lease_id).await,
     }
 }
 
@@ -143,6 +191,141 @@ async fn vm_gate(cfg: Config, script: PathBuf, title: String, timeout_secs: u64)
     Ok(())
 }
 
+async fn secret_request(
+    reference: String,
+    requester: String,
+    purpose: String,
+    ttl: Option<u64>,
+    timeout_secs: u64,
+    exec: bool,
+    env_name: String,
+    command: Vec<String>,
+) -> anyhow::Result<()> {
+    if exec && command.is_empty() {
+        anyhow::bail!("--exec requires a command after --");
+    }
+    if !exec && !command.is_empty() {
+        anyhow::bail!("trailing command requires --exec");
+    }
+    let response = sudoloco_daemon::secret::ipc_request(
+        &sudoloco_daemon::secret::secret_socket_path(),
+        &sudoloco_protocol::secret::SecretIpcRequest::Release {
+            reference,
+            requester,
+            purpose,
+            ttl_secs: ttl,
+            timeout_secs: Some(timeout_secs),
+        },
+    )
+    .await?;
+    match response {
+        sudoloco_protocol::secret::SecretIpcResponse::Released {
+            lease_id,
+            request_id,
+            reference,
+            secret,
+            expires_at,
+            ttl_secs,
+        } => {
+            if exec {
+                let status = std::process::Command::new(&command[0])
+                    .args(&command[1..])
+                    .env(&env_name, &secret)
+                    .status()
+                    .with_context(|| format!("running {}", command[0]))?;
+                // Drop the secret from this process as soon as the child starts.
+                drop(secret);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "approved": true,
+                        "lease_id": lease_id,
+                        "request_id": request_id,
+                        "reference": reference,
+                        "expires_at": expires_at,
+                        "ttl_secs": ttl_secs,
+                        "exit_code": status.code(),
+                    })
+                );
+                if !status.success() {
+                    std::process::exit(status.code().unwrap_or(1));
+                }
+                Ok(())
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "approved": true,
+                        "lease_id": lease_id,
+                        "request_id": request_id,
+                        "reference": reference,
+                        "secret": secret,
+                        "expires_at": expires_at,
+                        "ttl_secs": ttl_secs,
+                    }))?
+                );
+                Ok(())
+            }
+        }
+        sudoloco_protocol::secret::SecretIpcResponse::Denied { request_id, reason } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "approved": false,
+                    "request_id": request_id,
+                    "reason": reason,
+                }))?
+            );
+            std::process::exit(1);
+        }
+        sudoloco_protocol::secret::SecretIpcResponse::Error { error } => {
+            anyhow::bail!("{error}");
+        }
+        other => anyhow::bail!("unexpected secret response: {other:?}"),
+    }
+}
+
+async fn secret_leases(json: bool) -> anyhow::Result<()> {
+    let response = sudoloco_daemon::secret::ipc_request(
+        &sudoloco_daemon::secret::secret_socket_path(),
+        &sudoloco_protocol::secret::SecretIpcRequest::ListLeases,
+    )
+    .await?;
+    match response {
+        sudoloco_protocol::secret::SecretIpcResponse::Leases { leases } => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&leases)?);
+            } else if leases.is_empty() {
+                println!("No active secret leases.");
+            } else {
+                for lease in leases {
+                    println!(
+                        "{}  {}  {}  ttl_until={}  {}",
+                        lease.lease_id, lease.reference, lease.requester, lease.expires_at, lease.purpose
+                    );
+                }
+            }
+            Ok(())
+        }
+        other => anyhow::bail!("unexpected secret response: {other:?}"),
+    }
+}
+
+async fn secret_revoke(lease_id: String) -> anyhow::Result<()> {
+    let response = sudoloco_daemon::secret::ipc_request(
+        &sudoloco_daemon::secret::secret_socket_path(),
+        &sudoloco_protocol::secret::SecretIpcRequest::Revoke { lease_id },
+    )
+    .await?;
+    match response {
+        sudoloco_protocol::secret::SecretIpcResponse::Revoked { ok, message, lease_id } => {
+            println!("{message} ({lease_id})");
+            if ok { Ok(()) } else { anyhow::bail!("{message}") }
+        }
+        other => anyhow::bail!("unexpected secret response: {other:?}"),
+    }
+}
+
 enum Mode {
     Serve,
     Pair,
@@ -173,7 +356,10 @@ async fn daemon_already_serving(cfg: &Config) -> bool {
         return true;
     }
     let revoke = cfg.state_path().with_file_name("revoke.sock");
-    daemon_socket_live(&revoke).await
+    if daemon_socket_live(&revoke).await {
+        return true;
+    }
+    daemon_socket_live(&sudoloco_daemon::secret::secret_socket_path()).await
 }
 
 async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
@@ -311,6 +497,15 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         tokio::spawn(async move {
             if let Err(e) = sudoloco_daemon::pam::serve(ctx, &path).await {
                 tracing::error!("pam socket server failed: {e:#}");
+            }
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        let path = sudoloco_daemon::secret::secret_socket_path();
+        tokio::spawn(async move {
+            if let Err(e) = sudoloco_daemon::secret::serve(ctx, &path).await {
+                tracing::error!("secret socket server failed: {e:#}");
             }
         });
     }
