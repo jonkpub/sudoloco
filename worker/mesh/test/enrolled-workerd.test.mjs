@@ -1,4 +1,4 @@
-// Real workerd coverage for Ed25519-enrolled pull nodes: enroll, claim,
+// Real workerd coverage for Ed25519-enrolled pull nodes: enroll, attest, claim,
 // complete, and a one-use fixture transfer. Pure-Node mocks are not enough
 // because Durable Object RPC is async in workerd.
 import { test } from "node:test";
@@ -10,12 +10,13 @@ import {
   sign,
   createHash,
 } from "node:crypto";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
+import { attestationStatement } from "../src/attestation.mjs";
 import { digest } from "../src/crypto.mjs";
 import { enrollStatement, requestStatement } from "../src/nodes.mjs";
 import { stage } from "../stage.mjs";
@@ -43,7 +44,7 @@ function makeNodeKey() {
 }
 
 test(
-  "workerd enrolled Ed25519 node can claim, complete, and transfer",
+  "workerd enrolled Ed25519 node can attest, claim, complete, and transfer",
   { timeout: 75_000 },
   async (t) => {
     const temp = await mkdtemp(join(tmpdir(), "mesh-enrolled-"));
@@ -67,6 +68,18 @@ test(
       MESH_REVIEWER: reviewer,
       MESH_NODES: "{}",
     });
+    const hardware = makeNodeKey();
+    const measurement = "sha256:" + expected;
+    const anchors = {
+      "enroll-src": {
+        trustedHardwareKeyHex: hardware.endpointId,
+        approvedMeasurements: [measurement],
+      },
+    };
+    await appendFile(
+      join(cwd, ".dev.vars"),
+      `MESH_HARDWARE_KEYS=${JSON.stringify(anchors)}\n`,
+    );
     await writeFile(join(cwd, "assets", "index.html"), "<p>site</p>");
     const wrangler = new URL(
       "../node_modules/wrangler/bin/wrangler.js",
@@ -152,7 +165,7 @@ test(
       assert.equal(enrolled.status, 201, await enrolled.clone().text());
     };
 
-    const signed = async (path, nodeId, kp, body) => {
+    const signed = async (path, nodeId, kp, body, expectedStatus = 200) => {
       const raw = JSON.stringify(body);
       const timestamp = Date.now();
       const nonce = randomBytes(16).toString("hex");
@@ -182,7 +195,7 @@ test(
       const data = await r.json();
       assert.equal(
         r.status,
-        200,
+        expectedStatus,
         path + ": " + (data.error ?? "unexpected success"),
       );
       return data;
@@ -192,6 +205,36 @@ test(
     const dest = makeNodeKey();
     await enroll("enroll-src", source);
     await enroll("enroll-dst", dest);
+
+    await t.test("attestation authenticates both routes and consumes each challenge once", async () => {
+      const node = "enroll-src";
+      const attest = `nodes/${node}/attest`;
+      const challengePath = `${attest}-challenge`;
+      // The destination is enrolled, but cannot sign requests for the source.
+      await signed(challengePath, node, dest, {}, 401);
+      const challenge = await signed(challengePath, node, source, {});
+      assert.equal(challenge.nodeId, node);
+      assert.match(challenge.challengeNonce, /^[0-9a-f]{64}$/);
+      const quote = {
+        nodeId: node,
+        challengeNonce: challenge.challengeNonce,
+        measurement,
+        hardwareModel: "TPM",
+        issuedAt: Date.now(),
+        expiresAt: challenge.expiresAt,
+      };
+      const body = { quote, signature: hardware.signBytes(attestationStatement(quote)) };
+      await signed(attest, node, dest, body, 401);
+      const verified = await signed(attest, node, source, body);
+      assert.equal(verified.verified, true);
+      assert.equal(verified.nodeId, node);
+      assert.equal(verified.measurement, measurement);
+      assert.equal(verified.challengeNonce, challenge.challengeNonce);
+
+      // Fresh request signature and nonce: only the hardware quote is replayed.
+      const replay = await signed(attest, node, source, body, 409);
+      assert.equal(replay.error, "Attestation challenge already used");
+    });
 
     let workflow = await send(
       "workflows",
