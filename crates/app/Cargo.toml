@@ -12,15 +12,15 @@ crate-type = ["cdylib", "rlib"]
 design-lab = ["rune-knobs/panel"]
 
 [dependencies]
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "27dc9cad7d3b3ec0ea54505e199dad75983a7374" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "cf96bf8c154fa0d2718d0619378bf500e6a47010" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "cf96bf8c154fa0d2718d0619378bf500e6a47010" }
 sudoloco-protocol = { workspace = true }
 # Phase 4: in-app `psychoscript` policy dry-runs (`evaluate_notification_policy` /
 # `evaluate_sudo_policy`) — pure interpreter, so the same code runs natively in
 # previews/tests and in the browser PWA.
 sudoloco-policy = { workspace = true }
 rune = { workspace = true, default-features = true }
-rune-kit = { workspace = true }
+rune-kit = { workspace = true, features = ["extra-widgets", "swipe-row"] }
 rune-theme-opencode = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,7 +34,7 @@ ed25519-dalek = { workspace = true }
 # WebAuthn / Web Push / WebCrypto, and the service-worker glue. The native build
 # (headless previews, unit tests) keeps none of this.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-iroh = { workspace = true, features = ["tls-ring"] }
+iroh = { workspace = true, features = ["tls-ring-ml-kem"] }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 js-sys = { workspace = true }
