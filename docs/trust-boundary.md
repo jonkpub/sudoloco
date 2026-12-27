@@ -29,6 +29,13 @@ the unprivileged desktop user).
   - `/run/sudoloco/vault-agent.sock` (`0660`, `crates/daemon/src/agent.rs:481-522`)
     requires an explicit numeric `SUDOLOCO_AGENT_UID`, admits **at most one**
     broker connection, and binds every reply slot to that connection ID.
+  - `/run/sudoloco/secret.sock` (`0660`, `crates/daemon/src/secret.rs`) accepts
+    local secret-release requests from the daemon UID or `SUDOLOCO_AGENT_UID`.
+    Approval still requires a `can_vault` phone Face ID assertion bound to the
+    request, including any `--exec` command and env name. Supervised children
+    drop to the caller uid/gid and supplementary groups before exec, and refuse
+    to start if the caller passwd lookup fails; secret values are returned only
+    to the waiting caller and never written to audit history.
 - **Persistent key material on disk:** `state.json` (`0600` inside a `0700`
   directory, `crates/daemon/src/state.rs:145-160`) is written atomically via
   sibling lock (`state.lock`) and rename.

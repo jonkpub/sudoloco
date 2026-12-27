@@ -241,11 +241,11 @@ Every entry in this register is directly verified against source code, deploymen
   - **Impact:** Prevents accidental root PAM/LaunchDaemon edits and enables safe automated CI validation.
 
 - **[P2] Graduate Deadbolt bridge from read-only CLI lookup to dynamic zero-credential passthrough + full PWA Vault UI**
-  - **Scope:** `crates/agent/src/deadbolt.rs`, `crates/daemon/src/iroh_node.rs`, `crates/app/src/`
-  - **Proof (Observed Reality):** `crates/agent/src/deadbolt.rs:1-47` is disabled by default (`--features deadbolt-plugin`), restricts actions to read-only CLI lookups (`status`, `ls`, `read`, `get`, `code`, `show`), and returns plaintext values over `/sudoloco/vault/1`. The PWA Vault UI exposes only a single `deadbolt://item/field` lookup with no item browser, clipboard TTL auto-clear, lease revocation, or per-environment secret lifecycle (`APP-AUDIT.md` S06).
-  - **Verification Gap:** `--features deadbolt-plugin` is skipped in CI, and no lease-broker or secret-injection tests exist.
-  - **Recommended Fix:** Design and implement a Face ID-gated, PsychoScript-scoped local secret-injection/lease proxy (injecting short-lived tokens/headers at the execution boundary so agents never read raw credentials), paired with a PWA Vault browser showing active leases, TTL countdowns, and one-tap revocation.
-  - **Impact:** Delivers SudoLoco's core Zero-Credential Agent differentiator without exposing long-lived secrets to AI agents or terminal scrollback.
+  - **Scope:** `crates/agent/src/deadbolt.rs`, `crates/daemon/src/secret.rs`, `crates/daemon/src/iroh_node.rs`, `crates/app/src/`
+  - **Proof (Observed Reality):** Face ID-gated secret release now exists: `loco secret-request` talks to `/run/sudoloco/secret.sock`, the daemon binds a WebAuthn challenge to request ID + `deadbolt://` reference + verified caller + purpose + TTL + any `--exec` command, a `can_vault` phone must approve, and the field is fetched through `vault-agent.sock`. Supervised `--exec` children drop to the caller uid/gid. Audit events store redacted metadata only. Remaining gaps: `--features deadbolt-plugin` is still omitted from CI, the PWA still has no full item browser or clipboard TTL auto-clear, and per-environment secret lifecycle (`APP-AUDIT.md` S06) is unimplemented.
+  - **Verification Gap:** Physical iPhone Face ID approval of a live `loco secret-request`, plus CI coverage for `--features deadbolt-plugin`, remain open.
+  - **Recommended Fix:** Keep the lease proxy fail-closed; add a PWA vault item browser, clipboard TTL auto-clear, and per-environment secret references; wire `deadbolt-plugin` tests into CI.
+  - **Impact:** Agents can request short-lived Deadbolt fields under explicit phone approval without writing secret values to logs, disk, or hub storage.
 
 - **[P2] Bind `UNKERNEL_SANDBOX_URL` and `UNKERNEL_ENVIRONMENTS` providers in Hub Worker and wire PWA lifecycle UI**
   - **Scope:** `worker/cloudflare.config.ts`, `worker/src/env.ts`, `worker/src/environments.ts`, `worker/src/sandbox.ts`, `crates/app/src/`

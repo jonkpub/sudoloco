@@ -330,7 +330,11 @@ Preserve these seven invariants across every future change:
   single-client `/run/sudoloco/vault-agent.sock` pinned to `SUDOLOCO_AGENT_UID`
   -> optional `--features deadbolt-plugin` (`crates/agent/src/deadbolt.rs`)
   invoking whitelisted read-oriented `deadbolt` subcommands with passphrases on
-  `stdin`.
+  `stdin`. Local agents request a named field through `loco secret-request` /
+  `/run/sudoloco/secret.sock`; the phone must Face ID-approve the bound
+  request before the daemon fetches and leases the value. `--exec` children
+  run as the caller uid/gid, never as the root daemon, and the approved
+  command is part of the WebAuthn challenge.
 
 - ***Why* three separate ALPNs instead of multiplexing over one QUIC connection?**
   Isolating `/auth/1`, `/stream/1`, and `/vault/1` lets `LaneHandler` enforce
@@ -340,8 +344,8 @@ Preserve these seven invariants across every future change:
 - **Known gaps:** `FRAME_HEADER_TIMEOUT = 30s` (`crates/daemon/src/agent.rs:45`)
   drops idle `agent.sock`/`vault-agent.sock` sessions; `read_msg`
   (`crates/daemon/src/iroh_node.rs:263-294`) discards pipelined bytes after
-  `\n`; `ContextRequest` misses unfocused visible secret managers; Deadbolt is
-  read-only today rather than a dynamic zero-credential passthrough proxy.
+  `\n`; `ContextRequest` misses unfocused visible secret managers; the PWA
+  still lacks a full Deadbolt item browser and clipboard TTL auto-clear.
 
 ### 4. Hub E2EE Sync, Multi-User Routing & Blind Wake
 

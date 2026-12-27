@@ -81,6 +81,9 @@ enum Cmd {
     VaultUnlock,
     VaultLock,
     Vault { action: String, payload: String },
+    SecretApprove { request_id: String, challenge_b64: String },
+    SecretDeny { request_id: String },
+    SecretRevoke { lease_id: String },
     /// Phase 2: pull a pending request's screenshot straight over iroh auth lane.
     ContextFetch { request_id: String },
     /// Phase 3: the voxl Live Peek stream over `/sudoloco/stream/1`.
@@ -127,6 +130,8 @@ pub fn connect(node_id: &str, app: rune::AppHandle<App>) -> NetHandle {
             bridge::set_phone_token("", &node);
             app.update(move |s, tx| {
                 s.pending.clear();
+                s.pending_secrets.clear();
+                s.secret_leases.clear();
                 s.suspend_gates();
                 s.policy_saving = false;
                 s.fail_shells(None);
@@ -422,6 +427,16 @@ async fn run(
     history_pages(auth_conn.clone(), app.clone(), node_id.clone(), None);
     let mut stream_conn: Option<Connection> = None;
     let mut vault_conn: Option<Connection> = None;
+    // Keep `/sudoloco/vault/1` open so secret-release prompts arrive even while
+    // the vault session itself is sealed. Phone-side Deadbolt reads still
+    // require a Face ID vault unlock.
+    if let Ok(conn) = endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_VAULT).await {
+        wasm_bindgen_futures::spawn_local(vault_accept_loop(conn.clone(), app.clone()));
+        if let Ok(Some(msg)) = request(&conn, &IrohMessage::SecretLeaseListRequest).await {
+            apply_event(&app, &conn, msg);
+        }
+        vault_conn = Some(conn);
+    }
 
     // UI commands routed strictly to their dedicated ALPN lane.
     let mut last_ping = bridge::now_secs();
@@ -761,12 +776,95 @@ async fn run(
                     });
                 });
             }
+            Cmd::SecretApprove { request_id, challenge_b64 } => {
+                let Some(conn) = vault_conn.clone() else {
+                    app.update(move |s, tx| {
+                        s.finish_secret_response(&request_id, false, "Vault lane unavailable".into());
+                        tx.instant();
+                    });
+                    continue;
+                };
+                match bridge::webauthn_assert(&challenge_b64, &node_id).await
+                    .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string()))
+                {
+                    Ok(fields) => {
+                        let msg = IrohMessage::SecretReleaseApprove {
+                            request_id: request_id.clone(),
+                            credential_id: fields["credentialId"].as_str().unwrap_or_default().into(),
+                            authenticator_data_b64: fields["authenticatorData"].as_str().unwrap_or_default().into(),
+                            client_data_json_b64: fields["clientDataJSON"].as_str().unwrap_or_default().into(),
+                            signature_b64: fields["signature"].as_str().unwrap_or_default().into(),
+                        };
+                        match request(&conn, &msg).await {
+                            Ok(Some(IrohMessage::SecretReleaseResult { request_id, accepted, message })) => {
+                                app.update(move |s, tx| {
+                                    s.finish_secret_response(&request_id, accepted, message);
+                                    tx.instant();
+                                });
+                            }
+                            _ => app.update(move |s, tx| {
+                                s.finish_secret_response(&request_id, false, "Host did not confirm secret release".into());
+                                tx.instant();
+                            }),
+                        }
+                    }
+                    Err(e) => app.update(move |s, tx| {
+                        s.finish_secret_response(&request_id, false, format!("Passkey cancelled: {e}"));
+                        tx.instant();
+                    }),
+                }
+            }
+            Cmd::SecretDeny { request_id } => {
+                let Some(conn) = vault_conn.clone() else {
+                    app.update(move |s, tx| {
+                        s.finish_secret_response(&request_id, false, "Vault lane unavailable".into());
+                        tx.instant();
+                    });
+                    continue;
+                };
+                let msg = IrohMessage::SecretReleaseDeny { request_id: request_id.clone(), reason: None };
+                match request(&conn, &msg).await {
+                    Ok(Some(IrohMessage::SecretReleaseResult { request_id, accepted, message })) => {
+                        app.update(move |s, tx| {
+                            s.finish_secret_response(&request_id, accepted, message);
+                            tx.instant();
+                        });
+                    }
+                    _ => app.update(move |s, tx| {
+                        s.finish_secret_response(&request_id, false, "Host did not confirm denial".into());
+                        tx.instant();
+                    }),
+                }
+            }
+            Cmd::SecretRevoke { lease_id } => {
+                let Some(conn) = vault_conn.clone() else {
+                    app.update(|s, tx| {
+                        s.show_toast("Vault lane unavailable");
+                        tx.instant();
+                    });
+                    continue;
+                };
+                match request(&conn, &IrohMessage::SecretLeaseRevoke { lease_id: lease_id.clone() }).await {
+                    Ok(Some(IrohMessage::SecretLeaseRevoked { ok, message, .. })) => {
+                        app.update(move |s, tx| {
+                            if ok { s.secret_leases.retain(|lease| lease.lease_id != lease_id); }
+                            s.show_toast(message);
+                            tx.instant();
+                        });
+                    }
+                    _ => app.update(|s, tx| {
+                        s.show_toast("Could not revoke lease");
+                        tx.instant();
+                    }),
+                }
+            }
             Cmd::VaultUnlock => {
                 let conn = match &vault_conn {
                     Some(c) => c.clone(),
                     None => {
                         match endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_VAULT).await {
                             Ok(c) => {
+                                wasm_bindgen_futures::spawn_local(vault_accept_loop(c.clone(), app.clone()));
                                 vault_conn = Some(c.clone());
                                 c
                             }
@@ -817,11 +915,10 @@ async fn run(
                 }
             }
             Cmd::VaultLock => {
-                if let Some(conn) = vault_conn.take() {
-                    if let Ok(Some(reply)) = request(&conn, &IrohMessage::VaultLock).await {
-                        apply_event(&app, &conn, reply);
+                if let Some(conn) = &vault_conn {
+                    if let Ok(Some(reply)) = request(conn, &IrohMessage::VaultLock).await {
+                        apply_event(&app, conn, reply);
                     }
-                    conn.close(0u32.into(), b"vault locked");
                 }
             }
             Cmd::Vault { action, payload } => {
@@ -908,6 +1005,25 @@ async fn accept_loop(conn: Connection, app: rune::AppHandle<App>, auth: bool) {
                 }
                 return;
             }
+            apply_event(&app, &conn, msg);
+        });
+    }
+}
+
+/// Host-pushed secret-release prompts and lease snapshots on `/sudoloco/vault/1`.
+async fn vault_accept_loop(conn: Connection, app: rune::AppHandle<App>) {
+    loop {
+        let incoming = match conn.accept_bi().await {
+            Ok(incoming) => incoming,
+            Err(_) => return,
+        };
+        let (mut send_half, mut recv) = incoming;
+        let _ = send_half.finish();
+        let conn = conn.clone();
+        let app = app.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let Ok(bytes) = recv.read_to_end(1 << 20).await else { return };
+            let Ok(msg) = serde_json::from_slice::<IrohMessage>(&bytes) else { return };
             apply_event(&app, &conn, msg);
         });
     }
@@ -1000,6 +1116,19 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 tx.instant();
             });
         }
+        IrohMessage::SecretReleasePending { requests } => {
+            app.update(move |s, tx| {
+                s.receive_secret_requests(requests);
+                tx.instant();
+            });
+        }
+        IrohMessage::SecretLeaseSnapshot { leases } => {
+            app.update(move |s, tx| {
+                s.receive_secret_leases(leases);
+                tx.instant();
+            });
+        }
+        IrohMessage::SecretReleaseResult { .. } | IrohMessage::SecretLeaseRevoked { .. } => {}
         // Phase 2: one chunk of a directly-fetched screenshot. Chunks arrive as
         // host-pushed streams (and the first may ride the ContextFetch reply);
         // the app state reassembles them into the pending request's capture.
@@ -1205,6 +1334,18 @@ pub fn vault_rpc(net: NetHandle, action: &str, payload: &str) {
         action: action.into(),
         payload: payload.into(),
     });
+}
+
+pub fn respond_secret(net: &NetHandle, request_id: String, challenge_b64: String, approve: bool) -> bool {
+    if approve {
+        net.tx.send(Cmd::SecretApprove { request_id, challenge_b64 }).is_ok()
+    } else {
+        net.tx.send(Cmd::SecretDeny { request_id }).is_ok()
+    }
+}
+
+pub fn revoke_secret_lease(net: NetHandle, lease_id: String) {
+    let _ = net.tx.send(Cmd::SecretRevoke { lease_id });
 }
 
 /// Phase 2: fetch a pending request's screenshot `ContextFetch` → `ContextBlob`

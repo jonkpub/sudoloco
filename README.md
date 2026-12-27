@@ -47,7 +47,7 @@ multi-cloud mesh surfaces are labeled candidly below.
 | 4 | **Live Peek Remote Screen & Quick Shell PTY** | 🟡 | Working over `/sudoloco/stream/1` with visible-window secret-manager blocklists and double-gated opt-in remote input. Active 30s idle `agent.sock` disconnect bug and `ContextRequest` visible-window blocklist gap are tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). |
 | 5 | **Experimental Mesh Coordinator, Unkernel Linux DOs & Native Blobs** | 🟡 | Proven feasibility previews: `workerd`-tested SHA-256 DAGs & passkey gates (`worker/mesh/`), 64 MiB no-network BusyBox guests in DOs (`worker/mesh/volumes/`), Oracle/Azure one-shot SHA-256 adapters (`scripts/mesh/`), and loopback 4 GiB `iroh-blobs` (`scripts/mesh/blob/`). Open P0 Mesh attestation bypass and non-CI gaps — do not expose as production compute. |
 | 6 | **macOS System PAM, Local Linux Fingerprint PAM & Native iOS App** | ❌ | `macos/pam_sudoloco.m` is unverified live (installer path/signing bugs); `crates/pam-helper/fingerprint.c` is an untested prototype missing its PAM config; `ios/` is a sample-data Rune UI preview harness with zero live `iroh`/WebAuthn/APNs. |
-| 7 | **Zero-Credential Dynamic Deadbolt Passthrough & Full PWA Vault UI** | ❌ | Not yet built. `crates/agent/src/deadbolt.rs` is currently a read-only `--features deadbolt-plugin` stdin CLI bridge (omitted from CI) with a single `deadbolt://item/field` PWA RPC stub — no dynamic leased-secret injection proxy or vault item/TTL UI. |
+| 7 | **Zero-Credential Dynamic Deadbolt Passthrough & Full PWA Vault UI** | 🟡 | Face ID-gated secret release is implemented: `loco secret-request` knocks on `secret.sock`, a `can_vault` phone must approve the bound request, and the daemon fetches the field through `vault-agent.sock` without writing secret values to logs, disk, or the hub. Active leases support TTL expiry and PWA/`loco secret-revoke` revocation. A full vault item browser and clipboard TTL auto-clear remain open. |
 | 8 | **Multi-Cloud Agent Compute Fabric & Hosted Unkernel Hub Integration** | ❌ | Not yet wired. `UNKERNEL_SANDBOX_URL` and `UNKERNEL_ENVIRONMENTS` are unbound in `worker/cloudflare.config.ts`; cloud adapters are limited to 1,024-byte SHA-256 feasibility jobs and `grokbot.py` is manual copy-paste JSON. |
 
 ---
@@ -194,7 +194,8 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
 | `SUDOLOCO_SOCKET` | `loco` *(daemon only)* | `/run/sudoloco/pam.sock` | Root-owned PAM approval Unix socket (`0600`). **`sudoloco-pam` ignores this variable** and intentionally hardcodes `/run/sudoloco/pam.sock` (`crates/pam-helper/src/main.rs:26,67`). |
 | `SUDOLOCO_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/agent.sock` | Advisory context, notification, Live Peek, and Quick Shell Unix socket (`0660`) |
 | `SUDOLOCO_VAULT_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/vault-agent.sock` | Dedicated single-client Deadbolt vault broker socket (`0660`) |
-| `SUDOLOCO_AGENT_UID` | `loco` | daemon UID; installer pins desktop user | Numeric UID verified via `SO_PEERCRED` on `agent.sock` and required for `vault-agent.sock` |
+| `SUDOLOCO_SECRET_SOCKET` | `loco` | `/run/sudoloco/secret.sock` | Local Face ID-gated Deadbolt secret-release socket (`0660`) for `loco secret-request` |
+| `SUDOLOCO_AGENT_UID` | `loco` | daemon UID; installer pins desktop user | Numeric UID verified via `SO_PEERCRED` on `agent.sock`, `secret.sock`, and required for `vault-agent.sock` |
 | `SUDOLOCO_HOSTNAME` | `loco` | system hostname | Override display hostname in audit & feed cards |
 | `SUDOLOCO_DISARMED` | `loco` | `false` | Immediately fall back to local PAM auth without prompting phone |
 | `SUDOLOCO_GUI_CONFIRM` / `SUDOLOCO_GUI_DIR` | `loco` | unset | Opt-in Unix GUI confirmation file handshake (`pending_pair.json`) when running headless without `/dev/tty` |
@@ -213,6 +214,15 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
   remove the `pam_exec` line from `/etc/pam.d/sudo`).
 - **Revoke one lost phone:** `sudo loco revoke <64-char-node-id>` (then rotate
   `SUDOLOCO_PHONE_TOKEN` if using `sudoloco-hub`).
+- **Request a Deadbolt secret from an agent:** with `loco` serving and a
+  `can_vault` phone paired,
+  `loco secret-request --reference deadbolt://item/field --requester my-agent --purpose "deploy"`.
+  The phone must Face ID-approve a kernel-verified caller identity
+  (`uid`/`pid`/`exe`); `--requester` is only a claimed label. `--exec --env NAME -- /abs/cmd`
+  shows that command on the phone, binds it into the Face ID challenge, drops
+  to the caller uid/gid, injects the value into a supervised child, and
+  revoking that lease kills the child. List or revoke leases with
+  `loco secret-leases` and `loco secret-revoke <lease-id>`.
 - **Full build, targeted tests, logging, and release runbooks:**
   [HACKING.md](HACKING.md).
 

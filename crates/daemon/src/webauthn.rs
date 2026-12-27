@@ -381,6 +381,13 @@ pub fn decode_assertion_fields(
             authenticator_data_b64,
             client_data_json_b64,
             signature_b64,
+        }
+        | IrohMessage::SecretReleaseApprove {
+            credential_id,
+            authenticator_data_b64,
+            client_data_json_b64,
+            signature_b64,
+            ..
         } => (
             credential_id,
             authenticator_data_b64,
