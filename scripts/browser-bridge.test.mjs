@@ -158,3 +158,15 @@ test('WebSocket and fetch normalize trailing FQDN dots for Safari/WebKit TLS SNI
   }
   assert.equal(seen.length, 0);
 });
+
+test('opt-in signaling requires local current host pin, never starts unpaired or mismatched', async()=>{
+  location.origin='https://phone.example';
+  const kp=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);
+  const pin='a'.repeat(64);
+  const config={url:'https://signal.example',origin:location.origin,registryId:'registry',id:'client',hostId:'host',expectedPeer:pin,pairedNode:pin,key:kp.privateKey};
+  await assert.rejects(bridge.startSignaling(config),/currently paired/);
+  await bridge.rememberHost(pin,'synthetic','seed','credential','phone.example');
+  await assert.rejects(bridge.startSignaling({...config,expectedPeer:'b'.repeat(64)}),/must match paired node/);
+  assert.equal(bridge.signalingStatus(),null);
+  bridge.stopSignaling();
+});

@@ -61,3 +61,21 @@ Current protocol limitations: Worker wake budget is per host, and client wait
 must be at least 15 seconds for retrying wake requests; early reconnect hints
 do not override that. Host reconnect/disconnect presence is advisory and never
 authorizes a direct call. Do not enable automatic privileged action or relay.
+
+## Optional PWA staged adapter
+
+This branch also adds `crates/app/web/signaling-client.mjs` and
+`signaling-presence.mjs` and copies them into the built shell. Its explicit
+`locoBridge.startSignaling(config)` accepts only the currently paired host,
+with an independently verified canonical hex pin and a dedicated non-extractable
+Ed25519 key. It is off by default; no user credential onboarding or persistence
+is implemented. Callers must provide an origin-appropriate key and independently
+owner-enrolled registry configuration. `stopSignaling()` fences the active
+session on app lock, page leave, host switch, or forget. Presence status is
+advisory, not connected to approval, direct Iroh dial or service execution.
+
+Actual Chromium/HTTPS workerd signaling harness lives in standalone repository
+branch `test/browser-smoke`. That checks the browser modules, not this complete
+WASM app. The full PWA build and physical WebKit/phone verification are still
+required; canonical pin conversion for non-hex paired node representations
+is deliberately unsupported. No production activation performed.

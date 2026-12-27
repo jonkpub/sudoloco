@@ -126,7 +126,35 @@
       session = {...active,raw:next,hosts};
     });
   }
+  // Optional owner-enrolled, metadata-only presence. No automatic registration,
+  // local storage, pairing changes, or call into Iroh auth/stream/vault.
+  let signalingPresence = null, signalingEpoch = 0, signalingStatus = null;
+  function stopSignaling() {
+    signalingEpoch++;
+    signalingPresence?.stop();
+    signalingPresence = null;
+    signalingStatus = null;
+  }
+  async function startSignaling(config) {
+    stopSignaling();
+    const epoch = signalingEpoch;
+    // Use already paired local node, never a pin learned from the Worker.
+    if (!config || config.origin !== location.origin || profiles()[0]?.node !== config.pairedNode)
+      throw new Error('Signaling requires the currently paired host');
+    const {BrowserPresence} = await import('./signaling-presence.mjs');
+    if (epoch !== signalingEpoch || profiles()[0]?.node !== config.pairedNode) return false;
+    // Canonical pin conversion is an owner-onboarding requirement: do not
+    // reinterpret a non-hex Iroh ID in this prototype.
+    if (config.expectedPeer !== config.pairedNode) throw new Error('Signaling pin must match paired node');
+    signalingPresence = new BrowserPresence(config,{emit:event=>{
+      if (epoch !== signalingEpoch) return;
+      signalingStatus = event;
+    }});
+    await signalingPresence.start();
+    return epoch === signalingEpoch;
+  }
   function shut() {
+    stopSignaling();
     if (meshEntry()) forgetReview();
     generation++;
     candidate = session = null;
@@ -221,7 +249,7 @@
     };
     gate.showModal();
   }
-  function lockSettings() { promptLock(lockEnabled() ? 'disable' : 'enable'); }
+  function lockSettings() { stopSignaling(); promptLock(lockEnabled() ? 'disable' : 'enable'); }
   function startProtected(launch) {
     paintShell();
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change',paintShell);
@@ -233,6 +261,7 @@
     // transition is not a sign-out. Never restore a stale feed from bfcache.
     addEventListener('pageshow',e=>{ if(e.persisted && meshEntry()) location.reload(); });
     const leave = () => {
+      stopSignaling();
       if (session || vaultOpen) shut();
       else if (candidate) dialog().close();
     };
@@ -246,6 +275,7 @@
     return JSON.stringify(profiles().map(({node, name}) => ({node, name})));
   }
   function activateHost(node) {
+    stopSignaling();
     const hosts = profiles();
     const active = hosts.find(h => h.node === node);
     if (!active) throw new Error('Host is not paired');
@@ -256,6 +286,7 @@
     location.reload();
   }
   async function forgetHost(node) {
+    stopSignaling();
     try {
       const before = stored();
       const [active,...others] = profiles();
@@ -1428,6 +1459,7 @@
   }
 
   globalThis.locoBridge = {
+    startSignaling, stopSignaling, signalingStatus: () => signalingStatus,
     reviewTasks, forgetReview,
     reviewHistory: reviewWorkflowHistory,
     reviewProgress: reviewWorkflowProgress,
