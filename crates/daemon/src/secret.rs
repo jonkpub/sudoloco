@@ -309,8 +309,14 @@ struct PeerDrop {
     uid: libc::uid_t,
     gid: libc::gid_t,
     groups: Vec<libc::gid_t>,
+    /// Preallocated before spawn so `pre_exec` never touches the allocator.
+    verify_buf: Vec<libc::gid_t>,
     home: Option<String>,
     name: Option<String>,
+}
+
+fn perm_error() -> std::io::Error {
+    std::io::Error::from_raw_os_error(libc::EPERM)
 }
 
 fn lookup_peer_account(uid: u32) -> std::io::Result<(CString, Option<String>, Option<String>)> {
@@ -405,21 +411,16 @@ fn set_peer_groups(groups: &[libc::gid_t]) -> std::io::Result<()> {
     }
 }
 
-fn current_supplementary_groups() -> std::io::Result<Vec<libc::gid_t>> {
-    let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-    if n < 0 {
-        return Err(std::io::Error::last_os_error());
+fn read_supplementary_groups(buf: &mut [libc::gid_t]) -> std::io::Result<usize> {
+    if buf.is_empty() {
+        return Err(perm_error());
     }
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    let mut groups = vec![0 as libc::gid_t; n as usize];
-    let written = unsafe { libc::getgroups(n, groups.as_mut_ptr()) };
+    let written = unsafe { libc::getgroups(buf.len() as libc::c_int, buf.as_mut_ptr()) };
     if written < 0 {
-        return Err(std::io::Error::last_os_error());
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(written as usize)
     }
-    groups.truncate(written as usize);
-    Ok(groups)
 }
 
 fn plan_peer_drop(uid: u32, gid: u32) -> std::io::Result<Option<PeerDrop>> {
@@ -435,16 +436,20 @@ fn plan_peer_drop(uid: u32, gid: u32) -> std::io::Result<Option<PeerDrop>> {
     }
     let (user, home, name) = lookup_peer_account(uid)?;
     let groups = peer_group_list(&user, gid as libc::gid_t)?;
+    let verify_buf = vec![0 as libc::gid_t; groups.len().saturating_add(8).max(16)];
     Ok(Some(PeerDrop {
         uid: uid as libc::uid_t,
         gid: gid as libc::gid_t,
         groups,
+        verify_buf,
         home,
         name,
     }))
 }
 
-fn apply_peer_drop(drop: &PeerDrop) -> std::io::Result<()> {
+/// Drop privileges in `pre_exec`. This must stay allocation-free: no `Vec`,
+/// `Error::new`, or other heap traffic after fork in the multithreaded daemon.
+fn apply_peer_drop(drop: &mut PeerDrop) -> std::io::Result<()> {
     set_peer_groups(&drop.groups)?;
     unsafe {
         if libc::setgid(drop.gid) != 0 {
@@ -454,25 +459,19 @@ fn apply_peer_drop(drop: &PeerDrop) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         if libc::geteuid() != drop.uid || libc::getegid() != drop.gid {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "privilege drop did not stick",
-            ));
+            return Err(perm_error());
         }
     }
-    let actual = current_supplementary_groups()?;
-    if drop.uid != 0 && (drop.gid == 0 || actual.contains(&0)) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "privilege drop retained group 0",
-        ));
+    let written = read_supplementary_groups(&mut drop.verify_buf)?;
+    if drop.uid != 0 && drop.gid == 0 {
+        return Err(perm_error());
     }
-    for group in actual {
-        if group != drop.gid && !drop.groups.contains(&group) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "privilege drop retained an unexpected supplementary group",
-            ));
+    for group in &drop.verify_buf[..written] {
+        if drop.uid != 0 && *group == 0 {
+            return Err(perm_error());
+        }
+        if *group != drop.gid && !drop.groups.contains(group) {
+            return Err(perm_error());
         }
     }
     Ok(())
@@ -965,9 +964,9 @@ async fn run_supervised_exec(
         }
     }
     command.process_group(0);
-    if let Some(plan) = peer_drop {
+    if let Some(mut plan) = peer_drop {
         unsafe {
-            command.pre_exec(move || apply_peer_drop(&plan));
+            command.pre_exec(move || apply_peer_drop(&mut plan));
         }
     }
     let mut child = match command.spawn() {
