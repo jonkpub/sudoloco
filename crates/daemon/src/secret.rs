@@ -308,9 +308,118 @@ fn identity_from_cred(cred: tokio::net::unix::UCred) -> PeerIdentity {
 struct PeerDrop {
     uid: libc::uid_t,
     gid: libc::gid_t,
-    user: Option<CString>,
+    groups: Vec<libc::gid_t>,
     home: Option<String>,
     name: Option<String>,
+}
+
+fn lookup_peer_account(uid: u32) -> std::io::Result<(CString, Option<String>, Option<String>)> {
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to exec: caller uid has no passwd entry",
+            ));
+        }
+        let name_bytes = std::ffi::CStr::from_ptr((*pw).pw_name).to_bytes();
+        let user = CString::new(name_bytes).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "refusing to exec: caller username is invalid",
+            )
+        })?;
+        let home = std::ffi::CStr::from_ptr((*pw).pw_dir)
+            .to_str()
+            .ok()
+            .map(str::to_string);
+        let name = std::ffi::CStr::from_ptr((*pw).pw_name)
+            .to_str()
+            .ok()
+            .map(str::to_string);
+        Ok((user, home, name))
+    }
+}
+
+fn peer_group_list(user: &CString, gid: libc::gid_t) -> std::io::Result<Vec<libc::gid_t>> {
+    let mut ngroups: libc::c_int = 16;
+    loop {
+        if ngroups <= 0 || ngroups > 65_536 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "refusing to exec: caller group list is invalid",
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        let (rc, groups) = {
+            let mut groups = vec![0 as libc::c_int; ngroups as usize];
+            let rc = unsafe {
+                libc::getgrouplist(
+                    user.as_ptr(),
+                    gid as libc::c_int,
+                    groups.as_mut_ptr(),
+                    &mut ngroups,
+                )
+            };
+            (
+                rc,
+                groups
+                    .into_iter()
+                    .map(|group| group as libc::gid_t)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (rc, groups) = {
+            let mut groups = vec![0 as libc::gid_t; ngroups as usize];
+            let rc = unsafe {
+                libc::getgrouplist(user.as_ptr(), gid, groups.as_mut_ptr(), &mut ngroups)
+            };
+            (rc, groups)
+        };
+        if rc >= 0 {
+            let mut groups = groups;
+            groups.truncate(ngroups as usize);
+            if groups.is_empty() {
+                groups.push(gid);
+            } else if !groups.contains(&gid) {
+                groups.insert(0, gid);
+            }
+            return Ok(groups);
+        }
+        if ngroups <= groups.len() as libc::c_int {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+}
+
+fn set_peer_groups(groups: &[libc::gid_t]) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let rc = unsafe { libc::setgroups(groups.len() as libc::c_int, groups.as_ptr()) };
+    #[cfg(not(target_os = "macos"))]
+    let rc = unsafe { libc::setgroups(groups.len() as libc::size_t, groups.as_ptr()) };
+    if rc != 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn current_supplementary_groups() -> std::io::Result<Vec<libc::gid_t>> {
+    let n = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if n < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut groups = vec![0 as libc::gid_t; n as usize];
+    let written = unsafe { libc::getgroups(n, groups.as_mut_ptr()) };
+    if written < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    groups.truncate(written as usize);
+    Ok(groups)
 }
 
 fn plan_peer_drop(uid: u32, gid: u32) -> std::io::Result<Option<PeerDrop>> {
@@ -324,39 +433,20 @@ fn plan_peer_drop(uid: u32, gid: u32) -> std::io::Result<Option<PeerDrop>> {
             "refusing to exec: daemon cannot drop to the caller uid",
         ));
     }
-    let (user, home, name) = unsafe {
-        let pw = libc::getpwuid(uid);
-        if pw.is_null() {
-            (None, None, None)
-        } else {
-            let user = CString::new(std::ffi::CStr::from_ptr((*pw).pw_name).to_bytes()).ok();
-            let home = std::ffi::CStr::from_ptr((*pw).pw_dir)
-                .to_str()
-                .ok()
-                .map(str::to_string);
-            let name = std::ffi::CStr::from_ptr((*pw).pw_name)
-                .to_str()
-                .ok()
-                .map(str::to_string);
-            (user, home, name)
-        }
-    };
+    let (user, home, name) = lookup_peer_account(uid)?;
+    let groups = peer_group_list(&user, gid as libc::gid_t)?;
     Ok(Some(PeerDrop {
         uid: uid as libc::uid_t,
         gid: gid as libc::gid_t,
-        user,
+        groups,
         home,
         name,
     }))
 }
 
 fn apply_peer_drop(drop: &PeerDrop) -> std::io::Result<()> {
+    set_peer_groups(&drop.groups)?;
     unsafe {
-        if let Some(user) = &drop.user
-            && libc::initgroups(user.as_ptr(), drop.gid) != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
         if libc::setgid(drop.gid) != 0 {
             return Err(std::io::Error::last_os_error());
         }
@@ -367,6 +457,21 @@ fn apply_peer_drop(drop: &PeerDrop) -> std::io::Result<()> {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "privilege drop did not stick",
+            ));
+        }
+    }
+    let actual = current_supplementary_groups()?;
+    if drop.uid != 0 && (drop.gid == 0 || actual.contains(&0)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "privilege drop retained group 0",
+        ));
+    }
+    for group in actual {
+        if group != drop.gid && !drop.groups.contains(&group) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "privilege drop retained an unexpected supplementary group",
             ));
         }
     }
@@ -1776,6 +1881,14 @@ mod tests {
     }
 
     #[test]
+    fn plan_peer_drop_fails_closed_when_passwd_lookup_fails() {
+        if crate::current_uid() != 0 {
+            return;
+        }
+        assert!(plan_peer_drop(4_000_000_000, 4_000_000_000).is_err());
+    }
+
+    #[test]
     fn exec_spec_requires_absolute_command_and_safe_env() {
         assert!(
             valid_exec_spec(&SecretExecSpec {
@@ -1971,7 +2084,10 @@ mod tests {
                         command: vec![
                             "/bin/sh".into(),
                             "-c".into(),
-                            format!("printf '%s' \"$(id -u)\" > '{}'", marker.display()),
+                            format!(
+                                "printf '%s %s' \"$(id -u)\" \"$(id -G)\" > '{}'",
+                                marker.display()
+                            ),
                         ],
                     }),
                 )
@@ -2002,6 +2118,11 @@ mod tests {
         }
         let recorded = std::fs::read_to_string(&marker).unwrap();
         let _ = std::fs::remove_file(&marker);
-        assert_eq!(recorded, "1000");
+        let mut parts = recorded.split_whitespace();
+        assert_eq!(parts.next(), Some("1000"));
+        assert!(
+            parts.all(|gid| gid != "0"),
+            "dropped child retained group 0: {recorded}"
+        );
     }
 }
