@@ -1,0 +1,83 @@
+{
+  "contract": "sudoloco-policy-v1",
+  "description": "Cross-runtime PsychoScript policy contract vectors shared across Rust (sudoloco-policy), JS (worker/mesh), and future Blood runtimes.",
+  "notification_cases": [
+    {
+      "name": "mute_slack_after_hours",
+      "script": "function routeNotification(ctx) { if (ctx.app === 'Slack' && ctx.hour >= 22) return 'mute'; return 'normal'; }",
+      "app": "Slack",
+      "summary": "Ping",
+      "body": "hello",
+      "urgency": 1,
+      "hour": 23,
+      "expected": "muted"
+    },
+    {
+      "name": "priority_deploy_summary",
+      "script": "function routeNotification(ctx) { if (ctx.summary.includes('DEPLOY')) return 'priority'; return 'normal'; }",
+      "app": "GitHub",
+      "summary": "DEPLOY failed",
+      "body": "prod",
+      "urgency": 2,
+      "hour": 14,
+      "expected": "priority"
+    },
+    {
+      "name": "reject_non_string_return",
+      "script": "function routeNotification(ctx) { return 42; }",
+      "app": "Mail",
+      "summary": "Hi",
+      "body": "",
+      "urgency": 1,
+      "hour": 10,
+      "expected_error": "invalid_decision"
+    },
+    {
+      "name": "reject_empty_string_return",
+      "script": "function routeNotification(ctx) { return '   '; }",
+      "app": "Mail",
+      "summary": "Hi",
+      "body": "",
+      "urgency": 1,
+      "hour": 10,
+      "expected_error": "invalid_decision"
+    }
+  ],
+  "sudo_cases": [
+    {
+      "name": "forbid_auto_allow",
+      "script": "function evaluateSudo(ctx) { return 'allow'; }",
+      "command": "sudo id",
+      "process_chain": ["bash"],
+      "expected_error": "forbidden_auto_allow"
+    },
+    {
+      "name": "forbid_bypass_alias",
+      "script": "function evaluateSudo(ctx) { return 'skip_auth'; }",
+      "command": "sudo id",
+      "process_chain": ["bash"],
+      "expected_error": "forbidden_auto_allow"
+    },
+    {
+      "name": "deny_destructive_rm",
+      "script": "function evaluateSudo(ctx) { if (ctx.command.includes('rm -rf /')) return 'deny'; return 'require_faceid'; }",
+      "command": "sudo rm -rf /",
+      "process_chain": ["bash"],
+      "expected": "deny"
+    },
+    {
+      "name": "require_faceid_and_screenshot_for_agent",
+      "script": "function evaluateSudo(ctx) { if (ctx.process_chain[0] === 'antigravity') return 'require_faceid_and_screenshot'; return 'require_faceid'; }",
+      "command": "sudo pacman -Syu",
+      "process_chain": ["antigravity", "bash"],
+      "expected": "require_faceid_and_screenshot"
+    },
+    {
+      "name": "reject_null_sudo_decision",
+      "script": "function evaluateSudo(ctx) { return null; }",
+      "command": "sudo id",
+      "process_chain": ["bash"],
+      "expected_error": "invalid_decision"
+    }
+  ]
+}
