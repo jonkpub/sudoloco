@@ -113,6 +113,9 @@ async function handleWebSocketUpgrade(request: Request, env: Env, url: URL): Pro
   if (role === "host" && (!hostId || !isOpaqueId(hostId))) {
     return jsonError(400, "host role requires a valid hostId");
   }
+  if (role === "client" && hostId && !isOpaqueId(hostId)) {
+    return jsonError(400, "client role hostId is invalid");
+  }
   const upgrade = request.headers.get("Upgrade");
   if (!upgrade || upgrade.toLowerCase() !== "websocket") {
     return new Response("websocket upgrade required", {

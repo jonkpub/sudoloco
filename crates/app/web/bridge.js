@@ -128,6 +128,8 @@
   }
   // Optional owner-enrolled, metadata-only presence. No automatic registration,
   // local storage, pairing changes, or call into Iroh auth/stream/vault.
+  const bridgeBaseUrl = (typeof document !== 'undefined' && document.currentScript?.src)
+    || (typeof location !== 'undefined' && location.href) || '';
   let signalingPresence = null, signalingEpoch = 0, signalingStatus = null;
   function stopSignaling() {
     signalingEpoch++;
@@ -141,7 +143,8 @@
     // Use already paired local node, never a pin learned from the Worker.
     if (!config || config.origin !== location.origin || profiles()[0]?.node !== config.pairedNode)
       throw new Error('Signaling requires the currently paired host');
-    const {BrowserPresence} = await import('./signaling-presence.mjs');
+    const presenceUrl = bridgeBaseUrl ? new URL('./signaling-presence.mjs', bridgeBaseUrl).href : './signaling-presence.mjs';
+    const {BrowserPresence} = await import(presenceUrl);
     if (epoch !== signalingEpoch || profiles()[0]?.node !== config.pairedNode) return false;
     // Canonical pin conversion is an owner-onboarding requirement: do not
     // reinterpret a non-hex Iroh ID in this prototype.

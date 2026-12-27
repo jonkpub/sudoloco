@@ -170,3 +170,88 @@ test('opt-in signaling requires local current host pin, never starts unpaired or
   assert.equal(bridge.signalingStatus(),null);
   bridge.stopSignaling();
 });
+
+test('BrowserPresence handles handshake, retry_after=0, 401 revocation, and handshake timeout', async()=>{
+  const {BrowserPresence} = await import('../crates/app/web/signaling-presence.mjs');
+  const {browserEvent} = await import('../crates/app/web/signaling-client.mjs');
+  const kp = await crypto.subtle.generateKey('Ed25519', false, ['sign', 'verify']);
+  const pin = 'a'.repeat(64);
+  const config = {
+    url: 'https://signal.example',
+    origin: 'https://phone.example',
+    registryId: 'registry',
+    id: 'client',
+    hostId: 'host',
+    expectedPeer: pin,
+    key: kp.privateKey,
+  };
+
+  // retry_after=0 matches sidecar schema.
+  const disc = browserEvent(config, JSON.stringify({type: 'host-disconnected', host_id: 'host', offline: true, retry_after: 0}));
+  assert.equal(disc.retry_after, 0);
+
+  // 401/403 stops immediately with control-revoked instead of retrying.
+  const revokedEvents = [];
+  let openCalls = 0;
+  const pRevoked = new BrowserPresence(config, {
+    emit: (e) => revokedEvents.push(e),
+    open: async () => { openCalls++; const err = Error('signaling denied'); err.status = 403; throw err; },
+  });
+  await pRevoked.start();
+  assert.equal(openCalls, 1);
+  assert.deepEqual(revokedEvents, [{type: 'control-revoked'}]);
+
+  // Handshake timeout closes stalled socket and schedules bounded retry; connected clears it.
+  const timers = [];
+  const events = [];
+  let closedCount = 0;
+  const makeFakeSocket = () => {
+    const listeners = new Map();
+    return {
+      protocol: 'iroh-discovery-v1',
+      addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+      dispatch(type, ev) { for (const fn of listeners.get(type) || []) fn(ev); },
+      close() { closedCount++; },
+    };
+  };
+  const sock = makeFakeSocket();
+  const presence = new BrowserPresence(config, {
+    emit: (e) => events.push(e),
+    set: (fn, ms) => { timers.push({fn, ms, cleared: false}); return timers.length - 1; },
+    clear: (id) => { if (timers[id]) timers[id].cleared = true; },
+    now: () => 1000,
+    jitter: () => 0,
+    open: async () => sock,
+    handshakeMs: 5000,
+  });
+  await presence.start();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 5000);
+  sock.dispatch('message', {data: JSON.stringify({type: 'connected'})});
+  assert.equal(timers[0].cleared, true);
+  assert.deepEqual(events, [{type: 'connected'}]);
+  sock.dispatch('close', {code: 1008});
+  assert.deepEqual(events.at(-1), {type: 'control-revoked'});
+  assert.equal(presence.stopped, true);
+
+  // Stalled socket without 'connected' triggers handshake timeout, closes socket, and retries.
+  const stallTimers = [];
+  const stallEvents = [];
+  const stallSock = makeFakeSocket();
+  const stalled = new BrowserPresence(config, {
+    emit: (e) => stallEvents.push(e),
+    set: (fn, ms) => { stallTimers.push({fn, ms, cleared: false}); return stallTimers.length - 1; },
+    clear: (id) => { if (stallTimers[id]) stallTimers[id].cleared = true; },
+    now: () => 1000,
+    jitter: () => 0,
+    open: async () => stallSock,
+    handshakeMs: 4000,
+  });
+  await stalled.start();
+  assert.equal(stallTimers.length, 1);
+  stallTimers[0].fn();
+  assert.equal(closedCount, 1);
+  assert.deepEqual(stallEvents, [{type: 'control-disconnected'}]);
+  assert.equal(stallTimers.length, 2);
+  stalled.stop();
+});
