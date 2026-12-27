@@ -223,6 +223,70 @@ def check_wasm_bindgen(manifest: dict, lock: dict, errors: list[str], summary: l
     summary.append(f"wasm-bindgen: {expected} (matches Cargo.toml {pin})")
 
 
+def check_nested_mesh_blob_pins(
+    root_lock_pins: dict[str, str], errors: list[str], summary: list[str]
+) -> None:
+    """Verify nested scripts/mesh/blob Cargo.toml and Cargo.lock match root psychoscript rev."""
+    blob_manifest_path = ROOT / "scripts" / "mesh" / "blob" / "Cargo.toml"
+    blob_lock_path = ROOT / "scripts" / "mesh" / "blob" / "Cargo.lock"
+    if not blob_manifest_path.exists() and not blob_lock_path.exists():
+        return
+    expected_rev = next((root_lock_pins.get(url) for url in PSYCHOSCRIPT if url in root_lock_pins), None)
+    try:
+        blob_manifest = tomllib.loads(blob_manifest_path.read_text(encoding="utf-8"))
+        blob_lock = tomllib.loads(blob_lock_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        errors.append(f"scripts/mesh/blob: failed to read manifest/lockfile: {exc}")
+        return
+
+    manifest_revs: list[str] = []
+    for path, spec in walk_dep_specs(blob_manifest):
+        repo = normalize_repo(spec["git"])
+        if repo not in PSYCHOSCRIPT:
+            continue
+        rev = spec.get("rev")
+        if not isinstance(rev, str) or not COMMIT_RE.fullmatch(rev):
+            errors.append(
+                f"scripts/mesh/blob/Cargo.toml {path}: anomalyco/psychoscript must pin a 40-char rev, got {rev!r}"
+            )
+            continue
+        manifest_revs.append(rev)
+        if expected_rev and rev != expected_rev:
+            errors.append(
+                f"scripts/mesh/blob/Cargo.toml {path}: psychoscript rev {rev} drifts from root ({expected_rev})"
+            )
+
+    lock_revs: set[str] = set()
+    for pkg in blob_lock.get("package", []):
+        source = pkg.get("source", "")
+        if not isinstance(source, str) or not source.startswith("git+"):
+            continue
+        repo, query, fragment = parse_git_source(source)
+        if repo not in PSYCHOSCRIPT:
+            continue
+        revs = query.get("rev", [])
+        if len(revs) != 1 or not COMMIT_RE.fullmatch(revs[0]):
+            errors.append(
+                f"scripts/mesh/blob/Cargo.lock {pkg.get('name', '<unknown>')}: invalid psychoscript pin {source!r}"
+            )
+            continue
+        rev = revs[0]
+        if fragment and fragment != rev:
+            errors.append(
+                f"scripts/mesh/blob/Cargo.lock {pkg.get('name', '<unknown>')}: fragment {fragment!r} != rev {rev!r}"
+            )
+        lock_revs.add(rev)
+        if expected_rev and rev != expected_rev:
+            errors.append(
+                f"scripts/mesh/blob/Cargo.lock: psychoscript rev {rev} drifts from root ({expected_rev})"
+            )
+
+    if not manifest_revs or not lock_revs:
+        errors.append("scripts/mesh/blob: missing pinned anomalyco/psychoscript entry")
+    elif len(lock_revs) == 1:
+        summary.append(f"scripts/mesh/blob psychoscript: matches root rev {next(iter(lock_revs))}")
+
+
 def main() -> int:
     errors: list[str] = []
     summary: list[str] = []
@@ -248,6 +312,7 @@ def main() -> int:
     lock_pins = check_lock_git_deps(lock, errors, summary)
     check_manifest_git_deps(manifest, lock_pins, errors)
     check_wasm_bindgen(manifest, lock, errors, summary)
+    check_nested_mesh_blob_pins(lock_pins, errors, summary)
 
     if errors:
         print("Anomaly pin check FAILED:", file=sys.stderr)

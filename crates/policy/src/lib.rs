@@ -15,6 +15,10 @@ use thiserror::Error;
 const DEFAULT_TIMEOUT_MS: u64 = 150;
 const DEFAULT_MAX_HEAP_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const DEFAULT_MAX_STEPS: u64 = 50_000;
+const DEFAULT_MAX_VALUE_DEPTH: usize = 32;
+
+const FORBIDDEN_AUTO_ALLOW_DECISIONS: &[&str] = &["allow", "bypass", "skip_auth", "auto_approve"];
 
 #[derive(Debug, Error)]
 pub enum PolicyError {
@@ -54,6 +58,8 @@ fn sandboxed_limits() -> Limits {
         timeout_ms: Some(DEFAULT_TIMEOUT_MS),
         max_output_bytes: Some(DEFAULT_MAX_OUTPUT_BYTES),
         max_heap_bytes: Some(DEFAULT_MAX_HEAP_BYTES),
+        max_steps: Some(DEFAULT_MAX_STEPS),
+        max_value_depth: Some(DEFAULT_MAX_VALUE_DEPTH),
         ..Limits::default()
     }
 }
@@ -89,6 +95,9 @@ pub fn validate_policy(script: &str) -> Result<(), PolicyError> {
         if result.is_null() { continue; }
         let Some([answer]) = result.as_array().map(Vec::as_slice) else { return Err(invalid()); };
         let decision = answer.as_str().ok_or_else(invalid)?.trim().to_ascii_lowercase();
+        if hook == "evaluateSudo" && FORBIDDEN_AUTO_ALLOW_DECISIONS.contains(&decision.as_str()) {
+            return Err(PolicyError::ForbiddenAutoAllow);
+        }
         if !allowed.contains(&decision.as_str()) { return Err(invalid()); }
         found_hook = true;
     }
@@ -128,11 +137,11 @@ pub fn evaluate_notification_policy(
     let s = val
         .as_str()
         .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "normal".to_string());
+        .ok_or_else(|| PolicyError::InvalidDecision(val.to_string()))?;
 
     match s.as_str() {
         "priority" => Ok(AppRule::Priority),
-        "normal" | "" => Ok(AppRule::Normal),
+        "normal" => Ok(AppRule::Normal),
         "mute" | "muted" => Ok(AppRule::Muted),
         other => Err(PolicyError::InvalidDecision(other.to_string())),
     }
@@ -174,11 +183,14 @@ pub fn evaluate_sudo_policy(
     let s = val
         .as_str()
         .map(|v| v.trim().to_ascii_lowercase())
-        .unwrap_or_else(|| "require_faceid".to_string());
+        .ok_or_else(|| PolicyError::InvalidDecision(val.to_string()))?;
+
+    if FORBIDDEN_AUTO_ALLOW_DECISIONS.contains(&s.as_str()) {
+        return Err(PolicyError::ForbiddenAutoAllow);
+    }
 
     match s.as_str() {
-        "allow" | "bypass" | "skip_auth" | "auto_approve" => Err(PolicyError::ForbiddenAutoAllow),
-        "require_faceid" | "faceid" | "" => Ok(SudoPolicyAction::RequireFaceId),
+        "require_faceid" | "faceid" => Ok(SudoPolicyAction::RequireFaceId),
         "require_faceid_and_screenshot" | "screenshot" => {
             Ok(SudoPolicyAction::RequireFaceIdAndScreenshot)
         }
@@ -458,5 +470,37 @@ mod tests {
             denied_out.result_json,
             serde_json::json!({ "stage": "pre-check", "status": "aborted" })
         );
+    }
+
+    #[test]
+    fn policy_rejects_non_string_and_empty_decisions_and_surfaces_forbidden_auto_allow() {
+        assert!(matches!(
+            validate_policy("function evaluateSudo(c){ return 'allow'; }"),
+            Err(PolicyError::ForbiddenAutoAllow)
+        ));
+        assert!(matches!(
+            evaluate_sudo_policy("function evaluateSudo(c){ return 123; }", &sample_req("sudo id")),
+            Err(PolicyError::InvalidDecision(_))
+        ));
+        assert!(matches!(
+            evaluate_sudo_policy("function evaluateSudo(c){ return ''; }", &sample_req("sudo id")),
+            Err(PolicyError::InvalidDecision(_))
+        ));
+        assert!(matches!(
+            evaluate_notification_policy(
+                "function routeNotification(c){ return null; }",
+                &sample_notif("App", "hi"),
+                12,
+            ),
+            Err(PolicyError::InvalidDecision(_))
+        ));
+        assert!(matches!(
+            evaluate_notification_policy(
+                "function routeNotification(c){ return '  '; }",
+                &sample_notif("App", "hi"),
+                12,
+            ),
+            Err(PolicyError::InvalidDecision(_))
+        ));
     }
 }
