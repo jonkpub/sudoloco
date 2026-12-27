@@ -8,7 +8,17 @@ cd "$base"
 uid=$(cat owner)
 [[ $EUID == 0 && $uid =~ ^[0-9]+$ && $uid -ge 501 ]] || exit 1
 export SUDOLOCO_DATA_DIR="$base/private" SUDOLOCO_SOCKET="$base/pam.sock" SUDOLOCO_AGENT_SOCKET="$base/agent.sock"
+export SUDOLOCO_VAULT_AGENT_SOCKET="$base/vault-agent.sock"
+export SUDOLOCO_GUI_CONFIRM=1 SUDOLOCO_GUI_DIR="$base/gui" SUDOLOCO_AGENT_UID="$uid"
 export SUDOLOCO_RP_ID="$(cat domain)" SUDOLOCO_WORKER_URL="$(cat worker)" SUDOLOCO_HOSTNAME="$(hostname -s)"
+if [[ -f $base/host-token && ! -L $base/host-token ]]; then
+  token=$(tr -d '\n' <"$base/host-token")
+  [[ -n $token ]] && export SUDOLOCO_HOST_TOKEN="$token"
+fi
+if [[ -f $base/phone-token && ! -L $base/phone-token ]]; then
+  token=$(tr -d '\n' <"$base/phone-token")
+  [[ -n $token ]] && export SUDOLOCO_PHONE_TOKEN="$token"
+fi
 case "$1" in
   serve)
     if [[ ! -f private/state.json ]]; then
@@ -21,6 +31,10 @@ case "$1" in
       if [[ -S agent.sock && $(stat -f %u agent.sock) == 0 ]]; then
         chmod 600 agent.sock
         chown "$uid" agent.sock
+      fi
+      if [[ -S vault-agent.sock && $(stat -f %u vault-agent.sock) == 0 ]]; then
+        chmod 600 vault-agent.sock
+        chown "$uid" vault-agent.sock
       fi
       if ./loco status --json >status.new; then
         chmod 400 status.new

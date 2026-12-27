@@ -42,8 +42,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use sudoloco_protocol::{
     AgentIpcMessage, InputEvent, NotificationRules, StreamMode, WindowContext,
 };
@@ -51,7 +51,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, watch};
 
-use crate::screenshot::{geometry_arg, run_grim, JPEG_QUALITY};
+use crate::screenshot::{JPEG_QUALITY, geometry_arg, run_grim};
 use crate::{hyprland, log_info, log_warn};
 
 /// Lowest and highest supported stream frame rates.
@@ -480,7 +480,10 @@ impl EncoderPipe {
     /// Feed one raw captured frame to the encoder.
     async fn feed(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         let stdin = self.stdin.as_mut().context("encoder stdin closed")?;
-        stdin.write_all(bytes).await.context("write to encoder stdin")
+        stdin
+            .write_all(bytes)
+            .await
+            .context("write to encoder stdin")
     }
 
     /// Read whatever H.264 output is available, waiting at most
@@ -646,11 +649,29 @@ pub async fn pump_native_with_snapshot_provider<P, F>(
             FrameGate::Capture(geo) => {
                 let capture = capture_frame_message(&cfg, geo.as_deref(), &mut encoder, seq);
                 #[cfg(target_os = "macos")]
-                let capture = crate::macos::WINDOW.scope(snapshot.active.as_ref().and_then(|w| w.workspace.clone()), capture);
-                let captured = tokio::time::timeout(CAPTURE_BUDGET, capture)
-                .await;
+                let capture = crate::macos::WINDOW.scope(
+                    snapshot.active.as_ref().and_then(|w| w.workspace.clone()),
+                    capture,
+                );
+                let captured = tokio::time::timeout(CAPTURE_BUDGET, capture).await;
                 match captured {
                     Ok(Some(msg)) => {
+                        // Re-check visibility after capture so a secret manager
+                        // that appeared mid-frame cannot leak.
+                        let after = match provider().await {
+                            Ok(snapshot) => snapshot,
+                            Err(_) => WindowSnapshot::default(),
+                        };
+                        if matches!(
+                            gate_frame_snapshot(&after, &cfg.blocklist, cfg.mode),
+                            FrameGate::Blocked
+                        ) {
+                            log_info(
+                                "live peek: visible window matched the privacy blocklist during capture; dropping the frame",
+                            );
+                            let _ = out_tx.send(blocked_stream_message()).await;
+                            break;
+                        }
                         if out_tx.send(msg).await.is_err() {
                             break; // daemon went away
                         }
@@ -750,7 +771,10 @@ pub fn parse_voxl_ws_url(url: &str) -> Result<VoxlTarget, String> {
             None => return Err("missing port".into()),
         }
     };
-    if !matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1") {
+    if !matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    ) {
         return Err(format!(
             "host `{host}` is not loopback; the voxl bridge only connects to the local machine (zero exposed ports)"
         ));
@@ -868,10 +892,7 @@ pub fn parse_ws_frame(buf: &[u8]) -> WsParse {
             if buf.len() < 4 {
                 return WsParse::NeedMore;
             }
-            (
-                u64::from(u16::from_be_bytes([buf[2], buf[3]])),
-                4usize,
-            )
+            (u64::from(u16::from_be_bytes([buf[2], buf[3]])), 4usize)
         }
         127 => {
             if buf.len() < 10 {
@@ -1056,7 +1077,14 @@ pub async fn pump_voxl_with_snapshot_provider<P, F>(
                     }
                     let keyframe = is_annexb_keyframe(&frame.payload);
                     if out_tx
-                        .send(frame_message(seq, CODEC_H264, keyframe, 0, 0, frame.payload))
+                        .send(frame_message(
+                            seq,
+                            CODEC_H264,
+                            keyframe,
+                            0,
+                            0,
+                            frame.payload,
+                        ))
                         .await
                         .is_err()
                     {
@@ -1192,7 +1220,10 @@ impl StreamManager {
                 cfg, out_tx, stop_rx, provider,
             )),
         };
-        self.active = Some(ActiveStream { stop: stop_tx, join });
+        self.active = Some(ActiveStream {
+            stop: stop_tx,
+            join,
+        });
     }
 
     /// Start a stream against an injectable active-window provider (test seam).
@@ -1323,13 +1354,33 @@ impl std::error::Error for InputError {}
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(target_os = "macos", derive(serde::Serialize))]
 pub enum SanitizedEvent {
-    PointerMove { x: f32, y: f32 },
-    PointerDown { x: f32, y: f32, button: PointerButton },
-    PointerUp { x: f32, y: f32, button: PointerButton },
-    Scroll { dx: f32, dy: f32 },
-    KeyDown { key: String },
-    KeyUp { key: String },
-    Paste { text: String },
+    PointerMove {
+        x: f32,
+        y: f32,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    },
+    Scroll {
+        dx: f32,
+        dy: f32,
+    },
+    KeyDown {
+        key: String,
+    },
+    KeyUp {
+        key: String,
+    },
+    Paste {
+        text: String,
+    },
 }
 
 /// Clamp a normalized coordinate into `0.0..=1.0`; reject non-finite values.
@@ -1354,10 +1405,45 @@ pub fn clamp_scroll(value: f32) -> Result<f32, InputError> {
 /// keysyms plus the wtype modifier names. Anything else — shell
 /// metacharacters, flags, made-up names — is rejected structurally.
 pub const ALLOWED_KEY_NAMES: &[&str] = &[
-    "Return", "space", "Tab", "Escape", "BackSpace", "Delete", "Insert", "Print", "Pause",
-    "Menu", "Home", "End", "Page_Up", "Page_Down", "Left", "Right", "Up", "Down", "F1", "F2",
-    "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "ctrl", "shift", "alt",
-    "altgr", "super", "meta", "capslock", "numlock", "scrolllock",
+    "Return",
+    "space",
+    "Tab",
+    "Escape",
+    "BackSpace",
+    "Delete",
+    "Insert",
+    "Print",
+    "Pause",
+    "Menu",
+    "Home",
+    "End",
+    "Page_Up",
+    "Page_Down",
+    "Left",
+    "Right",
+    "Up",
+    "Down",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "ctrl",
+    "shift",
+    "alt",
+    "altgr",
+    "super",
+    "meta",
+    "capslock",
+    "numlock",
+    "scrolllock",
 ];
 
 /// Validate a key name: single ASCII alphanumeric characters, or an exact
@@ -1385,14 +1471,20 @@ pub fn sanitize_input(event: &InputEvent) -> Result<SanitizedEvent, InputError> 
             x: clamp_coord(*x_norm)?,
             y: clamp_coord(*y_norm)?,
         }),
-        InputEvent::PointerDown { x_norm, y_norm, button } => {
-            Ok(SanitizedEvent::PointerDown {
-                x: clamp_coord(*x_norm)?,
-                y: clamp_coord(*y_norm)?,
-                button: PointerButton::try_from(*button)?,
-            })
-        }
-        InputEvent::PointerUp { x_norm, y_norm, button } => Ok(SanitizedEvent::PointerUp {
+        InputEvent::PointerDown {
+            x_norm,
+            y_norm,
+            button,
+        } => Ok(SanitizedEvent::PointerDown {
+            x: clamp_coord(*x_norm)?,
+            y: clamp_coord(*y_norm)?,
+            button: PointerButton::try_from(*button)?,
+        }),
+        InputEvent::PointerUp {
+            x_norm,
+            y_norm,
+            button,
+        } => Ok(SanitizedEvent::PointerUp {
             x: clamp_coord(*x_norm)?,
             y: clamp_coord(*y_norm)?,
             button: PointerButton::try_from(*button)?,
@@ -1402,10 +1494,14 @@ pub fn sanitize_input(event: &InputEvent) -> Result<SanitizedEvent, InputError> 
             dy: clamp_scroll(*dy)?,
         }),
         InputEvent::KeyDown { key } => Ok(SanitizedEvent::KeyDown {
-            key: valid_xkb_key(key).ok_or(InputError::DisallowedKey)?.to_string(),
+            key: valid_xkb_key(key)
+                .ok_or(InputError::DisallowedKey)?
+                .to_string(),
         }),
         InputEvent::KeyUp { key } => Ok(SanitizedEvent::KeyUp {
-            key: valid_xkb_key(key).ok_or(InputError::DisallowedKey)?.to_string(),
+            key: valid_xkb_key(key)
+                .ok_or(InputError::DisallowedKey)?
+                .to_string(),
         }),
         InputEvent::ClipboardPaste { text } => {
             if text.len() > MAX_PASTE_BYTES {
@@ -1486,14 +1582,46 @@ pub fn translate_input(event: &SanitizedEvent, display: Option<(u32, u32)>) -> O
     }
 }
 
+/// Whether remote input is permitted given the current window snapshot and
+/// effective blocklist. Fails closed when any active or visible window matches
+/// the blocklist, or when visible windows cannot be enumerated.
+pub fn stream_input_allowed(snapshot: &WindowSnapshot, blocklist: &[String]) -> bool {
+    !matches!(
+        gate_frame_snapshot(snapshot, blocklist, StreamMode::FullDisplay),
+        FrameGate::Blocked
+    )
+}
+
 /// Entry point used by the IPC dispatcher for `AgentIpcMessage::StreamInput`.
 ///
 /// Defense in depth: even though the daemon already gates on the remote
 /// device's request, the agent refuses input unless the locally synced rules
-/// have `allow_remote_input` enabled; then it sanitizes, translates, and
-/// runs the tool — logging gracefully when wtype/ydotool/wl-copy are not
-/// installed instead of erroring.
-pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEvent) {
+/// have `allow_remote_input` enabled AND no active or visible window matches
+/// the secret-manager blocklist (failing closed if visibility is unavailable);
+/// then it sanitizes, translates, and runs the tool — logging gracefully when
+/// wtype/ydotool/wl-copy are not installed instead of erroring.
+pub async fn handle_stream_input_ticket(
+    state: Arc<crate::AgentState>,
+    event: InputEvent,
+    ticket: Option<u64>,
+) {
+    let ticket = ticket.unwrap_or_else(|| state.next_input_ticket());
+    struct FinishTicket<'a> {
+        state: &'a crate::AgentState,
+        ticket: u64,
+    }
+    impl Drop for FinishTicket<'_> {
+        fn drop(&mut self) {
+            self.state.finish_input(self.ticket);
+        }
+    }
+    let _finish = FinishTicket {
+        state: &state,
+        ticket,
+    };
+    // Acquire the ordering slot before any reject path so a later ticket
+    // cannot finish first and rewind `input_done`.
+    let _guard = state.lock_input(ticket).await;
     let rules = state.rules().await;
     if !rules.allow_remote_input {
         log_warn("stream input refused: `allow_remote_input` is disabled in the local rules");
@@ -1508,10 +1636,77 @@ pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEven
     };
     if cfg!(target_os = "macos") {
         #[cfg(target_os = "macos")]
-        let _ = tokio::time::timeout(Duration::from_secs(2), crate::macos::input(sanitized, &rules)).await;
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::macos::input(sanitized, &rules),
+        )
+        .await;
         return;
     }
-    let display = match hyprland::query_monitor_size().await {
+    handle_linux_stream_input_with(
+        &state,
+        &rules,
+        sanitized,
+        query_window_snapshot,
+        hyprland::query_monitor_size,
+        execute_plan,
+    )
+    .await;
+}
+
+/// Testable core of Linux `handle_stream_input`: re-checks the active and
+/// visible window blocklist (failing closed on query failure or unavailable
+/// visibility) before resolving display geometry or executing any input tool.
+pub async fn handle_linux_stream_input_with<S, SF, D, DF, E, EF>(
+    state: &crate::AgentState,
+    rules: &NotificationRules,
+    sanitized: SanitizedEvent,
+    snapshot_provider: S,
+    display_provider: D,
+    executor: E,
+) where
+    S: FnOnce() -> SF,
+    SF: Future<Output = anyhow::Result<WindowSnapshot>>,
+    D: FnOnce() -> DF,
+    DF: Future<Output = anyhow::Result<Option<(u32, u32)>>>,
+    E: FnOnce(ToolPlan) -> EF,
+    EF: Future<Output = ()>,
+{
+    if !rules.allow_remote_input {
+        log_warn("stream input refused: `allow_remote_input` is disabled in the local rules");
+        return;
+    }
+    let releasing_held_key = matches!(
+        &sanitized,
+        SanitizedEvent::KeyUp { key } if state.key_was_pressed(key)
+    );
+    let blocklist = crate::screenshot::effective_blocklist(&[], rules);
+    let snapshot = match snapshot_provider().await {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            if releasing_held_key {
+                // Still release a key this session pressed so modifiers cannot stick.
+            } else {
+                log_warn(&format!(
+                    "stream input refused: window visibility query failed: {err}"
+                ));
+                return;
+            }
+            WindowSnapshot::default()
+        }
+    };
+    if !releasing_held_key && !stream_input_allowed(&snapshot, &blocklist) {
+        log_warn(
+            "stream input refused: blocked secret-manager window is visible or visibility is unavailable",
+        );
+        return;
+    }
+    match &sanitized {
+        SanitizedEvent::KeyDown { key } => state.note_key_down(key),
+        SanitizedEvent::KeyUp { key } => state.note_key_up(key),
+        _ => {}
+    }
+    let display = match display_provider().await {
         Ok(size) => size,
         Err(err) => {
             log_warn(&format!("monitor size query failed: {err}"));
@@ -1519,7 +1714,7 @@ pub async fn handle_stream_input(state: Arc<crate::AgentState>, event: InputEven
         }
     };
     match translate_input(&sanitized, display) {
-        Some(plan) => execute_plan(plan).await,
+        Some(plan) => executor(plan).await,
         None => log_warn("pointer input dropped: display size unavailable"),
     }
 }
@@ -1650,8 +1845,7 @@ mod tests {
         let mut rules = NotificationRules::default();
         rules.screenshot_blocklist.clear();
         let request = vec!["prose-notes".to_string()];
-        let resolved =
-            EffectiveConfig::resolve(StreamMode::ActiveWindow, 5, 800, &request, &rules);
+        let resolved = EffectiveConfig::resolve(StreamMode::ActiveWindow, 5, 800, &request, &rules);
         for must in [
             "deadbolt",
             "1password",
@@ -1717,7 +1911,11 @@ mod tests {
             size: None,
         };
         assert_eq!(
-            gate_frame(Some(&windowless), &config.blocklist, StreamMode::ActiveWindow),
+            gate_frame(
+                Some(&windowless),
+                &config.blocklist,
+                StreamMode::ActiveWindow
+            ),
             FrameGate::Skip
         );
 
@@ -1914,7 +2112,12 @@ mod tests {
     fn encoder_argv_parsing_is_bounded() {
         assert_eq!(
             parse_encoder_argv("ffmpeg -f h264 pipe:-").unwrap(),
-            vec!["ffmpeg".to_string(), "-f".to_string(), "h264".to_string(), "pipe:-".to_string()]
+            vec![
+                "ffmpeg".to_string(),
+                "-f".to_string(),
+                "h264".to_string(),
+                "pipe:-".to_string()
+            ]
         );
         assert_eq!(parse_encoder_argv(""), None);
         assert_eq!(parse_encoder_argv("   "), None);
@@ -1934,19 +2137,31 @@ mod tests {
         let ok = parse_voxl_ws_url("ws://127.0.0.1:9000").unwrap();
         assert_eq!(
             ok,
-            VoxlTarget { host: "127.0.0.1".into(), port: 9000, path: "/".into() }
+            VoxlTarget {
+                host: "127.0.0.1".into(),
+                port: 9000,
+                path: "/".into()
+            }
         );
 
         let with_path = parse_voxl_ws_url("ws://localhost:8080/live").unwrap();
         assert_eq!(
             with_path,
-            VoxlTarget { host: "localhost".into(), port: 8080, path: "/live".into() }
+            VoxlTarget {
+                host: "localhost".into(),
+                port: 8080,
+                path: "/live".into()
+            }
         );
 
         let ipv6 = parse_voxl_ws_url("ws://[::1]:9000").unwrap();
         assert_eq!(
             ipv6,
-            VoxlTarget { host: "::1".into(), port: 9000, path: "/".into() }
+            VoxlTarget {
+                host: "::1".into(),
+                port: 9000,
+                path: "/".into()
+            }
         );
 
         // Whitespace is trimmed but nothing else is forgiven.
@@ -1962,10 +2177,10 @@ mod tests {
             "wss://127.0.0.1:9000",
             "ws://10.1.2.3:9000",
             "ws://example.com:9000",
-            "ws://127.0.0.1",       // no port
-            "ws://127.0.0.1:0",     // zero port
-            "ws://127.0.0.1:99999", // out of range
-            "ws://[::1]",           // unbracketed IPv6 without port
+            "ws://127.0.0.1",            // no port
+            "ws://127.0.0.1:0",          // zero port
+            "ws://127.0.0.1:99999",      // out of range
+            "ws://[::1]",                // unbracketed IPv6 without port
             "ws://127.0.0.1:9000/ha ha", // whitespace in path
             "unix:///run/voxl.sock",
             &"ws://127.0.0.1:9000/".repeat(40), // too long
@@ -1995,7 +2210,9 @@ mod tests {
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"
         ));
         assert!(!is_ws_upgrade_accepted("HTTP/1.1 404 Not Found\r\n\r\n"));
-        assert!(!is_ws_upgrade_accepted("HTTP/1.1 200 OK\r\nUpgrade: websocket\r\n\r\n"));
+        assert!(!is_ws_upgrade_accepted(
+            "HTTP/1.1 200 OK\r\nUpgrade: websocket\r\n\r\n"
+        ));
         assert!(!is_ws_upgrade_accepted(""));
     }
 
@@ -2112,7 +2329,10 @@ mod tests {
                     Err(_) => break,
                 }
             }
-            assert!(buf.windows(4).any(|w| w == b"\r\n\r\n"), "handshake received");
+            assert!(
+                buf.windows(4).any(|w| w == b"\r\n\r\n"),
+                "handshake received"
+            );
 
             sock.write_all(
                 b"HTTP/1.1 101 Switching Protocols\r\n\
@@ -2254,10 +2474,7 @@ mod tests {
                 x_norm: bad,
                 y_norm: 0.5,
             };
-            assert_eq!(
-                sanitize_input(&ev),
-                Err(InputError::NonFiniteCoordinate)
-            );
+            assert_eq!(sanitize_input(&ev), Err(InputError::NonFiniteCoordinate));
         }
 
         let down = InputEvent::PointerDown {
@@ -2309,8 +2526,21 @@ mod tests {
     #[test]
     fn key_allowlist_rejects_everything_but_standard_xkb_names() {
         for good in [
-            "a", "Z", "9", "Return", "space", "Tab", "Escape", "BackSpace", "Delete", "F5",
-            "ctrl", "shift", "alt", "super", "Page_Up",
+            "a",
+            "Z",
+            "9",
+            "Return",
+            "space",
+            "Tab",
+            "Escape",
+            "BackSpace",
+            "Delete",
+            "F5",
+            "ctrl",
+            "shift",
+            "alt",
+            "super",
+            "Page_Up",
         ] {
             assert!(valid_xkb_key(good).is_some(), "{good} should be allowed");
         }
@@ -2342,10 +2572,7 @@ mod tests {
             "FFFFFFFFFFFFFFFFFFFFFFFFF", // 25 chars: too long
             "return",                    // wrong case: XKB names are exact
         ] {
-            assert!(
-                valid_xkb_key(evil).is_none(),
-                "{evil:?} must be rejected"
-            );
+            assert!(valid_xkb_key(evil).is_none(), "{evil:?} must be rejected");
         }
         // And the sanitized form is exactly the validated key.
         let ev = InputEvent::KeyDown {
@@ -2353,7 +2580,9 @@ mod tests {
         };
         assert_eq!(
             sanitize_input(&ev).unwrap(),
-            SanitizedEvent::KeyDown { key: "Return".into() }
+            SanitizedEvent::KeyDown {
+                key: "Return".into()
+            }
         );
         let ev = InputEvent::KeyUp {
             key: "Return;rm".into(),
@@ -2363,10 +2592,7 @@ mod tests {
 
     #[test]
     fn scroll_deltas_are_clamped_and_pastes_capped() {
-        let ev = InputEvent::Scroll {
-            dx: 1e9,
-            dy: -1e9,
-        };
+        let ev = InputEvent::Scroll { dx: 1e9, dy: -1e9 };
         assert_eq!(
             sanitize_input(&ev).unwrap(),
             SanitizedEvent::Scroll {
@@ -2380,7 +2606,9 @@ mod tests {
         };
         assert_eq!(
             sanitize_input(&small).unwrap(),
-            SanitizedEvent::Paste { text: "hello world".into() }
+            SanitizedEvent::Paste {
+                text: "hello world".into()
+            }
         );
         let big = InputEvent::ClipboardPaste {
             text: "x".repeat(MAX_PASTE_BYTES + 1),
@@ -2446,7 +2674,9 @@ mod tests {
         let key_up = SanitizedEvent::KeyUp { key: "a".into() };
         assert_eq!(
             translate_input(&key_up, None),
-            Some(ToolPlan::Wtype { args: vec!["-p".into(), "a".into()] })
+            Some(ToolPlan::Wtype {
+                args: vec!["-p".into(), "a".into()]
+            })
         );
 
         let paste = SanitizedEvent::Paste { text: "hi".into() };
@@ -2593,6 +2823,256 @@ mod tests {
         assert_eq!(
             gate_frame_snapshot(&overlapping, &bl, StreamMode::ActiveWindow),
             FrameGate::Blocked
+        );
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_drops_when_focused_or_visible_secret_manager_is_present() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+
+        let terminal = win("ghostty", "cargo test");
+        let focused_secret = win("Deadbolt", "Vault");
+        let visible_secret = win("bitwarden", "Vault");
+
+        let cases = [
+            // Focused secret manager
+            WindowSnapshot {
+                active: Some(focused_secret.clone()),
+                visible: Some(vec![focused_secret]),
+            },
+            // Unfocused visible secret manager
+            WindowSnapshot {
+                active: Some(terminal.clone()),
+                visible: Some(vec![terminal.clone(), visible_secret]),
+            },
+            // Visibility unavailable -> fail closed
+            WindowSnapshot {
+                active: Some(terminal),
+                visible: None,
+            },
+        ];
+
+        for snapshot in cases {
+            for event in [
+                SanitizedEvent::KeyDown { key: "a".into() },
+                SanitizedEvent::PointerMove { x: 0.5, y: 0.5 },
+                SanitizedEvent::Paste {
+                    text: "echo hi".into(),
+                },
+            ] {
+                let executed = Arc::new(AtomicUsize::new(0));
+                let executed_clone = Arc::clone(&executed);
+                let snap = snapshot.clone();
+                let state = crate::AgentState::new();
+                handle_linux_stream_input_with(
+                    &state,
+                    &rules,
+                    event,
+                    move || std::future::ready(Ok(snap)),
+                    || std::future::ready(Ok(Some((1920, 1080)))),
+                    move |_plan| {
+                        executed_clone.fetch_add(1, Ordering::SeqCst);
+                        std::future::ready(())
+                    },
+                )
+                .await;
+                assert_eq!(
+                    executed.load(Ordering::SeqCst),
+                    0,
+                    "blocked or unknown snapshot must drop input without executing tool"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_fails_closed_on_snapshot_error_and_even_with_cleared_rules_blocklist()
+     {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+        rules.screenshot_blocklist.clear();
+
+        // Snapshot provider error -> fail closed.
+        let executed = Arc::new(AtomicUsize::new(0));
+        let executed_first = Arc::clone(&executed);
+        let state = crate::AgentState::new();
+        handle_linux_stream_input_with(
+            &state,
+            &rules,
+            SanitizedEvent::KeyDown {
+                key: "Return".into(),
+            },
+            || std::future::ready(Err(anyhow::anyhow!("hyprctl unavailable"))),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |_plan| {
+                executed_first.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(executed.load(Ordering::SeqCst), 0);
+
+        // Default secret managers remain blocked even if rules.screenshot_blocklist is empty.
+        let terminal = win("ghostty", "cargo test");
+        let keepass = win("keepassxc", "Database");
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, keepass]),
+        };
+        let executed_second = Arc::clone(&executed);
+        handle_linux_stream_input_with(
+            &state,
+            &rules,
+            SanitizedEvent::KeyDown { key: "a".into() },
+            move || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |_plan| {
+                executed_second.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(executed.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_executes_when_all_visible_windows_are_safe() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+
+        let terminal = win("ghostty", "cargo test");
+        let browser = win("firefox", "Docs");
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, browser]),
+        };
+
+        let plans = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let plans_clone = Arc::clone(&plans);
+        let state = crate::AgentState::new();
+        handle_linux_stream_input_with(
+            &state,
+            &rules,
+            SanitizedEvent::KeyDown { key: "a".into() },
+            move || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |plan| {
+                let plans = Arc::clone(&plans_clone);
+                async move {
+                    plans.lock().await.push(plan);
+                }
+            },
+        )
+        .await;
+
+        let recorded = plans.lock().await;
+        assert_eq!(
+            *recorded,
+            vec![ToolPlan::Wtype {
+                args: vec!["-P".into(), "a".into()]
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn linux_stream_input_releases_held_keys_when_a_blocked_window_appears() {
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+        let state = crate::AgentState::new();
+        state.note_key_down("shift");
+
+        let terminal = win("ghostty", "cargo test");
+        let secret = win("1Password", "Vault");
+        let snapshot = WindowSnapshot {
+            active: Some(terminal.clone()),
+            visible: Some(vec![terminal, secret]),
+        };
+        let executed = Arc::new(AtomicUsize::new(0));
+        let executed_clone = Arc::clone(&executed);
+        handle_linux_stream_input_with(
+            &state,
+            &rules,
+            SanitizedEvent::KeyUp {
+                key: "shift".into(),
+            },
+            move || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(Some((1920, 1080)))),
+            move |_plan| {
+                executed_clone.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(())
+            },
+        )
+        .await;
+        assert_eq!(executed.load(Ordering::SeqCst), 1);
+        assert!(!state.key_was_pressed("shift"));
+    }
+
+    #[tokio::test]
+    async fn rejected_input_tickets_do_not_stall_later_events() {
+        let state = Arc::new(crate::AgentState::new());
+        let mut rules = NotificationRules::default();
+        rules.allow_remote_input = true;
+        state.set_rules(rules).await;
+
+        let t0 = state.next_input_ticket();
+        let t1 = state.next_input_ticket();
+        let t2 = state.next_input_ticket();
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let holder = {
+            let state = Arc::clone(&state);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                {
+                    let _guard = state.lock_input(t0).await;
+                    started.notify_one();
+                    release.notified().await;
+                }
+                state.finish_input(t0);
+            })
+        };
+        started.notified().await;
+
+        let rejected = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                handle_stream_input_ticket(
+                    state,
+                    InputEvent::KeyDown {
+                        key: "not a valid key!".into(),
+                    },
+                    Some(t1),
+                )
+                .await;
+            })
+        };
+        let later = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                handle_stream_input_ticket(
+                    state,
+                    InputEvent::KeyDown { key: "a".into() },
+                    Some(t2),
+                )
+                .await;
+            })
+        };
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        release.notify_one();
+        holder.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            rejected.await.unwrap();
+            later.await.unwrap();
+        })
+        .await
+        .expect("rejected tickets must not stall later input");
+        assert_eq!(
+            state.input_done.load(std::sync::atomic::Ordering::SeqCst),
+            3
         );
     }
 }

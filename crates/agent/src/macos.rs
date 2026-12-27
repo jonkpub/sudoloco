@@ -66,6 +66,15 @@ pub async fn window() -> anyhow::Result<Option<WindowContext>> {
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
+/// Enumerate on-screen windows through the AppKit host so full-display
+/// captures can enforce the secret-manager blocklist on macOS.
+pub async fn visible_windows() -> anyhow::Result<Option<Vec<WindowContext>>> {
+    let Some(bytes) = bridge(&["--windows"]).await else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_slice(&bytes)?))
+}
+
 tokio::task_local! { pub static WINDOW: Option<String>; }
 
 pub async fn capture(args: &[String]) -> anyhow::Result<Option<Vec<u8>>> {

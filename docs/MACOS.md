@@ -93,17 +93,17 @@ app=/Applications/SudoLoco.app/Contents/MacOS/SudoLoco
 > **Status: 🔴 Incomplete / Do Not Use on Daily-Driver Machines.**
 > The regular installer never edits PAM, and a user-owned daemon must never authorize `sudo`. The separate system installation (`macos/install-system.sh`, `macos/system-host`, `macos/pam_sudoloco.m`, `macos/dev.sudoloco.host.plist`) is designed to run a root `LaunchDaemon` with a separate identity under `/private/var/db/sudoloco`, a root-only `pam.sock`, and an owner-assigned `agent.sock`, wired into `/etc/pam.d/sudo_local`.
 >
-> **Known active blockers (tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)):**
-> 1. **Broken bundled installer path:** `RemoteSudoCard` copies a command pointing at `SudoLoco.app/Contents/Resources/System/install-system.sh`, but `macos/install-system.sh` resolves `app=../SudoLoco.app`, which only exists from the sibling `bundle/System/` directory.
-> 2. **Unsigned bundled PAM module:** `scripts/package-mac.sh` signs `bundle/System/pam_sudoloco.so` but does not sign `SudoLoco.app/Contents/Resources/System/pam_sudoloco.so`. In addition, macOS PAM module signature policy may refuse ad-hoc signed modules — never disable SIP or system protections to load it.
-> 3. **Startup race:** Chaining `install && enable-pam` can race `launchd` creating `/private/var/db/sudoloco/pam.sock`.
-> 4. **Missing GUI confirm & token env in `system-host`:** `macos/system-host` does not export `SUDOLOCO_GUI_CONFIRM=1` or `SUDOLOCO_HOST_TOKEN`, and sets `SUDOLOCO_DATA_DIR=/private/var/db/sudoloco/private` while `macos/main.swift` polls `/private/var/db/sudoloco/pending_pair.json`.
+> **Remaining live-verification gaps (tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md)):**
+> 1. **Unsigned bundled PAM module policy:** macOS PAM may refuse ad-hoc signed modules — never disable SIP or system protections to load it.
+> 2. **No macOS CI:** installer upgrade, ScreenCaptureKit window enumeration, and live System PAM still need a disposable Mac.
+>
+> Re-running `install-system.sh install` upgrades binaries and preserves private state. `system-host` loads `SUDOLOCO_HOST_TOKEN` and `SUDOLOCO_PHONE_TOKEN` from root-readable `host-token` and `phone-token` files in the system data directory when present, points `SUDOLOCO_VAULT_AGENT_SOCKET` at the system vault socket, and pairing confirmation uses `SUDOLOCO_GUI_DIR`.
 
 For isolated testing on a disposable Mac with a separate recovery root/terminal session open, review `bundle/System/install-system.sh`, `macos/system-host`, and `macos/pam_sudoloco.m` before running any privileged command. Run from the extracted `bundle/` directory (not `Contents/Resources/System/`):
 
 ```sh
 # 1. Quit the user app, then install the root LaunchDaemon (starts disarmed; PAM untouched)
-sudo ./System/install-system.sh install phone.example.org   # add --worker for Worker push
+sudo ./System/install-system.sh install phone.example.org   # add --worker for Worker push; upgrades keep the persisted owner and domain unless --migrate-identity is set
 
 # 2. Reopen SudoLoco, pair the new system identity (no user pairings migrate), and verify passkey enrollment
 # 3. Once /private/var/db/sudoloco/pam.sock exists, enable the single sudo_local line:

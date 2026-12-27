@@ -7,12 +7,15 @@ let dir = Bundle.main.executableURL!.deletingLastPathComponent()
 let service = "/Library/PrivilegedHelperTools/dev.sudoloco.host"
 let systemDir = "/private/var/db/sudoloco"
 let overrideDir: String? = {
+  let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
+  let testing = CommandLine.arguments.contains(where: { testFlags.contains($0) })
   if let envDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"], !envDir.isEmpty {
-    UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
+    if !testing {
+      UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
+    }
     return envDir
   }
-  let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
-  if CommandLine.arguments.contains(where: { testFlags.contains($0) }) {
+  if testing {
     return nil
   }
   if let saved = UserDefaults.standard.string(forKey: "lastProfileDir"), !saved.isEmpty {
@@ -33,6 +36,8 @@ let systemMode =
   overrideDir == nil
   && (try? String(contentsOfFile: systemDir + "/owner", encoding: .utf8)) == String(getuid())
 let root = systemMode ? systemDir : state.path
+// Pairing GUI handshake dir; must match SUDOLOCO_GUI_DIR exported by macos/system-host.
+let pairGuiDir = systemMode ? systemDir + "/gui" : state.path
 let config = state.appendingPathComponent("host.json")
 let args = CommandLine.arguments
 
@@ -156,7 +161,9 @@ final class HostSession {
       "SUDOLOCO_GUI_CONFIRM": "1",
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
       "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
-      "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock", "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
+      "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock",
+      "SUDOLOCO_VAULT_AGENT_SOCKET": root + "/vault-agent.sock",
+      "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
       "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
     var fileSecrets: [String: String]?

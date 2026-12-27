@@ -14,6 +14,8 @@ import {
   eligibleEnrolledNodeIds,
   enrollNode,
   enrollStatement,
+  authenticateNodeRequest,
+  requestStatement,
   listEnrolledNodes,
   revokeNode,
   selectEligibleNode,
@@ -643,5 +645,125 @@ test("Worker router: invite -> enroll -> checkin -> select -> schedule workflow 
   assert.equal(selData.selected, null);
   assert.ok(
     selData.rejected.some((r) => r.id === "iroh-linux-1" && r.reason === "revoked"),
+  );
+});
+
+test("enrolled Ed25519 node authenticates signed claim requests with single-use nonces", async (t) => {
+  const ctx = makeCtx(t);
+  const kp = makeKeypair();
+  const now = 1_750_000_000_000;
+  const inv = await createNodeInvite(ctx, { nodeId: "linux-home", ttlMs: 60_000 }, [], now);
+  const en = randomBytes(16).toString("hex");
+  await enrollNode(
+    ctx,
+    origin,
+    {
+      invite: inv.invite,
+      nodeId: "linux-home",
+      endpointId: kp.endpointId,
+      timestamp: now,
+      nonce: en,
+      signature: await signEnroll(kp, { nodeId: "linux-home", invite: inv.invite, timestamp: now, nonce: en }),
+    },
+    [],
+    now,
+  );
+  const path = "/v1/nodes/linux-home/claim";
+  const nonce = randomBytes(16).toString("hex");
+  const bodyDigest = await digest(JSON.stringify({ workflowId: "w" }));
+  const sig = (m = "POST", p = path, ts = now, n = nonce, digestHex = bodyDigest) =>
+    `${ts}.${n}.` +
+    kp.signBytes(requestStatement(origin, "linux-home", kp.endpointId, m, p, ts, n, digestHex));
+  assert.equal(
+    await authenticateNodeRequest(ctx, origin, "linux-home", "POST", path, sig(), bodyDigest, now),
+    true,
+  );
+  // replay
+  await assert.rejects(
+    () => authenticateNodeRequest(ctx, origin, "linux-home", "POST", path, sig(), bodyDigest, now),
+    /Replayed/,
+  );
+  // path / method binding
+  const n2 = randomBytes(16).toString("hex");
+  await assert.rejects(
+    () =>
+      authenticateNodeRequest(
+        ctx,
+        origin,
+        "linux-home",
+        "POST",
+        "/v1/nodes/linux-home/complete",
+        sig("POST", path, now, n2),
+        bodyDigest,
+        now,
+      ),
+    /Node authentication required/,
+  );
+  // body digest binding
+  const nBody = randomBytes(16).toString("hex");
+  const wrongDigest = await digest("{}");
+  await assert.rejects(
+    () =>
+      authenticateNodeRequest(
+        ctx,
+        origin,
+        "linux-home",
+        "POST",
+        path,
+        sig("POST", path, now, nBody),
+        wrongDigest,
+        now,
+      ),
+    /Node authentication required/,
+  );
+  // stale
+  const n3 = randomBytes(16).toString("hex");
+  await assert.rejects(
+    () =>
+      authenticateNodeRequest(
+        ctx,
+        origin,
+        "linux-home",
+        "POST",
+        path,
+        sig("POST", path, now - 120_000, n3),
+        bodyDigest,
+        now,
+      ),
+    /Stale/,
+  );
+  // foreign key
+  const other = makeKeypair();
+  const n4 = randomBytes(16).toString("hex");
+  await assert.rejects(
+    () =>
+      authenticateNodeRequest(
+        ctx, origin, "linux-home", "POST", path,
+        `${now}.${n4}.` + other.signBytes(requestStatement(origin, "linux-home", kp.endpointId, "POST", path, now, n4, bodyDigest)),
+        bodyDigest,
+        now,
+      ),
+    /Node authentication required/,
+  );
+  // unknown + revoked
+  await assert.rejects(
+    () => authenticateNodeRequest(ctx, origin, "ghost", "POST", path, sig(), bodyDigest, now),
+    /Unregistered/,
+  );
+  revokeNode(ctx, "linux-home", now);
+  const n5 = randomBytes(16).toString("hex");
+  await assert.rejects(
+    () =>
+      authenticateNodeRequest(
+        ctx,
+        origin,
+        "linux-home",
+        "POST",
+        path,
+        sig("POST", path, now, n5),
+        bodyDigest,
+        now,
+      ),
+    /revoked/,
   );
 });

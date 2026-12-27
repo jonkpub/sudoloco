@@ -7,10 +7,13 @@
 //! or unparseable output — so the response always carries *something*.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde::Deserialize;
 use sudoloco_protocol::WindowContext;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Debug, Deserialize)]
 struct HyprWindow {
@@ -69,18 +72,42 @@ pub fn parse_activewindow(json: &str) -> Option<WindowContext> {
     })
 }
 
-/// Ask Hyprland for the focused window. `Ok(None)` on every graceful
-/// condition; `Err` only for an unexpected `hyprctl` execution failure.
-#[cfg(target_os = "macos")]
-pub use crate::macos::window as query_activewindow;
-#[cfg(not(target_os = "macos"))]
-pub async fn query_activewindow() -> anyhow::Result<Option<WindowContext>> {
+fn hypr_socket_path() -> Option<PathBuf> {
+    let signature = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
+    Some(
+        PathBuf::from(runtime)
+            .join("hypr")
+            .join(signature)
+            .join(".socket.sock"),
+    )
+}
+
+async fn hypr_ipc_once(path: &std::path::Path, command: &str) -> anyhow::Result<String> {
+    let mut stream = tokio::net::UnixStream::connect(path).await?;
+    stream.write_all(command.as_bytes()).await?;
+    stream.shutdown().await?;
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Query Hyprland over its IPC socket (`j/<command>`), falling back to
+/// `hyprctl` only when the socket is unavailable. Avoids spawning a process
+/// per remote-input event.
+async fn hypr_json(command: &str, hyprctl_subcommand: &str) -> anyhow::Result<Option<String>> {
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        // Not inside a Hyprland session; hyprctl could not answer anyway.
         return Ok(None);
     }
+    if let Some(path) = hypr_socket_path() {
+        match tokio::time::timeout(Duration::from_millis(400), hypr_ipc_once(&path, command)).await
+        {
+            Ok(Ok(text)) if !text.is_empty() => return Ok(Some(text)),
+            _ => {}
+        }
+    }
     let output = match tokio::process::Command::new("hyprctl")
-        .args(["activewindow", "-j"])
+        .args([hyprctl_subcommand, "-j"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -89,14 +116,28 @@ pub async fn query_activewindow() -> anyhow::Result<Option<WindowContext>> {
     {
         Ok(output) => output,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(anyhow::anyhow!("failed to run hyprctl: {err}")),
+        Err(err) => {
+            return Err(anyhow::anyhow!(
+                "failed to run hyprctl {hyprctl_subcommand}: {err}"
+            ));
+        }
     };
     if !output.status.success() {
         return Ok(None);
     }
-    Ok(parse_activewindow(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// Ask Hyprland for the focused window. `Ok(None)` on every graceful
+/// condition; `Err` only for an unexpected `hyprctl` execution failure.
+#[cfg(target_os = "macos")]
+pub use crate::macos::window as query_activewindow;
+#[cfg(not(target_os = "macos"))]
+pub async fn query_activewindow() -> anyhow::Result<Option<WindowContext>> {
+    let Some(json) = hypr_json("j/activewindow", "activewindow").await? else {
+        return Ok(None);
+    };
+    Ok(parse_activewindow(&json))
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,27 +170,10 @@ pub fn parse_first_monitor_size(json: &str) -> Option<(u32, u32)> {
 /// normalized (0.0..=1.0) pointer coordinates into pixels for remote input.
 /// `Ok(None)` on every graceful condition.
 pub async fn query_monitor_size() -> anyhow::Result<Option<(u32, u32)>> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+    let Some(json) = hypr_json("j/monitors", "monitors").await? else {
         return Ok(None);
-    }
-    let output = match tokio::process::Command::new("hyprctl")
-        .args(["monitors", "-j"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-    {
-        Ok(output) => output,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(anyhow::anyhow!("failed to run hyprctl: {err}")),
     };
-    if !output.status.success() {
-        return Ok(None);
-    }
-    Ok(parse_first_monitor_size(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(parse_first_monitor_size(&json))
 }
 
 fn hypr_window_to_context(raw: HyprWindow) -> Option<WindowContext> {
@@ -203,7 +227,10 @@ fn workspace_visible(
 /// Returns `None` if either JSON document is unparseable or no enabled
 /// monitor is reported, allowing callers to fail closed when privacy
 /// exclusions are active.
-pub fn parse_visible_windows(monitors_json: &str, clients_json: &str) -> Option<Vec<WindowContext>> {
+pub fn parse_visible_windows(
+    monitors_json: &str,
+    clients_json: &str,
+) -> Option<Vec<WindowContext>> {
     let monitors: Vec<HyprMonitor> = serde_json::from_str(monitors_json).ok()?;
     let clients: Vec<HyprWindow> = serde_json::from_str(clients_json).ok()?;
 
@@ -248,35 +275,16 @@ pub fn parse_visible_windows(monitors_json: &str, clients_json: &str) -> Option<
     Some(visible)
 }
 
-async fn run_hyprctl_json(subcommand: &str) -> anyhow::Result<Option<String>> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        return Ok(None);
-    }
-    let output = match tokio::process::Command::new("hyprctl")
-        .args([subcommand, "-j"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .await
-    {
-        Ok(output) => output,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(anyhow::anyhow!("failed to run hyprctl {subcommand}: {err}")),
-    };
-    if !output.status.success() {
-        return Ok(None);
-    }
-    Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
-}
-
-/// Ask Hyprland for all windows currently visible across enabled monitors.
-/// Returns `Ok(None)` when outside Hyprland or if `hyprctl` fails.
+/// Ask the compositor for all windows currently visible across enabled monitors.
+/// Returns `Ok(None)` when the compositor cannot enumerate windows.
+#[cfg(target_os = "macos")]
+pub use crate::macos::visible_windows as query_visible_windows;
+#[cfg(not(target_os = "macos"))]
 pub async fn query_visible_windows() -> anyhow::Result<Option<Vec<WindowContext>>> {
-    let Some(monitors_json) = run_hyprctl_json("monitors").await? else {
+    let Some(monitors_json) = hypr_json("j/monitors", "monitors").await? else {
         return Ok(None);
     };
-    let Some(clients_json) = run_hyprctl_json("clients").await? else {
+    let Some(clients_json) = hypr_json("j/clients", "clients").await? else {
         return Ok(None);
     };
     Ok(parse_visible_windows(&monitors_json, &clients_json))
@@ -365,14 +373,16 @@ mod tests {
 
     #[test]
     fn empty_workspace_name_is_dropped() {
-        let win =
-            parse_activewindow(r#"{"class": "a", "workspace": {"name": ""}}"#).unwrap();
+        let win = parse_activewindow(r#"{"class": "a", "workspace": {"name": ""}}"#).unwrap();
         assert_eq!(win.workspace, None);
     }
 
     #[test]
     fn out_of_i32_range_geometry_is_rejected_not_wrapped() {
-        let json = format!(r#"{{"class": "a", "at": [{} , 0], "size": [10, 10]}}"#, i64::MAX);
+        let json = format!(
+            r#"{{"class": "a", "at": [{} , 0], "size": [10, 10]}}"#,
+            i64::MAX
+        );
         let win = parse_activewindow(&json).unwrap();
         assert_eq!(win.at, None);
         assert_eq!(win.size, Some([10, 10]));

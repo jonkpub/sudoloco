@@ -2,6 +2,7 @@
 // stored separately from workflow snapshots and erased on the first claim.
 import { check, event } from "./graph.mjs";
 import { mac, same, hex } from "./crypto.mjs";
+import { verifyEd25519 } from "./nodes.mjs";
 
 export const TRANSFER_TTL = 300_000;
 const MAX_BYTES = 32768;
@@ -208,7 +209,10 @@ function verifyScope(t, sql, g, action) {
 
 // Verify asynchronously, then check reservation, role and deadline again
 // inside transactionSync. A concurrent revoke or receipt always wins.
-export async function verifyTransfer(w, sql, command, key) {
+export async function verifyTransfer(w, sql, command, keys) {
+  const grantKey = typeof keys === "string" ? keys : keys?.grantKey;
+  const endpointKey = typeof keys === "string" ? keys : keys?.endpointKey;
+  const endpointId = typeof keys === "string" ? null : keys?.endpointId;
   const { action, body } = command;
   const t = transferFor(w, command, Date.now());
   const basic = ["workflowId", "transferId"];
@@ -218,23 +222,35 @@ export async function verifyTransfer(w, sql, command, key) {
   const { grant, signature, data } = body;
   verifyScope(t, sql, grant, action);
   check(
-    same(grant.signature, await sign("mesh-blob-v1", key, w.id, grant)),
+    same(grant.signature, await sign("mesh-blob-v1", grantKey, w.id, grant)),
     403,
     "Invalid grant MAC",
   );
-  check(
-    same(
-      signature,
-      await sign(
-        upload ? "mesh-upload-v1" : "mesh-receipt-v1",
-        key,
+  const domain = upload ? "mesh-upload-v1" : "mesh-receipt-v1";
+  if (endpointId) {
+    const payload = new TextEncoder().encode(
+      JSON.stringify([
+        domain,
         w.id,
-        grant,
-      ),
-    ),
-    403,
-    "Invalid endpoint MAC",
-  );
+        grant.id,
+        grant.taskId,
+        grant.source,
+        grant.destination,
+        grant.sha256,
+        grant.bytes,
+        grant.nonce,
+        grant.expiresAt,
+        grant.operation,
+      ]),
+    );
+    await verifyEd25519(endpointId, signature, payload);
+  } else {
+    check(
+      same(signature, await sign(domain, endpointKey, w.id, grant)),
+      403,
+      "Invalid endpoint MAC",
+    );
+  }
   if (!upload) return check(t.sha256 === body.sha256, 422, "Receipt mismatch");
   check(
     typeof data === "string" && data.length === 4 * Math.ceil(t.bytes / 3),
@@ -295,7 +311,8 @@ export function relay(w, sql, command, at) {
 export async function authorizeResponse(current, workflowId, result, key) {
   if (!result.grant) return result;
   const { grant } = result;
-  grant.signature = await sign("mesh-blob-v1", key, workflowId, grant);
+  const grantKey = typeof key === "string" ? key : key?.grantKey;
+  grant.signature = await sign("mesh-blob-v1", grantKey, workflowId, grant);
   const t = lookup(current(), grant.id, Date.now());
   check(
     t.status === (grant.operation === "blob.put" ? "offered" : "claimed"),
