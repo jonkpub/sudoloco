@@ -10,6 +10,10 @@ uid=$(cat owner)
 export SUDOLOCO_DATA_DIR="$base/private" SUDOLOCO_SOCKET="$base/pam.sock" SUDOLOCO_AGENT_SOCKET="$base/agent.sock"
 export SUDOLOCO_GUI_CONFIRM=1 SUDOLOCO_GUI_DIR="$base/gui" SUDOLOCO_AGENT_UID="$uid"
 export SUDOLOCO_RP_ID="$(cat domain)" SUDOLOCO_WORKER_URL="$(cat worker)" SUDOLOCO_HOSTNAME="$(hostname -s)"
+if [[ -f $base/host-token && ! -L $base/host-token ]]; then
+  token=$(tr -d '\n' <"$base/host-token")
+  [[ -n $token ]] && export SUDOLOCO_HOST_TOKEN="$token"
+fi
 case "$1" in
   serve)
     if [[ ! -f private/state.json ]]; then

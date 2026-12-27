@@ -28,9 +28,9 @@ clang -Wall -Wextra -Werror scripts/test-mac-pam.c -lpam -o "$build-mac/check-pa
 ## Quit & Reopen Persistence (`Host.swift`)
 
 - Granting Screen Recording triggers **Quit & Reopen** via LaunchServices without shell env vars. `Host.swift:10-28` persists `SUDOLOCO_PROFILE` in `UserDefaults` (`lastProfileDir`) and reads optional tokens from `~/.config/sudoloco/hub-secrets.env`.
-- **Footgun (`Host.swift:10-16`):** `SUDOLOCO_PROFILE` currently writes `lastProfileDir` *before* checking `testFlags` (`--self-test`, `--test-menu`, `--headless`). Check `testFlags` first when modifying `Host.swift` so tests never pollute user defaults.
+- **Test isolation (`Host.swift`):** `--self-test`, `--test-menu`, and `--headless` skip persisting `SUDOLOCO_PROFILE` to `UserDefaults` so disposable test profiles cannot overwrite the desktop user's saved preference.
 
 ## Experimental System PAM Cautions (`install-system.sh`, `pam_sudoloco.m`, `system-host`)
 
 - Never edit `/etc/pam.d/sudo*` or test `install-system.sh` outside a disposable Mac with a root recovery shell.
-- Known unfixed bugs tracked in `docs/IMPROVEMENTS.md`: `Resources/System/install-system.sh` resolves `app=../SudoLoco.app` (`install-system.sh:20`) to a nonexistent path; `scripts/package-mac.sh:21` signs `$bundle/System/pam_sudoloco.so` but omits `$app/Contents/Resources/System/pam_sudoloco.so`; `system-host` omits `SUDOLOCO_GUI_CONFIRM=1` and `SUDOLOCO_HOST_TOKEN`; `main.swift:934` polls the wrong `pending_pair.json` directory in system mode.
+- System install now resolves both sibling and bundled `SudoLoco.app` layouts, waits for `pam.sock`, and supports upgrade/reinstall while preserving private state. `system-host` exports `SUDOLOCO_GUI_CONFIRM=1`, `SUDOLOCO_GUI_DIR`, and loads `SUDOLOCO_HOST_TOKEN` from a root-readable token file. Live PAM policy and notarization remain unverified on CI.

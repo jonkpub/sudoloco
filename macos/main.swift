@@ -1298,7 +1298,7 @@ if args.count == 3 && args[1] == "--input" {
   }
   dispatchMain()
 }
-if args.count > 1 && ["--window", "--capture"].contains(args[1]) {
+if args.count > 1 && ["--window", "--windows", "--capture"].contains(args[1]) {
   Task {
     do {
       try await Focus.execute(args)
@@ -1315,7 +1315,7 @@ if args.contains("--self-test") {
   precondition(!Banners.classify(["AXUnknown"]))
   // Verify every rotating styled QR emblem decodes cleanly via CoreImage CIDetector.
   let samplePayload =
-    "https://sudoloco-hub.newbpwn.workers.dev/#/pair?node=d933261cbedc0123456789abcdef0123456789abcdef0123456789abcdef0123&pub=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&rp=sudoloco-hub.newbpwn.workers.dev"
+    "https://phone.example.org/#/pair?node=d933261cbedc0123456789abcdef0123456789abcdef0123456789abcdef0123&pub=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&rp=phone.example.org"
   let qrDetector = CIDetector(
     ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])!
   for idx in 0..<4 {

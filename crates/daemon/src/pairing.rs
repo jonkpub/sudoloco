@@ -11,8 +11,8 @@
 use std::io::{BufRead, BufReader, Write};
 
 use anyhow::{Context as _, anyhow};
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use sudoloco_protocol::pairing_fingerprint;
@@ -81,17 +81,14 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
             }
             #[cfg(not(target_os = "macos"))]
             {
-                return Err(_tty_err).context("opening controlling terminal for pairing confirmation");
+                return Err(_tty_err)
+                    .context("opening controlling terminal for pairing confirmation");
             }
         }
     };
 
     writeln!(tty, "\n=== sudoloco pairing confirmation required ===")?;
-    writeln!(
-        tty,
-        "peer NodeID              : {}",
-        candidate.peer_node_id
-    )?;
+    writeln!(tty, "peer NodeID              : {}", candidate.peer_node_id)?;
     writeln!(
         tty,
         "credential id SHA-256    : {}",
@@ -102,11 +99,7 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
         "credential key SHA-256   : {}",
         candidate.public_key_sha256
     )?;
-    writeln!(
-        tty,
-        "pairing fingerprint      : {}",
-        candidate.fingerprint
-    )?;
+    writeln!(tty, "pairing fingerprint      : {}", candidate.fingerprint)?;
     writeln!(
         tty,
         "Compare the full pairing fingerprint with your independently trusted device client."
@@ -146,73 +139,30 @@ fn configured_agent_uid_from_env(raw: Option<&str>) -> anyhow::Result<Option<u32
     Ok(Some(uid))
 }
 
-#[cfg(target_os = "macos")]
-const fn o_nofollow_flag() -> i32 {
-    0x0100
+#[cfg(unix)]
+fn o_nofollow_flag() -> i32 {
+    libc::O_NOFOLLOW
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "arm",
-        target_arch = "powerpc",
-        target_arch = "powerpc64",
-        target_arch = "m68k"
-    )
-))]
-const fn o_nofollow_flag() -> i32 {
-    0o100000
+#[cfg(unix)]
+fn o_nonblock_flag() -> i32 {
+    libc::O_NONBLOCK
 }
 
-#[cfg(all(
-    target_os = "linux",
-    not(any(
-        target_arch = "arm",
-        target_arch = "powerpc",
-        target_arch = "powerpc64",
-        target_arch = "m68k"
-    ))
-))]
-const fn o_nofollow_flag() -> i32 {
-    0o400000
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
-const fn o_nofollow_flag() -> i32 {
-    0
-}
-
-#[cfg(target_os = "macos")]
-const fn o_nonblock_flag() -> i32 {
-    0x0004
-}
-
-#[cfg(all(
-    target_os = "linux",
-    not(any(
-        target_arch = "mips",
-        target_arch = "mips64",
-        target_arch = "sparc",
-        target_arch = "sparc64"
-    ))
-))]
-const fn o_nonblock_flag() -> i32 {
-    0o4000
-}
-
-#[cfg(all(
-    unix,
-    not(target_os = "macos"),
-    any(
-        not(target_os = "linux"),
-        target_arch = "mips",
-        target_arch = "mips64",
-        target_arch = "sparc",
-        target_arch = "sparc64"
-    )
-))]
-const fn o_nonblock_flag() -> i32 {
-    0
+#[cfg(unix)]
+fn warn_untrusted_decision(err: &anyhow::Error) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static LAST_WARN_MS: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_WARN_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= 1_000 {
+        LAST_WARN_MS.store(now, Ordering::Relaxed);
+        tracing::warn!("ignoring untrusted pending_pair_decision.json: {err:#}");
+    }
 }
 
 #[cfg(unix)]
@@ -283,11 +233,33 @@ fn confirm_pairing_via_gui_file(
     use std::io::Write;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 
-    let gui_dir_existed = std::fs::symlink_metadata(gui_dir).is_ok();
-    std::fs::create_dir_all(gui_dir).context("creating GUI confirmation directory")?;
+    let dedicated = std::env::var("SUDOLOCO_GUI_DIR")
+        .ok()
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .is_some_and(|d| std::path::Path::new(&d) == gui_dir);
+    prepare_gui_dir(gui_dir, dedicated, agent_uid)?;
+    let lock_path = gui_dir.join(".pairing.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .context("opening pairing lock")?;
+    let lock_rc = unsafe {
+        libc::flock(
+            std::os::unix::io::AsRawFd::as_raw_fd(&lock_file),
+            libc::LOCK_EX | libc::LOCK_NB,
+        )
+    };
+    if lock_rc != 0 {
+        anyhow::bail!("pairing confirmation already in progress");
+    }
     let req_path = gui_dir.join("pending_pair.json");
     let dec_path = gui_dir.join("pending_pair_decision.json");
-    let _ = std::fs::remove_file(&req_path);
+    if req_path.exists() {
+        anyhow::bail!("pairing confirmation already in progress");
+    }
     let _ = std::fs::remove_file(&dec_path);
 
     let payload = serde_json::json!({
@@ -310,10 +282,6 @@ fn confirm_pairing_via_gui_file(
         .uid();
     if current_uid == 0 {
         if let Some(uid) = agent_uid.filter(|&uid| uid != 0) {
-            if !gui_dir_existed {
-                let _ = std::os::unix::fs::chown(gui_dir, Some(uid), None);
-                let _ = std::fs::set_permissions(gui_dir, std::fs::Permissions::from_mode(0o700));
-            }
             fchown(&f, Some(uid), None)
                 .context("setting pending_pair.json owner to SUDOLOCO_AGENT_UID")?;
             f.set_permissions(std::fs::Permissions::from_mode(0o640))
@@ -338,7 +306,7 @@ fn confirm_pairing_via_gui_file(
             }
             Ok(None) => {}
             Err(err) => {
-                tracing::warn!("ignoring untrusted pending_pair_decision.json: {err:#}");
+                warn_untrusted_decision(&err);
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -346,7 +314,47 @@ fn confirm_pairing_via_gui_file(
 
     let _ = std::fs::remove_file(&req_path);
     let _ = std::fs::remove_file(&dec_path);
+    drop(lock_file);
     Ok(approved)
+}
+
+#[cfg(unix)]
+fn prepare_gui_dir(
+    gui_dir: &std::path::Path,
+    dedicated: bool,
+    agent_uid: Option<u32>,
+) -> anyhow::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    match std::fs::symlink_metadata(gui_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("GUI confirmation directory must not be a symlink");
+            }
+            if !meta.is_dir() {
+                anyhow::bail!("GUI confirmation path is not a directory");
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(gui_dir).context("creating GUI confirmation directory")?;
+        }
+        Err(err) => return Err(err).context("inspecting GUI confirmation directory"),
+    }
+    let meta =
+        std::fs::symlink_metadata(gui_dir).context("re-inspecting GUI confirmation directory")?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        anyhow::bail!("GUI confirmation directory must be a real directory");
+    }
+    if dedicated && meta.uid() == 0 {
+        // Root-owned and traversable so the agent UID can open handshake files
+        // that are later chowned to that UID. Never apply this to SUDOLOCO_DATA_DIR.
+        std::os::unix::fs::chown(gui_dir, Some(0), None)
+            .context("keeping dedicated GUI directory owned by root")?;
+        std::fs::set_permissions(gui_dir, std::fs::Permissions::from_mode(0o711))
+            .context("setting dedicated GUI directory mode 0711")?;
+        let _ = agent_uid;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -433,8 +441,7 @@ pub fn qr_payload(info: &PairingInfo) -> String {
 
 /// Render the payload as a scannable terminal QR (unicode block glyphs).
 pub fn render_qr(payload: &str) -> anyhow::Result<String> {
-    let code = qrcode::QrCode::new(payload.as_bytes())
-        .map_err(|e| anyhow!("qr encode: {e}"))?;
+    let code = qrcode::QrCode::new(payload.as_bytes()).map_err(|e| anyhow!("qr encode: {e}"))?;
     let text = code
         .render::<char>()
         .quiet_zone(true)
@@ -453,16 +460,18 @@ pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()
         std::fs::create_dir_all(parent)?;
     }
     let bytes = card::png(payload)?;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
-        .open(path)?.write_all(&bytes)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(&bytes)?;
     Ok(())
 }
 
 /// Structured JSON output for `loco qr --json`.
-pub fn qr_output_json(
-    info: &PairingInfo,
-    png_path: Option<&std::path::Path>,
-) -> serde_json::Value {
+pub fn qr_output_json(info: &PairingInfo, png_path: Option<&std::path::Path>) -> serde_json::Value {
     serde_json::json!({
         "host_id": info.host_id,
         "hostname": info.hostname,
@@ -488,7 +497,9 @@ pub fn format_pairing_output(info: &PairingInfo) -> String {
     ));
     out.push_str(&format!(
         "worker_url      : {}\n",
-        info.worker_url.clone().unwrap_or_else(|| "(not configured)".into())
+        info.worker_url
+            .clone()
+            .unwrap_or_else(|| "(not configured)".into())
     ));
     out.push_str(&format!("iroh_node_id    : {}\n", info.iroh_node_id));
     out.push_str(&format!("host_pubkey_b64 : {}\n", info.host_pubkey_b64));
@@ -564,11 +575,20 @@ mod tests {
         let p = d.join("pending_pair_decision.json");
         std::fs::write(&p, r#"{"fingerprint":"fp","approved":true}"#).unwrap();
         let me = std::fs::metadata(&p).unwrap().uid();
-        assert_eq!(read_verified_pair_decision(&p, &[me], "fp").unwrap(), Some(true));
-        assert_eq!(read_verified_pair_decision(&p, &[me], "other").unwrap(), None);
+        assert_eq!(
+            read_verified_pair_decision(&p, &[me], "fp").unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            read_verified_pair_decision(&p, &[me], "other").unwrap(),
+            None
+        );
         assert!(read_verified_pair_decision(&p, &[me.wrapping_add(1)], "fp").is_err());
         std::fs::write(&p, r#"{"fingerprint":"fp","approved":false}"#).unwrap();
-        assert_eq!(read_verified_pair_decision(&p, &[me], "fp").unwrap(), Some(false));
+        assert_eq!(
+            read_verified_pair_decision(&p, &[me], "fp").unwrap(),
+            Some(false)
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -597,8 +617,13 @@ mod tests {
             resolve_gui_dir_from_env(Some(""), Some("/d")).unwrap(),
             std::path::PathBuf::from("/d")
         );
+        // Falling back to the data dir is allowed for locating handshake files,
+        // but confirm_pairing_via_gui_file never chowns that directory.
         assert!(resolve_gui_dir_from_env(None, None).is_none());
-        assert_eq!(configured_agent_uid_from_env(Some("1000")).unwrap(), Some(1000));
+        assert_eq!(
+            configured_agent_uid_from_env(Some("1000")).unwrap(),
+            Some(1000)
+        );
         assert_eq!(configured_agent_uid_from_env(Some("")).unwrap(), None);
         assert!(configured_agent_uid_from_env(Some("bob")).is_err());
     }
@@ -633,10 +658,26 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         });
-        let ok = confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_secs(5))
-            .unwrap();
+        let ok =
+            confirm_pairing_via_gui_file(&c, &d, None, std::time::Duration::from_secs(5)).unwrap();
         t.join().unwrap();
         assert!(ok);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gui_dir_symlink_is_rejected() {
+        let d = gui_tmp("dirsym");
+        let real = d.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = d.join("gui");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let c = pairing_confirmation(&"ab".repeat(32), "cred-1", &[4u8; 64]);
+        let err =
+            confirm_pairing_via_gui_file(&c, &link, None, std::time::Duration::from_millis(50))
+                .unwrap_err();
+        assert!(err.to_string().contains("symlink") || err.to_string().contains("real directory"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

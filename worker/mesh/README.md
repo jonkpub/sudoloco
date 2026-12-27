@@ -11,11 +11,8 @@ See [Activity on iPhone](../../docs/TASKS-PWA.md), [passkey & agent request gate
 > [!CAUTION]
 > Before exposing or relying on any Wave 1–7 `/v1/*` control-plane route beyond the core 🟢 SHA-256 / passkey / transfer preview, fix these verified defects (all tracked in [`docs/IMPROVEMENTS.md`](../../docs/IMPROVEMENTS.md)):
 >
-> 1. **Critical attestation trust bypass & TOCTOU nonce replay ([`src/index.mjs#L340-L398`](src/index.mjs#L340-L398), [`#L1110-L1113`](src/index.mjs#L1110-L1113)):** `NodeRegistryDO.attest` reads `trustedHardwareKeyHex` / `hardwareKeyHex` / `hardwarePublicKey` and `approvedMeasurements` / `measurements` from the **untrusted request body** *before* falling back to server `MESH_HARDWARE_KEYS` config, allowing a caller to self-supply trusted keys and measurements. In addition, `nodeAuthenticated()` accepts any `actor !== null` (including `reviewer` tokens), challenge consumption spans an `await` (TOCTOU replay window), and `SELECT nonce FROM attest_nonces` loads unbounded history into memory.
-> 2. **Missing `await` breaks `/v1/nodes/:node/attest-challenge` in real `workerd` ([`src/index.mjs#L1169`](src/index.mjs#L1169)):** `registry(env).attestChallenge(node, body)` omits `await`. In real Cloudflare Durable Object RPC, every method call returns a Promise, causing `POST /v1/nodes/:node/attest-challenge` to fail with `503 Coordinator unavailable`.
-> 3. **Enrolled Ed25519 nodes are locked out of task execution and transfers ([`src/index.mjs#L850-L875`](src/index.mjs#L850-L875), [`#L1208-L1225`](src/index.mjs#L1208-L1225)):** `POST /v1/workflows` admits Ed25519-enrolled nodes via `eligibleEnrolled()`, **but** `/v1/nodes/:node/{claim,complete,cancel-ack}` and `/v1/nodes/:node/transfer/*` authenticate only against static `MESH_NODES` bearer tokens and sign/verify grants with `nodes(this.env)[node]`.
-> 4. **Pure-Node synchronous DO mocks mask `workerd` failures:** [`test/router-integration.test.mjs`](test/router-integration.test.mjs) returns live JS class instances directly from `env.REGISTRY.getByName()` without async RPC boundaries, which masked the missing `await` at `src/index.mjs:1169`. Only [`test/worker.test.mjs`](test/worker.test.mjs) (which invokes [`test/passkeys.mjs`](test/passkeys.mjs) and [`test/transfers.mjs`](test/transfers.mjs)) and [`test/machine-grant.test.mjs`](test/machine-grant.test.mjs) exercise real `workerd` / Miniflare.
-> 5. **Unwired Wave 2–4 enforcement libraries:** [`src/policy.mjs`](src/policy.mjs), [`src/relay.mjs`](src/relay.mjs), [`src/streams.mjs`](src/streams.mjs), [`src/checkpoints.mjs`](src/checkpoints.mjs), and [`src/speculative.mjs`](src/speculative.mjs) are unit-tested only and never imported by [`src/index.mjs`](src/index.mjs) (`governance.mjs` uses `policy.mjs` solely during bundle validation). [`src/budgets.mjs`](src/budgets.mjs) and [`src/governance.mjs`](src/governance.mjs) store/return records via HTTP routes, but neither enforces spend limits or policy bundles during task dispatch or execution.
+> 1. **Pure-Node synchronous DO mocks mask `workerd` failures:** [`test/router-integration.test.mjs`](test/router-integration.test.mjs) returns live JS class instances directly from `env.REGISTRY.getByName()` without async RPC boundaries. Route and DO RPC changes still need real `workerd` coverage ([`test/worker.test.mjs`](test/worker.test.mjs), [`test/enrolled-workerd.test.mjs`](test/enrolled-workerd.test.mjs), [`test/machine-grant.test.mjs`](test/machine-grant.test.mjs)).
+> 2. **Unwired Wave 2–4 enforcement libraries:** [`src/policy.mjs`](src/policy.mjs), [`src/relay.mjs`](src/relay.mjs), [`src/streams.mjs`](src/streams.mjs), [`src/checkpoints.mjs`](src/checkpoints.mjs), and [`src/speculative.mjs`](src/speculative.mjs) are unit-tested only and never imported by [`src/index.mjs`](src/index.mjs) (`governance.mjs` uses `policy.mjs` solely during bundle validation). [`src/budgets.mjs`](src/budgets.mjs) and [`src/governance.mjs`](src/governance.mjs) store/return records via HTTP routes, but neither enforces spend limits or policy bundles during task dispatch or execution.
 
 ## Architecture (Built Today)
 
@@ -34,7 +31,7 @@ npm test
 ```
 
 `npm test` runs `node --test test/*.test.mjs` (CI job `mesh-worker`; not currently included in `scripts/verify.sh`):
-- **Real `workerd` / Miniflare suites:** [`test/worker.test.mjs`](test/worker.test.mjs) (starts local `workerd` with throwaway keys, SQLite state, and two auxiliary Executor Workers, plus [`test/passkeys.mjs`](test/passkeys.mjs) and [`test/transfers.mjs`](test/transfers.mjs)) and [`test/machine-grant.test.mjs`](test/machine-grant.test.mjs) (Miniflare + synthetic over-sharing guest; set `REAL_GUEST=1` locally after building `volumes/` for a real Unkernel guest).
+- **Real `workerd` / Miniflare suites:** [`test/worker.test.mjs`](test/worker.test.mjs) (starts local `workerd` with throwaway keys, SQLite state, and two auxiliary Executor Workers, plus [`test/passkeys.mjs`](test/passkeys.mjs) and [`test/transfers.mjs`](test/transfers.mjs)), [`test/enrolled-workerd.test.mjs`](test/enrolled-workerd.test.mjs) (Ed25519 enroll → claim → complete → transfer), and [`test/machine-grant.test.mjs`](test/machine-grant.test.mjs) (Miniflare + synthetic over-sharing guest; set `REAL_GUEST=1` locally after building `volumes/` for a real Unkernel guest).
 - **Pure-Node unit & sync-DO mock suites:** `router-integration.test.mjs`, `nodes.test.mjs`, `attestation.test.mjs`, `budgets.test.mjs`, `governance.test.mjs`, `policy.test.mjs`, `checkpoints.test.mjs`, `speculative.test.mjs`, `streams.test.mjs`, `relay.test.mjs`, `history.test.mjs`, `planner.test.mjs`, `device.test.mjs`, `agents.test.mjs`, `dispatch-clock.test.mjs`, `handover.test.mjs`, `browser-workspace.test.mjs`, `display.test.mjs`, `desktop-mux.test.mjs`. No test calls a remote cloud provider.
 
 ### Staging a Local Multi-Worker Instance
@@ -52,6 +49,21 @@ cd "$ROOT/session"
 
 To include pull nodes, run `node --env-file=/private/path/mesh.env stage.mjs ...`. Put static PWA and browser guest files under the generated `assets/` directory before serving (static assets are separate from `/v1/*`). Without auxiliary services, `npm run dev` reads a local `.dev.vars` containing `MESH_OWNER`, `MESH_NODES` (at least `{}`), and optionally `MESH_REVIEWER`. Keep the dev server bound to loopback (`127.0.0.1`): Wrangler's local explorer has privileged access and must never be published or proxied.
 
+### Hardware attestation (`MESH_HARDWARE_KEYS`)
+
+Attestation trust anchors are Worker secrets/vars, never request fields. Set `MESH_HARDWARE_KEYS` to a JSON object keyed by node ID:
+
+```json
+{
+  "laptop": {
+    "trustedHardwareKeyHex": "<64 lowercase hex chars of the raw Ed25519 public key>",
+    "approvedMeasurements": ["sha256:<64 hex chars>"]
+  }
+}
+```
+
+Both `trustedHardwareKeyHex` and a non-empty `approvedMeasurements` array are required. A shorthand string value (`{ "laptop": "<hex key>" }`) is rejected with HTTP `503` because measurements would be missing. After this pin, quotes signed by caller-supplied keys fail closed. Previously stored attestation rows remain readable; new attestations need the object form above.
+
 ## Request Contract
 
 Use `Authorization: Bearer <credential>` (or `Authorization: Passkey <session>` on passkey-enabled review routes — see [`PASSKEYS.md`](PASSKEYS.md)) and `Content-Type: application/json` on writes (`64 KiB` body cap). Credentials must be distinct. There is no cross-origin access or cookie authentication. Reviewers can see the entire preview workspace, including test inputs, comments, and history.
@@ -67,11 +79,11 @@ Use `Authorization: Bearer <credential>` (or `Authorization: Passkey <session>` 
 | `GET /v1/nodes` | Owner or reviewer | Configured, service, and enrolled nodes with `lastSeen` and `status` |
 | `POST /v1/workflows/:id/tasks/:task/:action` | Owner or reviewer | `{ revision }` for `approve`, `deny`, `cancel`; `{ revision, comment }` (+ optional replacement `input` by owner before start) for `comment` |
 | `POST /v1/workflows/:id/cancel` | Owner or reviewer | Cancel all outstanding tasks and active transfers with `{ revision }` |
-| `POST /v1/nodes/:node/claim` | Matching static pull node | `{ workflowId }` -> `{ task: null }` or `{ workflowId, task, grant }` |
-| `POST /v1/nodes/:node/complete` | Matching static pull node | `{ workflowId, grant, ok: true, output }` or `{ workflowId, grant, ok: false }` |
-| `POST /v1/nodes/:node/cancel-ack` | Matching static pull node | Record worker cancellation acknowledgement (`{ workflowId, taskId, detail? }`) |
+| `POST /v1/nodes/:node/claim` | Matching static pull node or enrolled Ed25519 node | `{ workflowId }` -> `{ task: null }` or `{ workflowId, task, grant }` |
+| `POST /v1/nodes/:node/complete` | Matching static pull node or enrolled Ed25519 node | `{ workflowId, grant, ok: true, output }` or `{ workflowId, grant, ok: false }` |
+| `POST /v1/nodes/:node/cancel-ack` | Matching static pull node or enrolled Ed25519 node | Record worker cancellation acknowledgement (`{ workflowId, taskId, detail? }`) |
 | `POST /v1/workflows/:id/transfers` (+ `/:transferId/{approve,deny,revoke}`) | Owner / reviewer | Request, approve, deny, or revoke a one-use fixture transfer (see below) |
-| `POST /v1/nodes/:node/transfer/{offer,upload,claim,receipt}` | Matching static pull node | Source upload / destination claim & receipt for approved fixture transfer |
+| `POST /v1/nodes/:node/transfer/{offer,upload,claim,receipt}` | Matching static pull node or enrolled Ed25519 node | Source upload / destination claim & receipt for approved fixture transfer |
 | `POST /v1/agent/request` | Enrolled Ed25519 agent | Submit a signed single-task SHA-256 request requiring fresh passkey approval (see [`PASSKEYS.md`](PASSKEYS.md)) |
 | `POST /v1/passkeys/{invite,device-invite,revoke,enroll,challenge,login,logout,remove,machine,machine-control}` | Owner / browser / Passkey session | Passkey enrollment, review assertions, and Unkernel machine ticket issuance (see [`PASSKEYS.md`](PASSKEYS.md) & [`MACHINE_ACCESS.md`](MACHINE_ACCESS.md)) |
 
@@ -80,10 +92,10 @@ Use `Authorization: Bearer <credential>` (or `Authorization: Passkey <session>` 
 | Endpoint | Caller | Current Reality / Caveats |
 | :--- | :--- | :--- |
 | `POST /v1/nodes/invite`, `POST /v1/nodes/revoke` (`:node/revoke`) | Owner | Create/revoke Ed25519 node enrollment invites (`nodes.mjs`) |
-| `POST /v1/nodes/enroll`, `POST /v1/nodes/:node/checkin` | Enrolling / enrolled Ed25519 node | Ed25519 enrollment and signed check-in (`nodes.mjs`); **cannot** authenticate to `/claim`, `/complete`, `/cancel-ack`, or `/transfer/*` yet (`src/index.mjs:850-875,1208-1225`) |
+| `POST /v1/nodes/enroll`, `POST /v1/nodes/:node/checkin` | Enrolling / enrolled Ed25519 node | Ed25519 enrollment and signed check-in (`nodes.mjs`). Enrolled nodes authenticate later pull/transfer/attest calls with `X-Sudoloco-Node-Auth` over HTTPS (loopback HTTP allowed). |
 | `POST /v1/nodes/select` | Owner or reviewer | Eligibility filter (`selectEligibleNode`); also invoked when `task.select` + `node: "auto"` is supplied in `POST /v1/workflows` |
-| `POST /v1/nodes/:node/attest-challenge` | Static node or owner/reviewer | **Broken in `workerd`:** missing `await` at `src/index.mjs:1169` |
-| `POST /v1/nodes/:node/attest` | Static node or owner/reviewer | **Critical bypass:** reads `trustedHardwareKeyHex` & `approvedMeasurements` from request body before `MESH_HARDWARE_KEYS` (`src/index.mjs:364-377`), accepts `reviewer`, TOCTOU nonce race |
+| `POST /v1/nodes/:node/attest-challenge` | Owner, matching static node, or enrolled Ed25519 node | Issues a single-use challenge. Reviewer tokens are rejected. |
+| `POST /v1/nodes/:node/attest` | Owner, matching static node, or enrolled Ed25519 node | Verifies a hardware quote against server `MESH_HARDWARE_KEYS` only. Request-body trust anchors are ignored. |
 | `GET /v1/mesh/topology`, `POST /v1/mesh/links`, `POST /v1/mesh/links/:linkId/revoke` | Owner / reviewer (`GET`), Owner (`POST`) | Topology link registry persisted in `NodeRegistryDO` (`topology_links`); advisory metadata only |
 | `GET /v1/policy/bundles`, `POST /v1/policy/bundles` | Owner / reviewer (`GET`), Owner (`POST`) | Verifies and stores signed policy bundles (`governance.mjs`), **not enforced** on task dispatch |
 | `GET /v1/workflows/:id/budget`, `POST /v1/workflows/:id/budget/approve` | Owner or reviewer | Reads/updates per-workflow budget ledger (`budgets.mjs`), **not enforced** on task dispatch |

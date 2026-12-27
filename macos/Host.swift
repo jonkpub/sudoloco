@@ -7,12 +7,15 @@ let dir = Bundle.main.executableURL!.deletingLastPathComponent()
 let service = "/Library/PrivilegedHelperTools/dev.sudoloco.host"
 let systemDir = "/private/var/db/sudoloco"
 let overrideDir: String? = {
+  let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
+  let testing = CommandLine.arguments.contains(where: { testFlags.contains($0) })
   if let envDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"], !envDir.isEmpty {
-    UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
+    if !testing {
+      UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
+    }
     return envDir
   }
-  let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
-  if CommandLine.arguments.contains(where: { testFlags.contains($0) }) {
+  if testing {
     return nil
   }
   if let saved = UserDefaults.standard.string(forKey: "lastProfileDir"), !saved.isEmpty {

@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{bail, Context as _};
-use base64::engine::general_purpose::STANDARD as B64;
+use anyhow::{Context as _, bail};
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use sudoloco_protocol::{AgentIpcMessage, ScreenshotMode, WindowContext};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 use crate::screenshot::{self, CaptureDecision};
 use crate::shell::ShellManager;
 use crate::stream::{self, StreamManager};
-use crate::{deadbolt, log_info, log_warn, AgentState};
+use crate::{AgentState, deadbolt, log_info, log_warn};
 
 /// Default socket owned by the root daemon.
 pub const DEFAULT_SOCKET_PATH: &str = "/run/sudoloco/agent.sock";
@@ -90,10 +90,7 @@ pub async fn write_frame<W: AsyncWriteExt + Unpin>(
     msg: &AgentIpcMessage,
 ) -> anyhow::Result<()> {
     let frame = encode_frame(msg)?;
-    writer
-        .write_all(&frame)
-        .await
-        .context("write IPC frame")?;
+    writer.write_all(&frame).await.context("write IPC frame")?;
     writer.flush().await.context("flush IPC frame")?;
     Ok(())
 }
@@ -112,7 +109,10 @@ pub async fn read_frame<R: AsyncReadExt + Unpin>(
         bail!("refusing IPC frame of {len} bytes");
     }
     let mut body = vec![0u8; len as usize];
-    reader.read_exact(&mut body).await.context("read IPC frame body")?;
+    reader
+        .read_exact(&mut body)
+        .await
+        .context("read IPC frame body")?;
     serde_json::from_slice(&body).context("decode AgentIpcMessage")
 }
 
@@ -132,7 +132,9 @@ pub async fn run_session_loop(
         log_info("connected to loco over agent.sock");
         out_rx = run_session(&state, &out_tx, out_rx, stream).await;
         #[cfg(target_os = "macos")]
-        { state.rules.write().await.forward_enabled = false; }
+        {
+            state.rules.write().await.forward_enabled = false;
+        }
         log_warn("agent.sock session ended; reconnecting");
     }
 }
@@ -293,20 +295,30 @@ async fn dispatch(
 ) -> anyhow::Result<()> {
     // The preview service accepts only alerts and on-demand active-window viewing.
     if std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() == Ok("1")
-        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_) | AgentIpcMessage::StreamStop
-            | AgentIpcMessage::StreamStart { mode: sudoloco_protocol::StreamMode::ActiveWindow, .. })
+        && !matches!(
+            &msg,
+            AgentIpcMessage::RulesUpdated(_)
+                | AgentIpcMessage::StreamStop
+                | AgentIpcMessage::StreamStart {
+                    mode: sudoloco_protocol::StreamMode::ActiveWindow,
+                    ..
+                }
+        )
     {
         return Ok(());
     }
     if std::env::var("SUDOLOCO_NOTIFICATIONS_ONLY").as_deref() == Ok("1")
-        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_)) {
+        && !matches!(&msg, AgentIpcMessage::RulesUpdated(_))
+    {
         return Ok(());
     }
     match msg {
         AgentIpcMessage::RulesUpdated(rules) => {
             log_info("rules updated by loco");
             #[cfg(target_os = "macos")]
-            if state.rules().await != rules { stream_manager.stop(); }
+            if state.rules().await != rules {
+                stream_manager.stop();
+            }
             state.set_rules(rules).await;
         }
         AgentIpcMessage::ContextRequest {
@@ -318,8 +330,7 @@ async fn dispatch(
             let state = Arc::clone(state);
             let out_tx = out_tx.clone();
             tokio::spawn(async move {
-                handle_context_request(state, out_tx, request_id, screenshot_mode, blocklist)
-                    .await;
+                handle_context_request(state, out_tx, request_id, screenshot_mode, blocklist).await;
             });
         }
         AgentIpcMessage::StreamStart {
@@ -333,24 +344,24 @@ async fn dispatch(
             // disconnect.
             let rules = state.rules().await;
             #[cfg(target_os = "macos")]
-            if rules.screenshot_mode == ScreenshotMode::Off ||
-                (rules.screenshot_mode == ScreenshotMode::ActiveWindow &&
-                 mode == sudoloco_protocol::StreamMode::FullDisplay) {
+            if rules.screenshot_mode == ScreenshotMode::Off
+                || (rules.screenshot_mode == ScreenshotMode::ActiveWindow
+                    && mode == sudoloco_protocol::StreamMode::FullDisplay)
+            {
                 stream_manager.stop();
                 let _ = out_tx.send(stream::blocked_stream_message()).await;
                 return Ok(());
             }
-            let cfg = stream::EffectiveConfig::resolve(
-                mode,
-                max_fps,
-                max_width,
-                &blocklist,
-                &rules,
-            );
+            let cfg =
+                stream::EffectiveConfig::resolve(mode, max_fps, max_width, &blocklist, &rules);
             let replacing = stream_manager.is_running();
             log_info(&format!(
                 "live peek stream start ({}): mode {:?}, {} fps, max width {}",
-                if replacing { "replacing the active stream" } else { "new" },
+                if replacing {
+                    "replacing the active stream"
+                } else {
+                    "new"
+                },
                 cfg.mode,
                 cfg.fps,
                 cfg.max_width
@@ -363,28 +374,47 @@ async fn dispatch(
         }
         AgentIpcMessage::StreamInput { event } => {
             #[cfg(target_os = "macos")]
-            if !stream_manager.is_running() { return Ok(()); }
+            if !stream_manager.is_running() {
+                return Ok(());
+            }
             // Input tools can block for their full timeout budget; keep the
             // reader flowing.
             let state = Arc::clone(state);
+            let ticket = state.next_input_ticket();
             tokio::spawn(async move {
-                stream::handle_stream_input(state, event).await;
+                stream::handle_stream_input_ticket(state, event, Some(ticket)).await;
             });
         }
-        AgentIpcMessage::ShellOpen { session_id, cols, rows, command } => {
+        AgentIpcMessage::ShellOpen {
+            session_id,
+            cols,
+            rows,
+            command,
+        } => {
             #[cfg(target_os = "macos")]
             if std::env::var("SUDOLOCO_ALLOW_SHELL").as_deref() != Ok("1") {
-                let _ = out_tx.send(AgentIpcMessage::ShellOutput {
-                    session_id, data_b64: String::new(), exited: Some(126),
-                }).await;
+                let _ = out_tx
+                    .send(AgentIpcMessage::ShellOutput {
+                        session_id,
+                        data_b64: String::new(),
+                        exited: Some(126),
+                    })
+                    .await;
                 return Ok(());
             }
             shell_manager.open(session_id, cols, rows, command, out_tx.clone());
         }
-        AgentIpcMessage::ShellInput { session_id, data_b64 } => {
+        AgentIpcMessage::ShellInput {
+            session_id,
+            data_b64,
+        } => {
             shell_manager.send_input(&session_id, &data_b64).await;
         }
-        AgentIpcMessage::ShellResize { session_id, cols, rows } => {
+        AgentIpcMessage::ShellResize {
+            session_id,
+            cols,
+            rows,
+        } => {
             shell_manager.resize(&session_id, cols, rows);
         }
         AgentIpcMessage::ShellClose { session_id } => {
@@ -436,7 +466,7 @@ pub async fn handle_context_request_with<P, F>(
     blocklist: Vec<String>,
     snapshot_provider: P,
 ) where
-    P: FnOnce() -> F,
+    P: Fn() -> F,
     F: std::future::Future<Output = anyhow::Result<stream::WindowSnapshot>>,
 {
     let rules = state.rules().await;
@@ -447,7 +477,8 @@ pub async fn handle_context_request_with<P, F>(
             stream::WindowSnapshot::default()
         }
     };
-    let decision = screenshot::decide_capture_snapshot(requested, &blocklist, &rules, &snapshot);
+    let mut decision =
+        screenshot::decide_capture_snapshot(requested, &blocklist, &rules, &snapshot);
     if matches!(decision, CaptureDecision::BlockedByPolicy) {
         log_info("context request blocked by screenshot policy");
     }
@@ -457,14 +488,39 @@ pub async fn handle_context_request_with<P, F>(
         snapshot.active.as_ref().and_then(|w| w.workspace.clone()),
         capture,
     );
-    let bytes = match capture.await {
+    let mut bytes = match capture.await {
         Ok(bytes) => bytes,
         Err(err) => {
             log_warn(&format!("screenshot capture failed: {err}"));
             None
         }
     };
-    let response = context_response(request_id, &decision, snapshot.active, bytes);
+    if bytes.is_some() {
+        match snapshot_provider().await {
+            Ok(after) => {
+                let after_decision =
+                    screenshot::decide_capture_snapshot(requested, &blocklist, &rules, &after);
+                if after_decision != decision {
+                    log_info("context request discarded: window visibility changed during capture");
+                    decision = CaptureDecision::BlockedByPolicy;
+                    bytes = None;
+                }
+            }
+            Err(err) => {
+                log_warn(&format!(
+                    "window snapshot re-check failed after capture: {err}"
+                ));
+                decision = CaptureDecision::BlockedByPolicy;
+                bytes = None;
+            }
+        }
+    }
+    let active = if matches!(decision, CaptureDecision::BlockedByPolicy) {
+        None
+    } else {
+        snapshot.active
+    };
+    let response = context_response(request_id, &decision, active, bytes);
     if out_tx.send(response).await.is_err() {
         log_warn("context response dropped: IPC channel closed");
     }
@@ -515,7 +571,10 @@ mod tests {
 
     #[test]
     fn socket_path_defaults_and_env_override() {
-        assert_eq!(socket_path_from_env(None), PathBuf::from(DEFAULT_SOCKET_PATH));
+        assert_eq!(
+            socket_path_from_env(None),
+            PathBuf::from(DEFAULT_SOCKET_PATH)
+        );
         assert_eq!(
             socket_path_from_env(Some(OsStr::new(""))),
             PathBuf::from(DEFAULT_SOCKET_PATH)
@@ -587,9 +646,7 @@ mod tests {
                 reason: "active_window_blocklist".into(),
             },
             AgentIpcMessage::StreamInput {
-                event: sudoloco_protocol::InputEvent::KeyDown {
-                    key: "a".into(),
-                },
+                event: sudoloco_protocol::InputEvent::KeyDown { key: "a".into() },
             },
         ];
         for msg in messages {
@@ -702,7 +759,10 @@ mod tests {
                 } => {
                     assert!(!blocked_by_policy);
                     assert_eq!(active_window, Some(sample_window()));
-                    assert_eq!(screenshot_bytes_b64.as_deref(), Some(B64.encode(bytes).as_str()));
+                    assert_eq!(
+                        screenshot_bytes_b64.as_deref(),
+                        Some(B64.encode(bytes).as_str())
+                    );
                 }
                 _ => panic!("expected ContextResponse"),
             }
@@ -757,7 +817,10 @@ mod tests {
             "req-overlap".into(),
             ScreenshotMode::ActiveWindow,
             vec![],
-            move || std::future::ready(Ok(snapshot)),
+            {
+                let snapshot = snapshot.clone();
+                move || std::future::ready(Ok(snapshot.clone()))
+            },
         )
         .await;
 
@@ -811,7 +874,10 @@ mod tests {
             "req-full".into(),
             ScreenshotMode::FullDisplay,
             vec![],
-            move || std::future::ready(Ok(snapshot)),
+            {
+                let snapshot = snapshot.clone();
+                move || std::future::ready(Ok(snapshot.clone()))
+            },
         )
         .await;
 

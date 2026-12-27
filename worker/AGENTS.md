@@ -26,7 +26,7 @@ Covers the production control/history Worker (`worker/`, name `sudoloco-hub`) an
 - **CRITICAL TRAP (Sync DO Mocks Mask Async `workerd` Bugs):** Most `worker/mesh/test/*.test.mjs` files (including `router-integration.test.mjs`, `nodes.test.mjs`, `handover.test.mjs`, `dispatch-clock.test.mjs`) stub `cloudflare:workers` with `registerHooks` and call DO methods **synchronously** in pure Node. Real Cloudflare DO RPC calls are ALWAYS async Promises in `workerd`.
   - This exact blind spot let `worker/mesh/src/index.mjs:1169` omit `await` on `registry(env).attestChallenge(...)`, passing pure-Node tests while returning `503` in real `workerd`.
 - **Mandatory rule:** whenever you add or edit a route or DO RPC method in `worker/mesh/src/`, verify it in **real `workerd`** (`worker.test.mjs` / `machine-grant.test.mjs` / `npx wrangler dev --local`), never pure-Node sync mocks alone.
-- **Known active bugs (tracked in `docs/IMPROVEMENTS.md` — do not extend):**
-  - `index.mjs:340-398,1110-1113`: attestation currently trusts `trustedHardwareKeyHex`/`approvedMeasurements` from the request body and has a non-atomic nonce check.
-  - `index.mjs:1208-1225`: `/claim`, `/complete`, and `/relay` check only static `MESH_NODES`, locking out Ed25519-enrolled nodes (`nodes.mjs`).
+- **Known remaining gaps (tracked in `docs/IMPROVEMENTS.md` — do not extend):**
+  - Wave 2–4 enforcement libraries remain unwired on dispatch.
   - `worker/mesh/volumes/index.mjs`: use timing-safe secret comparisons (not `===`) and enforce streaming body caps rather than trusting `Content-Length`.
+- Enrolled Ed25519 nodes authenticate `/claim`, `/complete`, `/cancel-ack`, `/transfer/*`, and attestation with `X-Sudoloco-Node-Auth` (method, path, timestamp, nonce, body digest) over HTTPS. Coordinator grants for enrolled nodes use a server-side HMAC derived from `MESH_OWNER`. Hardware attestation requires `MESH_HARDWARE_KEYS` object entries with both a trusted key and approved measurements.

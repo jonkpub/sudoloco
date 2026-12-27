@@ -129,7 +129,29 @@ struct Focus {
       window: w, display: content.displays.first { $0.displayID == CGMainDisplayID() },
       name: app.applicationName, title: w.title ?? "")
   }
+  static func visibleWindows() async throws -> [[String: Any]] {
+    guard unlocked(), CGPreflightScreenCaptureAccess() else {
+      throw NSError(domain: "SudoLoco", code: 1)
+    }
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      true, onScreenWindowsOnly: true)
+    return content.windows.compactMap { w in
+      guard w.windowLayer == 0, w.isOnScreen, w.frame.width > 1, w.frame.height > 1,
+        let app = w.owningApplication
+      else { return nil }
+      let r = w.frame
+      return [
+        "class_name": app.applicationName, "title": w.title ?? "",
+        "workspace": String(w.windowID),
+        "at": [Int(r.minX), Int(r.minY)], "size": [Int(r.width), Int(r.height)],
+      ]
+    }
+  }
   static func execute(_ args: [String]) async throws {
+    if args[1] == "--windows" {
+      FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: try await visibleWindows()))
+      return
+    }
     guard let f = try await read() else { exit(1) }
     let r = f.window.frame
     if args[1] == "--window" {

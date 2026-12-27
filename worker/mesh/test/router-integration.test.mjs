@@ -12,6 +12,8 @@ import {
 import { registerHooks } from "node:module";
 import { verifyHistoryChain } from "../src/history.mjs";
 import { canonicalBundleJson } from "../src/governance.mjs";
+import { digest } from "../src/crypto.mjs";
+import { enrollStatement, requestStatement } from "../src/nodes.mjs";
 
 if (typeof crypto.subtle.timingSafeEqual !== "function") {
   crypto.subtle.timingSafeEqual = (a, b) => timingSafeEqual(a, b);
@@ -829,4 +831,342 @@ test("router integration: attestation fails closed without server-configured tru
     },
   });
   assert.equal(res.status, 503, await res.clone().text());
+});
+
+function makeNodeKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const endpointId = spki.subarray(spki.length - 32).toString("hex");
+  return {
+    endpointId,
+    signBytes: (msg) => sign(null, Buffer.from(msg), privateKey).toString("hex"),
+  };
+}
+
+async function enrollPullNode(env, ownerKey, nodeId, kp) {
+  const inviteRes = await call(env, "/v1/nodes/invite", {
+    method: "POST",
+    token: ownerKey,
+    body: { nodeId, ttlMs: 60_000, policyTags: ["trusted"] },
+  });
+  assert.equal(inviteRes.status, 201, await inviteRes.clone().text());
+  const { invite } = await inviteRes.json();
+  const now = Date.now();
+  const nonce = randomBytes(16).toString("hex");
+  const inviteHash = await digest(invite);
+  const enrollRes = await call(env, "/v1/nodes/enroll", {
+    method: "POST",
+    body: {
+      invite,
+      nodeId,
+      endpointId: kp.endpointId,
+      timestamp: now,
+      nonce,
+      signature: kp.signBytes(
+        enrollStatement(origin, nodeId, kp.endpointId, inviteHash, now, nonce),
+      ),
+      locality: "lab",
+      costTier: 1,
+      resources: {
+        cpuCores: 2,
+        memoryMb: 4096,
+        operations: ["sha256"],
+        ttlMs: 60_000,
+      },
+    },
+  });
+  assert.equal(enrollRes.status, 201, await enrollRes.clone().text());
+}
+
+async function signedNodeCall(env, path, nodeId, kp, body) {
+  const raw = JSON.stringify(body);
+  const timestamp = Date.now();
+  const nonce = randomBytes(16).toString("hex");
+  const bodyDigest = await digest(raw);
+  const header =
+    `${timestamp}.${nonce}.` +
+    kp.signBytes(
+      requestStatement(
+        origin,
+        nodeId,
+        kp.endpointId,
+        "POST",
+        path,
+        timestamp,
+        nonce,
+        bodyDigest,
+      ),
+    );
+  return worker.fetch(
+    new Request(origin + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Sudoloco-Node-Auth": header,
+      },
+      body: raw,
+    }),
+    env,
+  );
+}
+
+test("router integration: enrolled Ed25519 node claims, completes, attests, and transfers", async (t) => {
+  const source = makeNodeKey();
+  const dest = makeNodeKey();
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const trustedHardwareKeyHex = spki.subarray(spki.length - 32).toString("hex");
+  const measurement = "sha256:" + "e".repeat(64);
+  const { env, ownerKey } = createEnv(t, {
+    MESH_HARDWARE_KEYS: JSON.stringify({
+      "enroll-src": {
+        trustedHardwareKeyHex,
+        approvedMeasurements: [measurement],
+      },
+    }),
+  });
+  await enrollPullNode(env, ownerKey, "enroll-src", source);
+  await enrollPullNode(env, ownerKey, "enroll-dst", dest);
+
+  const created = await call(env, "/v1/workflows", {
+    method: "POST",
+    token: ownerKey,
+    body: {
+      objective: "Enrolled node hash",
+      agent: "planner",
+      tasks: [
+        {
+          id: "src",
+          title: "Hash on enrolled source",
+          node: "enroll-src",
+          operation: "sha256",
+          input: "hello-enrolled",
+          approval: true,
+        },
+      ],
+    },
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  let workflow = await created.json();
+  const approved = await call(
+    env,
+    `/v1/workflows/${workflow.id}/tasks/src/approve`,
+    {
+      method: "POST",
+      token: ownerKey,
+      body: { revision: workflow.revision },
+    },
+  );
+  assert.equal(approved.status, 200, await approved.clone().text());
+  workflow = await approved.json();
+
+  const claimRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/claim",
+    "enroll-src",
+    source,
+    { workflowId: workflow.id },
+  );
+  assert.equal(claimRes.status, 200, await claimRes.clone().text());
+  const claimed = await claimRes.json();
+  assert.equal(claimed.task.id, "src");
+  assert.equal(typeof claimed.grant.signature, "string");
+  assert.equal(claimed.grant.signature.length, 64);
+
+  const output = await digest("hello-enrolled");
+  const completeRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/complete",
+    "enroll-src",
+    source,
+    { workflowId: workflow.id, grant: claimed.grant, ok: true, output },
+  );
+  assert.equal(completeRes.status, 200, await completeRes.clone().text());
+  workflow = await (
+    await call(env, `/v1/workflows/${workflow.id}`, { token: ownerKey })
+  ).json();
+  assert.equal(workflow.tasks[0].status, "completed");
+
+  const challengeRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/attest-challenge",
+    "enroll-src",
+    source,
+    {},
+  );
+  assert.equal(challengeRes.status, 200, await challengeRes.clone().text());
+  const challenge = await challengeRes.json();
+  const quote = {
+    nodeId: "enroll-src",
+    challengeNonce: challenge.challengeNonce,
+    measurement,
+    hardwareModel: "TPM",
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 30_000,
+  };
+  const attestSig = sign(
+    null,
+    Buffer.from(
+      JSON.stringify([
+        "sudoloco-attest-v1",
+        quote.nodeId,
+        quote.challengeNonce,
+        quote.measurement,
+        quote.hardwareModel,
+        quote.issuedAt,
+        quote.expiresAt,
+      ]),
+    ),
+    privateKey,
+  ).toString("hex");
+  const attestRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/attest",
+    "enroll-src",
+    source,
+    { quote, signature: attestSig },
+  );
+  assert.equal(attestRes.status, 200, await attestRes.clone().text());
+
+  const transferReq = await call(env, `/v1/workflows/${workflow.id}/transfers`, {
+    method: "POST",
+    token: ownerKey,
+    body: {
+      revision: workflow.revision,
+      taskId: "src",
+      source: "enroll-src",
+      destination: "enroll-dst",
+      sha256: output,
+      bytes: Buffer.byteLength("hello-enrolled"),
+    },
+  });
+  assert.equal(transferReq.status, 200, await transferReq.clone().text());
+  const requested = await transferReq.json();
+  const approvedXfer = await call(
+    env,
+    `/v1/workflows/${workflow.id}/transfers/${requested.transfer.id}/approve`,
+    {
+      method: "POST",
+      token: ownerKey,
+      body: { revision: requested.revision },
+    },
+  );
+  assert.equal(approvedXfer.status, 200, await approvedXfer.clone().text());
+
+  const offerRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/transfer/offer",
+    "enroll-src",
+    source,
+    { workflowId: workflow.id, transferId: requested.transfer.id },
+  );
+  assert.equal(offerRes.status, 200, await offerRes.clone().text());
+  const offered = await offerRes.json();
+  const uploadProof = source.signBytes(
+    Buffer.from(
+      JSON.stringify([
+        "mesh-upload-v1",
+        workflow.id,
+        offered.grant.id,
+        offered.grant.taskId,
+        offered.grant.source,
+        offered.grant.destination,
+        offered.grant.sha256,
+        offered.grant.bytes,
+        offered.grant.nonce,
+        offered.grant.expiresAt,
+        offered.grant.operation,
+      ]),
+    ),
+  );
+  const payload = Buffer.from("hello-enrolled").toString("base64");
+  const uploadRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-src/transfer/upload",
+    "enroll-src",
+    source,
+    {
+      workflowId: workflow.id,
+      transferId: requested.transfer.id,
+      grant: offered.grant,
+      signature: uploadProof,
+      data: payload,
+    },
+  );
+  assert.equal(uploadRes.status, 200, await uploadRes.clone().text());
+
+  const claimXfer = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-dst/transfer/claim",
+    "enroll-dst",
+    dest,
+    { workflowId: workflow.id, transferId: requested.transfer.id },
+  );
+  assert.equal(claimXfer.status, 200, await claimXfer.clone().text());
+  const claimedXfer = await claimXfer.json();
+  const receiptProof = dest.signBytes(
+    Buffer.from(
+      JSON.stringify([
+        "mesh-receipt-v1",
+        workflow.id,
+        claimedXfer.grant.id,
+        claimedXfer.grant.taskId,
+        claimedXfer.grant.source,
+        claimedXfer.grant.destination,
+        claimedXfer.grant.sha256,
+        claimedXfer.grant.bytes,
+        claimedXfer.grant.nonce,
+        claimedXfer.grant.expiresAt,
+        claimedXfer.grant.operation,
+      ]),
+    ),
+  );
+  const receiptRes = await signedNodeCall(
+    env,
+    "/v1/nodes/enroll-dst/transfer/receipt",
+    "enroll-dst",
+    dest,
+    {
+      workflowId: workflow.id,
+      transferId: requested.transfer.id,
+      grant: claimedXfer.grant,
+      signature: receiptProof,
+      sha256: output,
+    },
+  );
+  assert.equal(receiptRes.status, 200, await receiptRes.clone().text());
+});
+
+test("router integration: MESH_HARDWARE_KEYS shorthand string is rejected", async (t) => {
+  const { publicKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const { env, pullKey } = createEnv(t, {
+    MESH_HARDWARE_KEYS: JSON.stringify({
+      laptop: spki.subarray(spki.length - 32).toString("hex"),
+    }),
+  });
+  const ch = await (
+    await call(env, "/v1/nodes/laptop/attest-challenge", {
+      method: "POST",
+      token: pullKey,
+      body: {},
+    })
+  ).json();
+  const res = await call(env, "/v1/nodes/laptop/attest", {
+    method: "POST",
+    token: pullKey,
+    body: {
+      quote: {
+        nodeId: "laptop",
+        challengeNonce: ch.challengeNonce,
+        measurement: "sha256:" + "f".repeat(64),
+        hardwareModel: "TPM",
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 30_000,
+      },
+      signature: "00".repeat(64),
+    },
+  });
+  assert.equal(res.status, 503, await res.clone().text());
+  assert.match((await res.json()).error, /shorthand/);
 });

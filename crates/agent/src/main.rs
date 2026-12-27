@@ -33,11 +33,12 @@
 //!    `vault-agent.sock`, invoking the local `deadbolt` CLI with secrets
 //!    passed only over stdin, never in argv.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sudoloco_protocol::{AgentIpcMessage, NotificationRules};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
 
 #[cfg(not(target_os = "macos"))]
 mod dbus_monitor;
@@ -59,13 +60,63 @@ mod stream;
 #[derive(Debug, Default)]
 pub struct AgentState {
     rules: RwLock<NotificationRules>,
+    input_lock: Mutex<()>,
+    pressed_keys: std::sync::Mutex<HashSet<String>>,
+    input_seq: std::sync::atomic::AtomicU64,
+    input_done: std::sync::atomic::AtomicU64,
 }
 
 impl AgentState {
     pub fn new() -> Self {
         Self {
             rules: RwLock::new(NotificationRules::default()),
+            input_lock: Mutex::new(()),
+            pressed_keys: std::sync::Mutex::new(HashSet::new()),
+            input_seq: std::sync::atomic::AtomicU64::new(0),
+            input_done: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Reserve the next remote-input slot so spawned handlers run in arrival order.
+    pub fn next_input_ticket(&self) -> u64 {
+        self.input_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Serialize remote input so key events cannot be reordered by concurrent tasks.
+    pub async fn lock_input(&self, ticket: u64) -> tokio::sync::MutexGuard<'_, ()> {
+        loop {
+            let guard = self.input_lock.lock().await;
+            if self.input_done.load(std::sync::atomic::Ordering::SeqCst) == ticket {
+                return guard;
+            }
+            drop(guard);
+            tokio::task::yield_now().await;
+        }
+    }
+
+    pub fn finish_input(&self, ticket: u64) {
+        self.input_done
+            .store(ticket + 1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn note_key_down(&self, key: &str) {
+        if let Ok(mut keys) = self.pressed_keys.lock() {
+            keys.insert(key.to_string());
+        }
+    }
+
+    pub fn note_key_up(&self, key: &str) {
+        if let Ok(mut keys) = self.pressed_keys.lock() {
+            keys.remove(key);
+        }
+    }
+
+    pub fn key_was_pressed(&self, key: &str) -> bool {
+        self.pressed_keys
+            .lock()
+            .map(|keys| keys.contains(key))
+            .unwrap_or(false)
     }
 
     /// A snapshot of the currently active rules.
@@ -120,7 +171,9 @@ pub fn log_warn(msg: &str) {
 async fn main() {
     let state = Arc::new(AgentState::new());
     #[cfg(target_os = "macos")]
-    { state.rules.write().await.forward_enabled = false; }
+    {
+        state.rules.write().await.forward_enabled = false;
+    }
 
     // One channel, one writer: everything the agent sends to loco
     // (forwarded notifications, context responses, vault bridge results) goes
