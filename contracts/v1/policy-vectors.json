@@ -79,5 +79,34 @@
       "process_chain": ["bash"],
       "expected_error": "invalid_decision"
     }
+  ],
+  "secret_release_cases": [
+    {
+      "name": "forbid_auto_allow_secret_release",
+      "script": "function evaluateSecretRelease(ctx) { return 'allow'; }",
+      "reference": "deadbolt://GitHub/token",
+      "requester": "deploy-agent",
+      "purpose": "release",
+      "ttl_secs": 60,
+      "expected_error": "forbidden_auto_allow"
+    },
+    {
+      "name": "deny_prod_reference",
+      "script": "function evaluateSecretRelease(ctx) { if (ctx.reference.includes('prod')) return 'deny'; return 'require_faceid'; }",
+      "reference": "deadbolt://prod/GitHub/token",
+      "requester": "deploy-agent",
+      "purpose": "release",
+      "ttl_secs": 60,
+      "expected": "deny"
+    },
+    {
+      "name": "require_faceid_default",
+      "script": "function evaluateSudo(ctx) { return 'require_faceid'; }",
+      "reference": "deadbolt://GitHub/token",
+      "requester": "deploy-agent",
+      "purpose": "release",
+      "ttl_secs": 60,
+      "expected": "require_faceid"
+    }
   ]
 }

@@ -52,5 +52,43 @@
         "type": "stream_stop"
       }
     }
+  ],
+  "secret_ipc_messages": [
+    {
+      "name": "secret_release_request",
+      "json": {
+        "type": "release",
+        "reference": "deadbolt://GitHub/token",
+        "requester": "deploy-agent",
+        "purpose": "release train",
+        "ttl_secs": 60,
+        "timeout_secs": 60
+      }
+    },
+    {
+      "name": "secret_release_denied",
+      "json": {
+        "type": "denied",
+        "request_id": "sec-1",
+        "reason": "request denied"
+      }
+    },
+    {
+      "name": "secret_leases_redacted",
+      "json": {
+        "type": "leases",
+        "leases": [
+          {
+            "lease_id": "lease-1",
+            "request_id": "sec-1",
+            "reference": "deadbolt://GitHub/token",
+            "requester": "deploy-agent",
+            "purpose": "release train",
+            "created_at": 1,
+            "expires_at": 61
+          }
+        ]
+      }
+    }
   ]
 }

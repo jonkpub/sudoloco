@@ -565,7 +565,10 @@ async fn run_lane_connection(
         IrohLane::Stream => {
             ctx.stream_peers.insert(peer, conn.clone());
         }
-        IrohLane::Vault => {}
+        IrohLane::Vault => {
+            ctx.vault_peers.insert(peer, conn.clone());
+            crate::secret::broadcast_secret_state(&ctx).await;
+        }
     }
 
     let stream_sem = std::sync::Arc::new(tokio::sync::Semaphore::new(
@@ -637,6 +640,7 @@ async fn run_lane_connection(
             stop_peer_sessions(&ctx, &peer_hex);
         }
         IrohLane::Vault => {
+            ctx.vault_peers.remove_current(&peer, &conn);
             ctx.vault_sessions.lock(&peer_hex);
         }
     }
@@ -1106,6 +1110,84 @@ async fn handle_lane_message(
             })
             .await
         }
+        IrohMessage::SecretReleaseApprove { .. } | IrohMessage::SecretReleaseDeny { .. } => {
+            let request_id = match &msg {
+                IrohMessage::SecretReleaseApprove { request_id, .. }
+                | IrohMessage::SecretReleaseDeny { request_id, .. } => request_id.clone(),
+                _ => unreachable!(),
+            };
+            if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::SecretReleaseResult {
+                        request_id,
+                        accepted: false,
+                        message: "wrong lane or missing can_vault capability".into(),
+                    })
+                    .await;
+            }
+            match crate::secret::apply_secret_verdict(ctx, peer_hex, &msg) {
+                Ok((accepted, message)) => {
+                    sink.send(&IrohMessage::SecretReleaseResult {
+                        request_id,
+                        accepted,
+                        message,
+                    })
+                    .await
+                }
+                Err(error) => {
+                    sink.send(&IrohMessage::SecretReleaseResult {
+                        request_id,
+                        accepted: false,
+                        message: error.to_string(),
+                    })
+                    .await
+                }
+            }
+        }
+        IrohMessage::SecretLeaseRevoke { lease_id } => {
+            if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::SecretLeaseRevoked {
+                        lease_id,
+                        ok: false,
+                        message: "wrong lane or missing can_vault capability".into(),
+                    })
+                    .await;
+            }
+            match crate::secret::revoke_lease(ctx, &lease_id, "pwa") {
+                sudoloco_protocol::secret::SecretIpcResponse::Revoked { lease_id, ok, message } => {
+                    crate::secret::broadcast_secret_state(ctx).await;
+                    sink.send(&IrohMessage::SecretLeaseRevoked {
+                        lease_id,
+                        ok,
+                        message,
+                    })
+                    .await
+                }
+                _ => {
+                    sink.send(&IrohMessage::SecretLeaseRevoked {
+                        lease_id,
+                        ok: false,
+                        message: "revoke failed".into(),
+                    })
+                    .await
+                }
+            }
+        }
+        IrohMessage::SecretLeaseListRequest => {
+            if lane != IrohLane::Vault || !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+                return sink
+                    .send(&IrohMessage::SecretLeaseSnapshot { leases: vec![] })
+                    .await;
+            }
+            sink.send(&IrohMessage::SecretReleasePending {
+                requests: ctx.secrets.pending_payloads(),
+            })
+            .await?;
+            // Snapshot rides a host-opened stream so the request/reply stays one message.
+            crate::secret::broadcast_secret_state(ctx).await;
+            Ok(())
+        }
         // ---- Phase 4: VM teleport ----
         IrohMessage::VmTeleport { .. } | IrohMessage::VmResume { .. }
         | IrohMessage::VmReply { .. } => Ok(()),
@@ -1118,6 +1200,10 @@ async fn handle_lane_message(
         | IrohMessage::VaultChallenge { .. }
         | IrohMessage::VaultSessionState { .. }
         | IrohMessage::VaultRpcResult { .. }
+        | IrohMessage::SecretReleasePending { .. }
+        | IrohMessage::SecretReleaseResult { .. }
+        | IrohMessage::SecretLeaseSnapshot { .. }
+        | IrohMessage::SecretLeaseRevoked { .. }
         | IrohMessage::PairAck { .. }
         | IrohMessage::ContextBlob { .. }
         | IrohMessage::StreamUnavailable
@@ -1166,7 +1252,7 @@ pub fn forward_shell_output(
     });
 }
 
-fn peer_has_cap(
+pub(crate) fn peer_has_cap(
     ctx: &std::sync::Arc<Ctx>,
     peer_hex: &str,
     pred: impl FnOnce(PeerCapabilities) -> bool,

@@ -164,7 +164,7 @@ fn expected_agent_uid() -> anyhow::Result<u32> {
         Err(std::env::VarError::NotPresent) => {
             // A manually launched daemon without installer configuration
             // fails closed to its own UID (normally root), not the socket group.
-            let uid = unsafe { libc::geteuid() };
+            let uid = crate::current_uid();
             warn!("{AGENT_UID_ENV} is unset; agent socket accepts only daemon UID {uid}");
             Ok(uid)
         }
@@ -307,7 +307,7 @@ impl AgentBus {
     }
 
     /// Reserve the sole authenticated vault-broker connection.
-    fn register_vault(
+    pub(crate) fn register_vault(
         &self,
     ) -> Option<(u64, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>)> {
         let mut inner = self.inner.lock().unwrap();
@@ -421,7 +421,7 @@ impl AgentBus {
         }
     }
 
-    fn fulfill_vault(
+    pub(crate) fn fulfill_vault(
         &self,
         connection_id: u64,
         call_id: &str,
@@ -809,7 +809,7 @@ mod tests {
     }
 
     fn current_uid() -> u32 {
-        unsafe { libc::geteuid() }
+        crate::current_uid()
     }
 
     #[test]

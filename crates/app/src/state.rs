@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use rune::{TextEdit, Tx};
 use sudoloco_protocol::{
+    secret::{SecretLeaseMeta, SecretReleasePayload},
     AppRule, AuditRecord, DecisionMethod, DesktopNotification, NotificationPriority,
     NotificationRules, QuietHours, ScreenshotMode, StreamMode, SudoDecision,
     SudoRequestPayload, WindowContext, sanitize_deny_reason, sign_audit_record, verify_chain,
@@ -309,6 +310,14 @@ pub struct PendingSudo {
     /// Phase 2: reassembly state of the capture fetched directly over iroh
     /// (`ContextFetch` → `ContextBlob` chunks).
     pub context: ContextFetch,
+}
+
+/// A local agent asking the phone to Face ID-approve a Deadbolt secret release.
+#[derive(Clone, Debug)]
+pub struct PendingSecretRelease {
+    pub request: SecretReleasePayload,
+    pub seconds_left: u32,
+    pub sending: bool,
 }
 
 /// Phase 2: how much of a pending request's directly-fetched screenshot has
@@ -654,6 +663,10 @@ pub struct App {
     pub vault_ttl_secs: u64,
     pub vault_query: TextEdit,
     pub vault: Vec<VaultItem>,
+    /// Incoming Face ID-gated secret-release requests from local agents.
+    pub pending_secrets: Vec<PendingSecretRelease>,
+    /// Active redacted secret leases; values never appear here.
+    pub secret_leases: Vec<SecretLeaseMeta>,
 
     // Settings — the synced, E2EE `NotificationRules` blob the daemon applies locally.
     pub remote_armed: bool,
@@ -965,6 +978,8 @@ pub fn sample() -> App {
         vault_ttl_secs: 0,
         vault_query: TextEdit::new(""),
         vault: sample_vault(),
+        pending_secrets: Vec::new(),
+        secret_leases: Vec::new(),
         remote_armed: true,
         rules: NotificationRules {
             forward_enabled: true,
@@ -1146,6 +1161,8 @@ impl App {
         s.host = PairedHost { hostname: "Unpaired".into(), node_id: String::new() };
         s.link = Link::Offline { fail_fast: true };
         s.pending.clear();
+        s.pending_secrets.clear();
+        s.secret_leases.clear();
         s.feed.clear();
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(v) = Inbox::storage().and_then(|db| db.get_item("sl.feed.marks.v1").ok().flatten()) {
@@ -1398,6 +1415,12 @@ impl App {
             changed = true;
         }
         for p in &mut s.pending {
+            if p.seconds_left > 0 {
+                p.seconds_left = p.seconds_left.saturating_sub(ticks as u32);
+                changed = true;
+            }
+        }
+        for p in &mut s.pending_secrets {
             if p.seconds_left > 0 {
                 p.seconds_left = p.seconds_left.saturating_sub(ticks as u32);
                 changed = true;
@@ -2593,6 +2616,106 @@ impl App {
         self.vault.clear();
         self.vault_query.text.clear();
         if was_open { self.show_toast("Vault locked"); }
+    }
+
+    /// Replace the pending secret-release list from the vault lane.
+    pub fn receive_secret_requests(&mut self, requests: Vec<SecretReleasePayload>) {
+        let now = {
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+            {
+                crate::bridge::now_secs()
+            }
+            #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+            {
+                0
+            }
+        };
+        self.pending_secrets = requests
+            .into_iter()
+            .filter(|request| request.expires_at > now)
+            .map(|request| PendingSecretRelease {
+                seconds_left: if now == 0 {
+                    60
+                } else {
+                    request.expires_at.saturating_sub(now).min(120) as u32
+                },
+                sending: false,
+                request,
+            })
+            .collect();
+        if !self.pending_secrets.is_empty() {
+            self.tab = Tab::Feed;
+            self.show_toast("Secret release requested");
+        }
+        self.sync_app_badge();
+    }
+
+    pub fn receive_secret_leases(&mut self, leases: Vec<SecretLeaseMeta>) {
+        self.secret_leases = leases;
+    }
+
+    /// Face ID-approve or deny a pending secret-release request.
+    pub fn respond_secret(&mut self, request_id: &str, approve: bool) {
+        let Some(pending) = self
+            .pending_secrets
+            .iter_mut()
+            .find(|item| item.request.id == request_id)
+        else {
+            return;
+        };
+        if pending.sending {
+            return;
+        }
+        pending.sending = true;
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        {
+            let queued = self.net.as_ref().is_some_and(|net| {
+                crate::net_wasm::respond_secret(
+                    net,
+                    request_id.to_string(),
+                    pending.request.webauthn_challenge_b64.clone(),
+                    approve,
+                )
+            });
+            if !queued {
+                pending.sending = false;
+                self.show_toast("No connected host");
+            }
+            return;
+        }
+        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
+        {
+            self.pending_secrets.retain(|item| item.request.id != request_id);
+            self.show_toast(if approve {
+                "Secret released · Phone passkey"
+            } else {
+                "Secret release declined"
+            });
+        }
+    }
+
+    pub fn finish_secret_response(&mut self, request_id: &str, accepted: bool, message: String) {
+        if accepted {
+            self.pending_secrets.retain(|item| item.request.id != request_id);
+        } else if let Some(pending) = self
+            .pending_secrets
+            .iter_mut()
+            .find(|item| item.request.id == request_id)
+        {
+            pending.sending = false;
+        }
+        self.show_toast(message);
+        self.sync_app_badge();
+    }
+
+    pub fn revoke_secret_lease(&mut self, lease_id: &str) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if let Some(net) = self.net.clone() {
+            crate::net_wasm::revoke_secret_lease(net, lease_id.to_string());
+            return;
+        }
+        self.secret_leases.retain(|lease| lease.lease_id != lease_id);
+        self.show_toast("Lease revoked");
     }
 
     /// Phase 2: reveals (or hides) a pending request's screenshot. Revealing

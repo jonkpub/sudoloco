@@ -17,7 +17,7 @@ never add legacy symlink shims or aliases for old names.
 | iOS preview crate | `sudoloco-ios-preview` (`ios/`, sample-data UI harness) |
 | Standalone blob preview crate | `mesh-blob` (`scripts/mesh/blob/`, experimental loopback preview outside root workspace) |
 | Environment variables | `SUDOLOCO_*` (for example `SUDOLOCO_WORKER_URL`, `SUDOLOCO_RP_ID`, `SUDOLOCO_DATA_DIR`, `SUDOLOCO_AGENT_SOCKET`, `SUDOLOCO_VAULT_AGENT_SOCKET`, `SUDOLOCO_AGENT_UID`) |
-| Runtime sockets & locks | `/run/sudoloco/` (`pam.sock`, `agent.sock`, `vault-agent.sock`, `fingerprint.lock`) |
+| Runtime sockets & locks | `/run/sudoloco/` (`pam.sock`, `agent.sock`, `vault-agent.sock`, `secret.sock`, `fingerprint.lock`) |
 | Persistent state & control | `/var/lib/sudoloco/` (`state.json`, `state.lock`, `revoke.sock`; under `SUDOLOCO_DATA_DIR`) |
 | Operator config | `/etc/sudoloco/env` |
 | QUIC ALPN — auth / pairing | `/sudoloco/auth/1` |
@@ -31,7 +31,8 @@ never add legacy symlink shims or aliases for old names.
 ## Rules
 
 - **Binary:** `loco` is the single user-facing command for `serve`, `pair`, `qr`,
-  `toggle`, `status`, `revoke`, `reset`, and `vm-gate`. Do not ship `sudoloco`,
+  `toggle`, `status`, `revoke`, `reset`, `vm-gate`, `secret-request`,
+  `secret-leases`, and `secret-revoke`. Do not ship `sudoloco`,
   `sudo-touchd`, or other wrapper names.
 - **Crates:** all root workspace packages and binaries use the `sudoloco-` prefix
   (Rust import paths use `sudoloco_`). The daemon's primary CLI binary is `loco`.

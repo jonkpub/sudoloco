@@ -57,6 +57,7 @@ mod arrival;
 mod notice;
 mod safe;
 mod pour;
+mod secret;
 use marks::{FACE_ID, TERMINAL_ICON};
 
 /// The design viewport (iPhone 12/13/14 point size); the window scales around it.
@@ -1227,6 +1228,10 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
         body = body.child(approval_card(s, p, k));
     }
 
+    for card in secret::pending_cards(s, k) {
+        body = body.child(card);
+    }
+
     // A secondary summary never authorizes a decision on the selected connection.
     for (index, host) in s.hosts.iter().enumerate() {
         let Some(items) = s.other_requests.get(&host.node_id) else { continue; };
@@ -1244,7 +1249,10 @@ fn feed_view(s: &App, k: &rune_kit::Kit, height: f32, reduced: bool) -> El {
     }
 
     let agent_activity = dashboard::activity(s, k);
-    let has_requests = agent_activity.is_some() || !s.pending.is_empty() || s.other_requests.values().any(|v| !v.is_empty());
+    let has_requests = agent_activity.is_some()
+        || !s.pending.is_empty()
+        || !s.pending_secrets.is_empty()
+        || s.other_requests.values().any(|v| !v.is_empty());
     if let Some(activity) = agent_activity { body = body.child(activity); }
 
     if s.feed_filter == FeedFilter::All && !has_requests && s.feed.is_empty() {
@@ -2601,6 +2609,10 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
                 .build(k)
                 .h(50.).radius(16.).w_full().max_w(256.).self_center().key("vault-unlock"),
         );
+        if !s.secret_leases.is_empty() {
+            body = body.child(section_title("Active secret leases", k));
+            body = body.child(secret::lease_list(s, k));
+        }
         return scroll_panel(body);
     }
 
@@ -2757,6 +2769,9 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
             )
             .child(el().grow(1.0)),
     );
+
+    body = body.child(section_title("Active secret leases", k));
+    body = body.child(secret::lease_list(s, k));
 
     scroll_panel(body)
 }
@@ -3911,6 +3926,76 @@ mod tests {
         assert!(y >= 0.0, "the pinned approval card must open in view, not scrolled away (y={y})");
         assert!(rt.find(&format!("sudo-{}-approve", rt.state.pending[0].request.id)).is_some());
         assert!(rt.find(&format!("sudo-{}-decline", rt.state.pending[0].request.id)).is_some());
+    }
+
+    #[test]
+    fn secret_release_card_shows_requester_reference_and_face_id_actions() {
+        let mut s = sample();
+        s.tab = Tab::Feed;
+        s.link = Link::Direct { rtt_ms: 23 };
+        s.pending.clear();
+        s.receive_secret_requests(vec![sudoloco_protocol::secret::SecretReleasePayload {
+            id: "sec-1".into(),
+            host_id: "h-1".into(),
+            hostname: "workstation".into(),
+            reference: "deadbolt://GitHub/token".into(),
+            requester: "uid=1000 pid=42 exe=/usr/bin/python3".into(),
+            claimed_requester: Some("deploy-agent".into()),
+            peer_uid: 1000,
+            peer_pid: 42,
+            peer_exe: "/usr/bin/python3".into(),
+            exec_env: Some("DEADBOLT_SECRET".into()),
+            exec_command: Some(vec!["/usr/bin/deploy".into(), "--prod".into()]),
+            purpose: "release train".into(),
+            ttl_secs: 60,
+            created_at: 1,
+            expires_at: 61,
+            webauthn_challenge_b64: "abc".into(),
+        }]);
+        let mut rt = Runtime::new(s, view, (W, H), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        assert!(rt.find("secret-sec-1-approve").is_some());
+        assert!(rt.find("secret-sec-1-deny").is_some());
+        assert!(rt.find("secret-sec-1-exec").is_some());
+        let (x, y) = rt.find("secret-sec-1-approve").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.pending_secrets.is_empty());
+    }
+
+    #[test]
+    fn vault_view_lists_redacted_leases_with_revoke() {
+        let mut s = sample();
+        s.tab = Tab::Deadbolt;
+        s.link = Link::Direct { rtt_ms: 23 };
+        s.vault_unlocked = true;
+        s.safe_progress = 1.;
+        s.vault_ttl_secs = 300;
+        s.receive_secret_leases(vec![sudoloco_protocol::secret::SecretLeaseMeta {
+            lease_id: "lease-1".into(),
+            request_id: "sec-1".into(),
+            reference: "deadbolt://GitHub/token".into(),
+            requester: "deploy-agent".into(),
+            purpose: "release train".into(),
+            created_at: 1,
+            expires_at: 61,
+        }]);
+        let mut rt = Runtime::new(s, view, (W, H), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for _ in 0..30 { rt.frame(1.0 / 60.0); }
+        assert!(rt.presented("lease-lease-1-revoke").is_some() || rt.find("lease-lease-1-revoke").is_some());
+        if let Some((x, y)) = rt.find("lease-lease-1-revoke") {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.secret_leases.is_empty());
+        } else {
+            rt.state.revoke_secret_lease("lease-1");
+            assert!(rt.state.secret_leases.is_empty());
+        }
+        assert!(rt.state.vault_unlocked, "phone-side vault reads stay available");
     }
 
     #[test]
