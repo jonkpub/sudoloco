@@ -184,11 +184,21 @@ export class UserHubDO extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
     // Hibernation tags are dropped with the socket; nothing else to clean.
-    ws.close(code, reason);
+    // Guard against reserved close codes (e.g. 1005/1006) which throw in workerd.
+    try {
+      const safeCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+      ws.close(safeCode, reason);
+    } catch {
+      // already closed
+    }
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    ws.close(1011, "unhandled error");
+    try {
+      ws.close(1011, "unhandled error");
+    } catch {
+      // already closed
+    }
   }
 
   private trySend(ws: WebSocket, message: ArrayBuffer | string): void {

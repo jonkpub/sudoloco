@@ -1166,7 +1166,7 @@ async function api(request, env, path) {
     );
     const body = await optionalJson(request);
     const res = nodeAttestChallengeRoute
-      ? registry(env).attestChallenge(node, body)
+      ? await registry(env).attestChallenge(node, body)
       : await registry(env).attest(node, body);
     return res.error ? reply({ error: res.error }, res.status) : reply(res.data, 200);
   }
