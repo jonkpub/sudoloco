@@ -417,8 +417,10 @@ pub struct VmGate {
     pub reason: String,
     /// Host-packed metadata (unit, stage, host…) rendered as key/value rows.
     pub metadata_json: String,
-    /// The serialized interpreter snapshot; sent back verbatim in `VmResume`.
+    /// Host-authoritative snapshot kept for local inspection; never sent back in `VmResume`.
     pub snapshot_b64: String,
+    /// Host-issued WebAuthn challenge bound to `(vm_id, metadata_json, snapshot_b64)`.
+    pub webauthn_challenge_b64: String,
 }
 
 /// The demo `psychoscript` policy: notification routing plus a sudo gate that
@@ -842,6 +844,7 @@ pub fn sample() -> App {
         reason: "Restart nginx on workstation (gate 1 of 3)".into(),
         metadata_json: r#"{"unit":"nginx.service","stage":"pre-check","host":"workstation","paused_by":"psychoscript"}"#.into(),
         snapshot_b64: "c25hcHNob3Qtc2FtcGxl".into(),
+        webauthn_challenge_b64: "c2FtcGxlLWNoYWxsZW5nZQ".into(),
     }];
 
     let feed = vec![
