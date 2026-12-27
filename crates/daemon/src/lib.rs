@@ -403,6 +403,12 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Effective UID of this process. Uses `geteuid` so macOS hosts do not need `/proc`.
+pub fn current_uid() -> u32 {
+    // SAFETY: geteuid is a thread-safe libc query with no pointer arguments.
+    unsafe { libc::geteuid() }
+}
+
 /// Seconds since the Unix epoch.
 pub fn unix_now() -> u64 {
     std::time::SystemTime::now()

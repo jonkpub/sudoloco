@@ -237,6 +237,10 @@ pub fn evaluate_secret_release_policy(
     let ctx_json = serde_json::json!({
         "reference": req.reference,
         "requester": req.requester,
+        "claimed_requester": req.claimed_requester,
+        "peer_uid": req.peer_uid,
+        "peer_pid": req.peer_pid,
+        "peer_exe": req.peer_exe,
         "purpose": req.purpose,
         "ttl_secs": req.ttl_secs,
     });
@@ -485,7 +489,11 @@ mod tests {
             host_id: "h-1".into(),
             hostname: "host".into(),
             reference: "deadbolt://GitHub/token".into(),
-            requester: "deploy-agent".into(),
+            requester: "uid=1000 pid=42 exe=/usr/bin/loco".into(),
+            claimed_requester: Some("deploy-agent".into()),
+            peer_uid: 1000,
+            peer_pid: 42,
+            peer_exe: "/usr/bin/loco".into(),
             purpose: "release".into(),
             ttl_secs: 60,
             created_at: 0,

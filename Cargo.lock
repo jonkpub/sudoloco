@@ -4954,6 +4954,7 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "futures-util",
  "iroh",
+ "libc",
  "p256",
  "qrcode",
  "rand 0.8.8",

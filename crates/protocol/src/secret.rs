@@ -83,6 +83,43 @@ pub fn secret_release_challenge(
     hasher.finalize().into()
 }
 
+/// Bind the approval challenge to verified peer identity as well as the
+/// caller-supplied label. A swapped process cannot reuse another request's
+/// Face ID assertion.
+pub fn secret_release_challenge_with_peer(
+    nonce: &[u8; 32],
+    request_id: &str,
+    reference: &str,
+    requester: &str,
+    purpose: &str,
+    ttl_secs: u64,
+    peer_uid: u32,
+    peer_pid: i32,
+    peer_exe: &str,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(SECRET_RELEASE_CHALLENGE_DOMAIN);
+    hasher.update(nonce);
+    for field in [request_id, reference, requester, purpose, peer_exe] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    hasher.update(ttl_secs.to_be_bytes());
+    hasher.update(peer_uid.to_be_bytes());
+    hasher.update(peer_pid.to_be_bytes());
+    hasher.finalize().into()
+}
+
+/// Kernel-verified local caller identity shown on the phone.
+pub fn verified_requester_label(peer_uid: u32, peer_pid: i32, peer_exe: &str) -> String {
+    let exe = if peer_exe.trim().is_empty() {
+        "unknown-exe"
+    } else {
+        peer_exe
+    };
+    format!("uid={peer_uid} pid={peer_pid} exe={exe}")
+}
+
 /// Phone-facing pending secret-release request. Contains no secret value.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SecretReleasePayload {
@@ -90,7 +127,17 @@ pub struct SecretReleasePayload {
     pub host_id: String,
     pub hostname: String,
     pub reference: String,
+    /// Kernel-verified caller identity (`uid=… pid=… exe=…`).
     pub requester: String,
+    /// Optional caller-supplied label. Never treated as verified identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_requester: Option<String>,
+    #[serde(default)]
+    pub peer_uid: u32,
+    #[serde(default)]
+    pub peer_pid: i32,
+    #[serde(default)]
+    pub peer_exe: String,
     pub purpose: String,
     pub ttl_secs: u64,
     pub created_at: u64,
@@ -124,6 +171,13 @@ pub struct SecretAuditEvent {
     pub decided_at: u64,
 }
 
+/// Supervised child execution requested with `loco secret-request --exec`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecretExecSpec {
+    pub env: String,
+    pub command: Vec<String>,
+}
+
 /// Local Unix-socket request (`loco secret-*` -> running daemon).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -136,6 +190,10 @@ pub enum SecretIpcRequest {
         ttl_secs: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_secs: Option<u64>,
+        /// When set, the daemon injects the secret into this supervised child
+        /// and never returns the raw value to the CLI.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exec: Option<SecretExecSpec>,
     },
     ListLeases,
     Revoke {
@@ -155,6 +213,17 @@ pub enum SecretIpcResponse {
         secret: String,
         expires_at: u64,
         ttl_secs: u64,
+    },
+    /// Supervised `--exec` finished. The secret is never included.
+    Executed {
+        lease_id: String,
+        request_id: String,
+        reference: String,
+        expires_at: u64,
+        ttl_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+        revoked: bool,
     },
     Denied {
         request_id: String,
@@ -191,6 +260,24 @@ impl std::fmt::Debug for SecretIpcResponse {
                 .field("secret", &"<redacted>")
                 .field("expires_at", expires_at)
                 .field("ttl_secs", ttl_secs)
+                .finish(),
+            Self::Executed {
+                lease_id,
+                request_id,
+                reference,
+                expires_at,
+                ttl_secs,
+                exit_code,
+                revoked,
+            } => f
+                .debug_struct("Executed")
+                .field("lease_id", lease_id)
+                .field("request_id", request_id)
+                .field("reference", reference)
+                .field("expires_at", expires_at)
+                .field("ttl_secs", ttl_secs)
+                .field("exit_code", exit_code)
+                .field("revoked", revoked)
                 .finish(),
             Self::Denied { request_id, reason } => f
                 .debug_struct("Denied")
@@ -346,6 +433,7 @@ mod tests {
             purpose: "ci".into(),
             ttl_secs: Some(60),
             timeout_secs: Some(45),
+            exec: None,
         };
         let json = serde_json::to_string(&req).unwrap();
         assert_eq!(serde_json::from_str::<SecretIpcRequest>(&json).unwrap(), req);

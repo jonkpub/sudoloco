@@ -21,8 +21,9 @@ use base64::Engine;
 use rand::Rng;
 use sudoloco_policy::SecretReleasePolicyAction;
 use sudoloco_protocol::secret::{
-    clamp_secret_ttl, sanitize_secret_label, secret_release_challenge, valid_deadbolt_reference,
-    SecretAuditEvent, SecretIpcRequest, SecretIpcResponse, SecretLeaseMeta, SecretReleasePayload,
+    clamp_secret_ttl, sanitize_secret_label, secret_release_challenge_with_peer,
+    valid_deadbolt_reference, verified_requester_label, SecretAuditEvent, SecretExecSpec,
+    SecretIpcRequest, SecretIpcResponse, SecretLeaseMeta, SecretReleasePayload,
     DEFAULT_SECRET_WAIT_SECS, MAX_SECRET_PURPOSE_CHARS, MAX_SECRET_REQUESTER_CHARS,
 };
 use sudoloco_protocol::{sanitize_deny_reason, IrohMessage};
@@ -73,6 +74,22 @@ struct ActiveLease {
     /// Held only for the lease TTL so revocation/expiry can drop the bytes.
     #[allow(dead_code)]
     secret: String,
+    /// Supervised `--exec` child, killed on revoke or expiry.
+    child_pid: Option<i32>,
+}
+
+/// Kernel-verified identity of the local Unix-socket caller.
+#[derive(Debug, Clone)]
+pub struct PeerIdentity {
+    pub uid: u32,
+    pub pid: i32,
+    pub exe: String,
+}
+
+impl PeerIdentity {
+    fn verified_label(&self) -> String {
+        verified_requester_label(self.uid, self.pid, &self.exe)
+    }
 }
 
 /// In-memory pending requests, active leases, and redacted audit events.
@@ -97,6 +114,9 @@ impl SecretHub {
             .collect();
         for id in expired {
             if let Some(lease) = leases.remove(&id) {
+                if let Some(pid) = lease.child_pid {
+                    kill_supervised_child(pid);
+                }
                 audit.push(SecretAuditEvent {
                     request_id: lease.meta.request_id,
                     lease_id: Some(lease.meta.lease_id),
@@ -140,7 +160,7 @@ impl SecretHub {
 }
 
 fn daemon_uid() -> anyhow::Result<u32> {
-    Ok(std::fs::metadata("/proc/self")?.uid())
+    Ok(crate::current_uid())
 }
 
 fn allowed_requester_uids() -> anyhow::Result<Vec<u32>> {
@@ -209,8 +229,24 @@ async fn write_secret_frame<T: serde::Serialize>(
 async fn read_secret_frame<T: serde::de::DeserializeOwned>(
     reader: &mut (impl AsyncReadExt + Unpin),
 ) -> anyhow::Result<T> {
+    read_secret_frame_with_idle(reader, FRAME_TIMEOUT).await
+}
+
+/// Wait up to `idle` for the first response byte, then apply the short framing
+/// timeout once a frame has started arriving. Approval can take a full minute,
+/// so the client must not treat that idle wait as a 10-second stall.
+async fn read_secret_frame_with_idle<T: serde::de::DeserializeOwned>(
+    reader: &mut (impl AsyncReadExt + Unpin),
+    idle: Duration,
+) -> anyhow::Result<T> {
     let mut header = [0u8; 4];
-    tokio::time::timeout(FRAME_TIMEOUT, reader.read_exact(&mut header))
+    match tokio::time::timeout(idle, reader.read(&mut header[..1])).await {
+        Ok(Ok(0)) => anyhow::bail!("secret IPC peer closed before sending a frame"),
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => return Err(error.into()),
+        Err(_) => anyhow::bail!("timed out waiting for secret IPC header"),
+    }
+    tokio::time::timeout(FRAME_TIMEOUT, reader.read_exact(&mut header[1..]))
         .await
         .context("timed out reading secret IPC header")??;
     let len = u32::from_le_bytes(header);
@@ -223,6 +259,84 @@ async fn read_secret_frame<T: serde::de::DeserializeOwned>(
         .await
         .context("timed out reading secret IPC body")??;
     Ok(serde_json::from_slice(&body)?)
+}
+
+fn peer_exe_path(pid: i32) -> String {
+    if pid <= 0 {
+        return String::new();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let written = unsafe {
+            libc::proc_pidpath(pid, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32)
+        };
+        if written > 0 {
+            String::from_utf8_lossy(&buf[..written as usize]).into_owned()
+        } else {
+            String::new()
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        String::new()
+    }
+}
+
+fn identity_from_cred(cred: tokio::net::unix::UCred) -> PeerIdentity {
+    let pid = cred.pid().unwrap_or(0);
+    PeerIdentity {
+        uid: cred.uid(),
+        pid,
+        exe: peer_exe_path(pid),
+    }
+}
+
+fn kill_supervised_child(pid: i32) {
+    if pid <= 1 {
+        return;
+    }
+    unsafe {
+        libc::killpg(pid, libc::SIGTERM);
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        unsafe {
+            libc::killpg(pid, libc::SIGKILL);
+        }
+    });
+}
+
+fn valid_exec_spec(spec: &SecretExecSpec) -> Result<(), String> {
+    if spec.command.is_empty() || spec.command[0].trim().is_empty() {
+        return Err("exec requires a command".into());
+    }
+    if spec.command.len() > 32 {
+        return Err("exec command has too many arguments".into());
+    }
+    if spec.env.is_empty()
+        || spec.env.len() > 64
+        || !spec
+            .env
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return Err("exec env name is invalid".into());
+    }
+    for arg in &spec.command {
+        if arg.is_empty() || arg.len() > 4096 || arg.contains('\0') {
+            return Err("exec argument is invalid".into());
+        }
+    }
+    Ok(())
 }
 
 /// Accept loop for `secret.sock`.
@@ -246,20 +360,20 @@ pub async fn serve(ctx: Arc<Ctx>, path: &Path) -> anyhow::Result<()> {
         let permit = slots.clone().acquire_owned().await?;
         match listener.accept().await {
             Ok((stream, _)) => {
-                let peer_uid = match stream.peer_cred() {
-                    Ok(cred) => cred.uid(),
+                let identity = match stream.peer_cred() {
+                    Ok(cred) => identity_from_cred(cred),
                     Err(error) => {
                         warn!("rejecting secret connection without peer credentials: {error:#}");
                         continue;
                     }
                 };
-                if !peer_uid_allowed(&allowed, peer_uid) {
-                    warn!("rejecting secret connection from uid {peer_uid}");
+                if !peer_uid_allowed(&allowed, identity.uid) {
+                    warn!("rejecting secret connection from uid {}", identity.uid);
                     continue;
                 }
                 let ctx = ctx.clone();
                 tokio::spawn(async move {
-                    if let Err(error) = handle_secret_conn(ctx, stream).await {
+                    if let Err(error) = handle_secret_conn(ctx, stream, identity).await {
                         debug!("secret connection ended: {error:#}");
                     }
                     drop(permit);
@@ -273,7 +387,11 @@ pub async fn serve(ctx: Arc<Ctx>, path: &Path) -> anyhow::Result<()> {
     }
 }
 
-async fn handle_secret_conn(ctx: Arc<Ctx>, mut stream: UnixStream) -> anyhow::Result<()> {
+async fn handle_secret_conn(
+    ctx: Arc<Ctx>,
+    mut stream: UnixStream,
+    identity: PeerIdentity,
+) -> anyhow::Result<()> {
     let request: SecretIpcRequest = read_secret_frame(&mut stream).await?;
     let response = match request {
         SecretIpcRequest::Release {
@@ -282,7 +400,20 @@ async fn handle_secret_conn(ctx: Arc<Ctx>, mut stream: UnixStream) -> anyhow::Re
             purpose,
             ttl_secs,
             timeout_secs,
-        } => request_release(&ctx, reference, requester, purpose, ttl_secs, timeout_secs).await,
+            exec,
+        } => {
+            request_release(
+                &ctx,
+                reference,
+                requester,
+                purpose,
+                ttl_secs,
+                timeout_secs,
+                identity,
+                exec,
+            )
+            .await
+        }
         SecretIpcRequest::ListLeases => SecretIpcResponse::Leases {
             leases: ctx.secrets.lease_snapshot(),
         },
@@ -340,21 +471,25 @@ async fn policy_gate(ctx: &Ctx, payload: &SecretReleasePayload) -> SecretRelease
 pub async fn request_release(
     ctx: &Arc<Ctx>,
     reference: String,
-    requester: String,
+    claimed_requester: String,
     purpose: String,
     ttl_secs: Option<u64>,
     timeout_secs: Option<u64>,
+    identity: PeerIdentity,
+    exec: Option<SecretExecSpec>,
 ) -> SecretIpcResponse {
     if !valid_deadbolt_reference(&reference) {
         return SecretIpcResponse::Error {
             error: "reference must be a deadbolt://item/field path".into(),
         };
     }
-    let Some(requester) = sanitize_secret_label(&requester, MAX_SECRET_REQUESTER_CHARS) else {
-        return SecretIpcResponse::Error {
-            error: "requester identity is required".into(),
-        };
-    };
+    if let Some(spec) = &exec
+        && let Err(error) = valid_exec_spec(spec)
+    {
+        return SecretIpcResponse::Error { error };
+    }
+    let claimed_requester = sanitize_secret_label(&claimed_requester, MAX_SECRET_REQUESTER_CHARS);
+    let requester = identity.verified_label();
     let Some(purpose) = sanitize_secret_label(&purpose, MAX_SECRET_PURPOSE_CHARS) else {
         return SecretIpcResponse::Error {
             error: "purpose is required".into(),
@@ -376,13 +511,16 @@ pub async fn request_release(
     let request_id = crate::decision::new_request_id();
     let mut nonce = [0u8; 32];
     rand::thread_rng().fill(&mut nonce);
-    let challenge = secret_release_challenge(
+    let challenge = secret_release_challenge_with_peer(
         &nonce,
         &request_id,
         &reference,
         &requester,
         &purpose,
         ttl_secs,
+        identity.uid,
+        identity.pid,
+        &identity.exe,
     );
     let now = unix_now();
     let payload = SecretReleasePayload {
@@ -391,6 +529,10 @@ pub async fn request_release(
         hostname: ctx.hostname(),
         reference: reference.clone(),
         requester: requester.clone(),
+        claimed_requester: claimed_requester.clone(),
+        peer_uid: identity.uid,
+        peer_pid: identity.pid,
+        peer_exe: identity.exe.clone(),
         purpose: purpose.clone(),
         ttl_secs,
         created_at: now,
@@ -494,6 +636,7 @@ pub async fn request_release(
                     ActiveLease {
                         meta: meta.clone(),
                         secret: secret.clone(),
+                        child_pid: None,
                     },
                 );
                 ctx.secrets.record(SecretAuditEvent {
@@ -513,13 +656,27 @@ pub async fn request_release(
                     "secret released to approved local requester"
                 );
                 broadcast_secret_state(ctx).await;
-                SecretIpcResponse::Released {
-                    lease_id,
-                    request_id,
-                    reference: payload.reference,
-                    secret,
-                    expires_at,
-                    ttl_secs: payload.ttl_secs,
+                if let Some(spec) = exec {
+                    run_supervised_exec(
+                        ctx,
+                        lease_id,
+                        request_id,
+                        payload.reference,
+                        expires_at,
+                        payload.ttl_secs,
+                        secret,
+                        spec,
+                    )
+                    .await
+                } else {
+                    SecretIpcResponse::Released {
+                        lease_id,
+                        request_id,
+                        reference: payload.reference,
+                        secret,
+                        expires_at,
+                        ttl_secs: payload.ttl_secs,
+                    }
                 }
             }
             Err(error) => {
@@ -572,6 +729,89 @@ async fn fetch_secret(ctx: &Arc<Ctx>, reference: &str) -> Result<String, String>
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "deadbolt returned an empty field".to_string())?;
     Ok(secret)
+}
+
+async fn run_supervised_exec(
+    ctx: &Arc<Ctx>,
+    lease_id: String,
+    request_id: String,
+    reference: String,
+    expires_at: u64,
+    ttl_secs: u64,
+    secret: String,
+    spec: SecretExecSpec,
+) -> SecretIpcResponse {
+    let mut command = tokio::process::Command::new(&spec.command[0]);
+    command
+        .args(&spec.command[1..])
+        .env(&spec.env, &secret)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = revoke_lease(ctx, &lease_id, "exec_spawn_failed");
+            return SecretIpcResponse::Error {
+                error: format!("failed to start supervised command: {error}"),
+            };
+        }
+    };
+    if let Some(pid) = child.id() {
+        if let Some(lease) = ctx.secrets.leases.lock().unwrap().get_mut(&lease_id) {
+            lease.child_pid = Some(pid as i32);
+        }
+    }
+    drop(secret);
+
+    loop {
+        tokio::select! {
+            status = child.wait() => {
+                let exit_code = status.ok().and_then(|s| s.code());
+                let revoked = {
+                    let mut leases = ctx.secrets.leases.lock().unwrap();
+                    if let Some(lease) = leases.get_mut(&lease_id) {
+                        lease.child_pid = None;
+                        false
+                    } else {
+                        true
+                    }
+                };
+                return SecretIpcResponse::Executed {
+                    lease_id,
+                    request_id,
+                    reference,
+                    expires_at,
+                    ttl_secs,
+                    exit_code,
+                    revoked,
+                };
+            }
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                let alive = ctx.secrets.leases.lock().unwrap().contains_key(&lease_id);
+                if !alive {
+                    if let Some(pid) = child.id() {
+                        kill_supervised_child(pid as i32);
+                    }
+                    let _ = child.wait().await;
+                    return SecretIpcResponse::Executed {
+                        lease_id,
+                        request_id,
+                        reference,
+                        expires_at,
+                        ttl_secs,
+                        exit_code: None,
+                        revoked: true,
+                    };
+                }
+            }
+        }
+    }
 }
 
 /// Apply a phone verdict for a pending secret-release request.
@@ -673,6 +913,9 @@ pub fn revoke_lease(ctx: &Arc<Ctx>, lease_id: &str, source: &str) -> SecretIpcRe
     SecretHub::expire_locked(&mut leases, &mut audit);
     match leases.remove(lease_id) {
         Some(lease) => {
+            if let Some(pid) = lease.child_pid {
+                kill_supervised_child(pid);
+            }
             audit.push(SecretAuditEvent {
                 request_id: lease.meta.request_id,
                 lease_id: Some(lease.meta.lease_id.clone()),
@@ -735,12 +978,26 @@ pub async fn ipc_request(path: &Path, request: &SecretIpcRequest) -> anyhow::Res
     let owner = std::fs::symlink_metadata(path)?.uid();
     ensure!(daemon == owner, "unexpected secret socket owner");
     write_secret_frame(&mut socket, request).await?;
-    // Approval can take up to MAX_WAIT_SECS; keep the client budget above that.
-    tokio::time::timeout(Duration::from_secs(MAX_WAIT_SECS + 15), async {
-        read_secret_frame::<SecretIpcResponse>(&mut socket).await
-    })
-    .await
-    .context("secret request timed out waiting for the host")?
+    // The daemon sends nothing until Face ID approval or denial. Wait for the
+    // first response byte for the full approval window, then apply the short
+    // framing timeout once bytes start arriving.
+    let idle = match request {
+        SecretIpcRequest::Release {
+            timeout_secs,
+            ttl_secs,
+            exec,
+            ..
+        } => {
+            let wait = timeout_secs.unwrap_or(DEFAULT_SECRET_WAIT_SECS);
+            if exec.is_some() {
+                Duration::from_secs(wait + ttl_secs.unwrap_or(60) + 30)
+            } else {
+                Duration::from_secs(wait.max(MAX_WAIT_SECS) + 15)
+            }
+        }
+        _ => Duration::from_secs(15),
+    };
+    read_secret_frame_with_idle::<SecretIpcResponse>(&mut socket, idle).await
 }
 
 /// Decode a vault-broker frame in tests.
@@ -843,6 +1100,14 @@ mod tests {
         Ctx::new(&cfg, state).unwrap()
     }
 
+    fn test_identity() -> PeerIdentity {
+        PeerIdentity {
+            uid: crate::current_uid(),
+            pid: std::process::id() as i32,
+            exe: "/usr/bin/test-agent".into(),
+        }
+    }
+
     fn spawn_vault_broker(ctx: Arc<Ctx>, payload: serde_json::Value) {
         let (connection_id, mut rx) = ctx.agent.register_vault().expect("vault broker slot");
         tokio::spawn(async move {
@@ -899,6 +1164,8 @@ mod tests {
                     "release train".into(),
                     Some(60),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -928,6 +1195,9 @@ mod tests {
             } => {
                 assert_eq!(secret, "s3cr3t-token");
                 assert_eq!(reference, "deadbolt://GitHub/token");
+                let pending_label = ctx.secrets.lease_snapshot()[0].requester.clone();
+                assert!(pending_label.starts_with("uid="), "{pending_label}");
+                assert!(!pending_label.contains("deploy-agent"));
                 let leases = ctx.secrets.lease_snapshot();
                 assert_eq!(leases.len(), 1);
                 assert_eq!(leases[0].lease_id, lease_id);
@@ -958,6 +1228,8 @@ mod tests {
                     "release train".into(),
                     Some(60),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -994,6 +1266,8 @@ mod tests {
             "release train".into(),
             Some(60),
             Some(5),
+            test_identity(),
+            None,
         )
         .await;
         match err {
@@ -1025,6 +1299,8 @@ mod tests {
                     "ci".into(),
                     Some(30),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -1069,6 +1345,8 @@ mod tests {
                     "ci".into(),
                     Some(30),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -1113,6 +1391,8 @@ mod tests {
                     "ci".into(),
                     Some(15),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -1162,6 +1442,7 @@ mod tests {
                     expires_at: 1,
                 },
                 secret: "expired-secret".into(),
+                child_pid: None,
             },
         );
         assert!(ctx.secrets.lease_snapshot().is_empty());
@@ -1187,6 +1468,8 @@ mod tests {
             "ci".into(),
             Some(30),
             Some(5),
+            test_identity(),
+            None,
         )
         .await
         {
@@ -1216,6 +1499,8 @@ mod tests {
                     "ci".into(),
                     Some(30),
                     Some(5),
+                    test_identity(),
+                    None,
                 )
                 .await
             })
@@ -1269,4 +1554,101 @@ mod tests {
         assert_eq!(meta.permissions().mode() & 0o777, 0o660);
     }
 
+    #[test]
+    fn current_uid_does_not_require_procfs() {
+        assert_eq!(daemon_uid().unwrap(), crate::current_uid());
+    }
+
+    #[tokio::test]
+    async fn client_waits_past_the_short_framing_timeout_for_approval() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            write_secret_frame(
+                &mut server,
+                &SecretIpcResponse::Denied {
+                    request_id: "sec-1".into(),
+                    reason: "late".into(),
+                },
+            )
+            .await
+            .unwrap();
+        });
+        let response = read_secret_frame_with_idle::<SecretIpcResponse>(
+            &mut client,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        writer.await.unwrap();
+        assert!(matches!(
+            response,
+            SecretIpcResponse::Denied { reason, .. } if reason == "late"
+        ));
+    }
+
+    #[tokio::test]
+    async fn revoke_kills_a_supervised_exec_child() {
+        let passkey = make_passkey();
+        let ctx = test_ctx("exec-revoke", &passkey, true);
+        spawn_vault_broker(
+            ctx.clone(),
+            serde_json::json!({ "ok": true, "stdout": "exec-secret\n" }),
+        );
+        let waiter = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                request_release(
+                    &ctx,
+                    "deadbolt://GitHub/token".into(),
+                    "deploy-agent".into(),
+                    "ci".into(),
+                    Some(30),
+                    Some(5),
+                    test_identity(),
+                    Some(SecretExecSpec {
+                        env: "DEADBOLT_SECRET".into(),
+                        command: vec!["/bin/sleep".into(), "30".into()],
+                    }),
+                )
+                .await
+            })
+        };
+        let (request_id, challenge) = wait_for_pending(&ctx).await;
+        let (auth, client, sig) = sign_assertion(&passkey, &challenge);
+        apply_secret_verdict(
+            &ctx,
+            &"ab".repeat(32),
+            &IrohMessage::SecretReleaseApprove {
+                request_id,
+                credential_id: passkey.cred_id.clone(),
+                authenticator_data_b64: auth,
+                client_data_json_b64: client,
+                signature_b64: sig,
+            },
+        )
+        .unwrap();
+        let lease_id = loop {
+            let found = ctx
+                .secrets
+                .leases
+                .lock()
+                .unwrap()
+                .values()
+                .find(|lease| lease.child_pid.is_some())
+                .map(|lease| lease.meta.lease_id.clone());
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        match revoke_lease(&ctx, &lease_id, "pwa") {
+            SecretIpcResponse::Revoked { ok: true, .. } => {}
+            other => panic!("expected revoke, got {other:?}"),
+        }
+        match waiter.await.unwrap() {
+            SecretIpcResponse::Executed { revoked: true, .. } => {}
+            other => panic!("expected revoked exec, got {other:?}"),
+        }
+    }
 }

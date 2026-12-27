@@ -45,7 +45,20 @@ fn approval_card(pending: &PendingSecretRelease, k: &rune_kit::Kit) -> El {
         .child(
             text(request.requester.clone())
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base),
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(
+            text(
+                request
+                    .claimed_requester
+                    .as_ref()
+                    .map(|label| format!("Claimed label · {label}"))
+                    .unwrap_or_else(|| "Verified from local peer credentials".into()),
+            )
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .wrap(),
         )
         .child(
             text(request.reference.clone())

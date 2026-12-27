@@ -207,6 +207,10 @@ async fn secret_request(
     if !exec && !command.is_empty() {
         anyhow::bail!("trailing command requires --exec");
     }
+    let exec_spec = exec.then(|| sudoloco_protocol::secret::SecretExecSpec {
+        env: env_name,
+        command,
+    });
     let response = sudoloco_daemon::secret::ipc_request(
         &sudoloco_daemon::secret::secret_socket_path(),
         &sudoloco_protocol::secret::SecretIpcRequest::Release {
@@ -215,6 +219,7 @@ async fn secret_request(
             purpose,
             ttl_secs: ttl,
             timeout_secs: Some(timeout_secs),
+            exec: exec_spec,
         },
     )
     .await?;
@@ -227,45 +232,49 @@ async fn secret_request(
             expires_at,
             ttl_secs,
         } => {
-            if exec {
-                let status = std::process::Command::new(&command[0])
-                    .args(&command[1..])
-                    .env(&env_name, &secret)
-                    .status()
-                    .with_context(|| format!("running {}", command[0]))?;
-                // Drop the secret from this process as soon as the child starts.
-                drop(secret);
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "approved": true,
-                        "lease_id": lease_id,
-                        "request_id": request_id,
-                        "reference": reference,
-                        "expires_at": expires_at,
-                        "ttl_secs": ttl_secs,
-                        "exit_code": status.code(),
-                    })
-                );
-                if !status.success() {
-                    std::process::exit(status.code().unwrap_or(1));
-                }
-                Ok(())
-            } else {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "approved": true,
-                        "lease_id": lease_id,
-                        "request_id": request_id,
-                        "reference": reference,
-                        "secret": secret,
-                        "expires_at": expires_at,
-                        "ttl_secs": ttl_secs,
-                    }))?
-                );
-                Ok(())
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "approved": true,
+                    "lease_id": lease_id,
+                    "request_id": request_id,
+                    "reference": reference,
+                    "secret": secret,
+                    "expires_at": expires_at,
+                    "ttl_secs": ttl_secs,
+                }))?
+            );
+            Ok(())
+        }
+        sudoloco_protocol::secret::SecretIpcResponse::Executed {
+            lease_id,
+            request_id,
+            reference,
+            expires_at,
+            ttl_secs,
+            exit_code,
+            revoked,
+        } => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "approved": true,
+                    "lease_id": lease_id,
+                    "request_id": request_id,
+                    "reference": reference,
+                    "expires_at": expires_at,
+                    "ttl_secs": ttl_secs,
+                    "exit_code": exit_code,
+                    "revoked": revoked,
+                })
+            );
+            if revoked {
+                anyhow::bail!("supervised secret lease was revoked");
             }
+            if exit_code.unwrap_or(1) != 0 {
+                std::process::exit(exit_code.unwrap_or(1));
+            }
+            Ok(())
         }
         sudoloco_protocol::secret::SecretIpcResponse::Denied { request_id, reason } => {
             println!(

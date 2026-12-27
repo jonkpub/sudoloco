@@ -164,8 +164,7 @@ fn expected_agent_uid() -> anyhow::Result<u32> {
         Err(std::env::VarError::NotPresent) => {
             // A manually launched daemon without installer configuration
             // fails closed to its own UID (normally root), not the socket group.
-            use std::os::unix::fs::MetadataExt;
-            let uid = std::fs::metadata("/proc/self")?.uid();
+            let uid = crate::current_uid();
             warn!("{AGENT_UID_ENV} is unset; agent socket accepts only daemon UID {uid}");
             Ok(uid)
         }
@@ -810,9 +809,7 @@ mod tests {
     }
 
     fn current_uid() -> u32 {
-        use std::os::unix::fs::MetadataExt;
-
-        std::fs::metadata("/proc/self").unwrap().uid()
+        crate::current_uid()
     }
 
     #[test]
