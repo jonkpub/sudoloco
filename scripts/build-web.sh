@@ -134,6 +134,8 @@ cp "$root/crates/app/web/index.html" \
    "$root/crates/app/web/apple-touch-icon-167x167.png" \
    "$root/crates/app/web/apple-touch-icon-180x180.png" \
    "$root/crates/app/web/bridge.js" \
+   "$root/crates/app/web/signaling-client.mjs" \
+   "$root/crates/app/web/signaling-presence.mjs" \
    "$root/crates/app/web/jsQR.js" \
    "$root/crates/app/web/jsQR.LICENSE" \
    "$next/"

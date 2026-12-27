@@ -17,6 +17,8 @@ const SHELL = [
   './apple-touch-icon.png',
   './jsQR.js',
   './bridge.js',
+  './signaling-client.mjs',
+  './signaling-presence.mjs',
   './app.js',
   './app_bg.wasm',
 ];
