@@ -1,0 +1,47 @@
+namespace sudoloco_blood_pwa
+// Packed view state, not an authorization decision. Low 4 bits are tab;
+// remaining flags are independent disclosure panels. No credentials enter WASM.
+@export("initial") pub fn initial() -> u32 { 16 }
+@export("reduce") pub fn reduce(state: u32, action: u32) -> u32 {
+    let safe = state & 2047
+    if action >= 1 && action <= 4 { return (safe & 2032) | (action - 1) }
+    if action == 10 { return safe ^ 16 }
+    if action == 11 { return safe ^ 32 }
+    if action == 12 { return safe ^ 64 }
+    if action == 13 { return safe ^ 128 }
+    if action == 14 { return safe ^ 256 }
+    // 20..22 simulate upstream status events for the isolated preview.
+    if action == 20 { return (safe & 511) | 512 }
+    if action == 21 { return (safe & 511) | 1024 }
+    if action == 22 { return safe & 511 }
+    state
+}
+@export("island_mode") pub fn island_mode(state: u32) -> u32 {
+    if (state & 1024) != 0 { return 2 }
+    if (state & 512) != 0 { return 1 }
+    0
+}
+test "disclosures do not change navigation" {
+    let s = initial()
+    assert (reduce(s, 11) & 15) == (s & 15)
+    assert reduce(reduce(s, 11), 11) == s
+}
+test "tabs retain disclosure state" {
+    let s = reduce(initial(), 12)
+    assert (reduce(s, 3) & 64) != 0
+    assert (reduce(s, 3) & 15) == 2
+}
+test "island state changes with event" {
+    assert island_mode(reduce(initial(), 20)) == 1
+    assert island_mode(reduce(initial(), 21)) == 2
+    assert island_mode(reduce(initial(), 22)) == 0
+}
+test "unknown input does not mutate" { assert reduce(42, 999) == 42 }
+
+@export("panel_open") pub fn panel_open(state: u32, flag: u32) -> u32 { if (state & flag) != 0 { 1 } else { 0 } }
+@export("active_tab") pub fn active_tab(state: u32) -> u32 { state & 15 }
+test "island persists across disclosure and navigation" {
+    let s = reduce(initial(), 20)
+    assert island_mode(reduce(reduce(s, 14), 2)) == 1
+    assert panel_open(reduce(s, 14), 256) == 1
+}

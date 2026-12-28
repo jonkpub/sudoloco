@@ -1,0 +1,1 @@
+Package { name: "sudoloco_blood_pwa", ffi: Ffi { symbols: ["markup", "initial", "reduce", "island_mode", "panel_open", "active_tab"] } }
