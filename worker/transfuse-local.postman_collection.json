@@ -1,0 +1,36 @@
+{
+  "info": {
+    "name": "SudoLoco - disposable Hub HTTP boundary",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Loopback-only read probes; no credentials, host actions, writes, or push."
+  },
+  "auth": {
+    "type": "noauth"
+  },
+  "item": [
+    {
+      "name": "Host list without relay credential - expect 401",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "http://127.0.0.1:5173/api/hosts?limit=1"
+      }
+    },
+    {
+      "name": "Caller selected hub - expect 401",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "http://127.0.0.1:5173/api/hosts?hub=transfuse-fixture"
+      }
+    },
+    {
+      "name": "VAPID public-key route without relay credential - expect 401",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "http://127.0.0.1:5173/api/push/vapid"
+      }
+    }
+  ]
+}

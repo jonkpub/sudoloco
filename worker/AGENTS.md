@@ -30,3 +30,7 @@ Covers the production control/history Worker (`worker/`, name `sudoloco-hub`) an
   - Wave 2–4 enforcement libraries remain unwired on dispatch.
   - `worker/mesh/volumes/index.mjs`: use timing-safe secret comparisons (not `===`) and enforce streaming body caps rather than trusting `Content-Length`.
 - Enrolled Ed25519 nodes authenticate `/claim`, `/complete`, `/cancel-ack`, `/transfer/*`, and attestation with `X-Sudoloco-Node-Auth` (method, path, timestamp, nonce, body digest) over HTTPS. Coordinator grants for enrolled nodes use a server-side HMAC derived from `MESH_OWNER`. Hardware attestation requires `MESH_HARDWARE_KEYS` object entries with both a trusted key and approved measurements.
+
+## Interactive HTTP diagnostics
+
+Use the optional, credential-free [Transfuse local collection](TRANSFUSE.md) for human-readable status and body inspection of the disposable loopback Hub only. Never send live relay credentials or expose authority/mesh operations through it; preserve the real-workerd CI gates and keep privileged traffic on Iroh.
