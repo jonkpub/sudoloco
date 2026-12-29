@@ -27,6 +27,10 @@ python3 scripts/check-anomaly-pins.py
 python3 scripts/publish-handbook.py --check
 ```
 
+## Interactive API inspection
+
+For visual HTTP debugging of the Hub control/history Worker, consult [worker/TRANSFUSE.md](worker/TRANSFUSE.md). Use only a fresh synthetic loopback instance; no production credentials, endpoints, remote commands, approvals, vault operations, or unrestricted saved-request agent execution. Transfuse supplements the existing programmatic and real-workerd gates; it does not replace Iroh, WebAuthn, WebSocket, or test tooling.
+
 ## Directory & Scoped Guidance Map
 
 Read the nearest scoped `AGENTS.md` before editing a subsystem:
