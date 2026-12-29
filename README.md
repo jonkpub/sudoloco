@@ -224,7 +224,9 @@ loco=/Applications/SudoLoco.app/Contents/MacOS/loco
 ```
 
 Replace `<full-phone-node-id>` with the 64-character ID from status. Use
-`off` to revoke writes. Unlock again after changing access. The editor can
+`off` to revoke writes. Changing access locks the phone's vault and clears
+revealed fields and drafts on connected screens. Unlock again to see the
+updated permissions. The editor can
 create logins and replace passwords on existing logins. Each save requires
 fresh verification. Recent changes show the last 12 outcomes for this phone
 in daemon memory. They contain no item names or values.

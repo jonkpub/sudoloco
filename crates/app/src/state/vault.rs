@@ -67,6 +67,27 @@ impl App {
         self.vault_epoch = self.vault_epoch.wrapping_add(1);
     }
 
+    pub fn seal_vault(&mut self) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        crate::net_wasm::invalidate_vault();
+        self.purge_vault();
+        self.vault_unlocked = false;
+        self.vault_ttl_secs = 0;
+    }
+
+    pub fn accept_vault_unlock(&mut self, epoch: u64, expires_in_secs: u64) {
+        if epoch != self.vault_epoch || !self.link.is_direct() || expires_in_secs == 0 {
+            return;
+        }
+        self.purge_vault();
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        crate::bridge::set_vault_open(true);
+        self.vault_unlocked = true;
+        self.vault_ttl_secs = expires_in_secs;
+        self.announce_unlock();
+        self.browse(String::new(), String::new());
+    }
+
     fn send_vault(&mut self, action: &str, body: impl serde::Serialize) {
         if !self.vault_unlocked || !self.link.is_direct() || self.browser.busy {
             return;
@@ -153,6 +174,23 @@ impl App {
         let raw = match result {
             Ok(raw) => raw,
             Err(error) => {
+                // Older daemons reported closed sessions as prose. A locked
+                // desktop store ("locked") is distinct from a lost phone grant.
+                if matches!(
+                    error.as_str(),
+                    "session_locked"
+                        | "read_only"
+                        | "vault session locked: verify Face ID first"
+                        | "peer is not paired or lacks can_vault"
+                ) {
+                    self.seal_vault();
+                    self.show_toast(if action == "prepare_login" {
+                        "Vault locked. Check the host before retrying."
+                    } else {
+                        "Vault access changed. Unlock again."
+                    });
+                    return;
+                }
                 self.browser.notice = Some(match error.as_str() {
                     "deadbolt_plugin_disabled" => "This agent needs the Deadbolt plugin.",
                     "stopped" | "not set up" => "Open Deadbolt and set up a vault on the host.",
@@ -160,7 +198,6 @@ impl App {
                     "missing" => "Deadbolt CLI not found on the host.",
                     "incompatible" => "Update Deadbolt on the host.",
                     "too_large" => "Too many results. Try a narrower search.",
-                    "read_only" => "This phone has read-only access.",
                     "cancelled" => "Save cancelled. No change sent.",
                     "approval_failed" => "Approval expired or refused. Unlock and retry.",
                     "uncertain" => "Save unconfirmed. Refresh and check before retrying.",
@@ -170,7 +207,7 @@ impl App {
                 if error == "uncertain" {
                     self.browser.editor = None;
                 }
-                if matches!(error.as_str(), "locked" | "stopped" | "read_only") {
+                if matches!(error.as_str(), "locked" | "stopped") {
                     self.browser.catalog = Catalog::default();
                     self.browser.editor = None;
                 }
@@ -209,6 +246,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_seal_drops_display_and_rejects_late_unlock_and_field_replies() {
+        for error in [
+            None,
+            Some("session_locked"),
+            Some("read_only"),
+            Some("vault session locked: verify Face ID first"),
+            Some("peer is not paired or lacks can_vault"),
+        ] {
+            let mut s = sample();
+            s.unlock_vault();
+            s.receive_field("password".into(), r#"{"ok":true,"stdout":"fixture"}"#);
+            s.vault[0].revealed = true;
+            s.browser.catalog.writable = true;
+            s.browser.editor = Some(Editor::new(None));
+            s.browser.busy = true;
+            s.vault_query = TextEdit::new("query");
+            let epoch = s.vault_epoch;
+            match error {
+                Some(code) => s.vault_reply(epoch, "field", String::new(), Err(code.into())),
+                None => s.seal_vault(),
+            }
+            s.accept_vault_unlock(epoch, 60);
+            s.vault_reply(
+                epoch,
+                "field",
+                "password".into(),
+                Ok(r#"{"ok":true,"stdout":"late"}"#.into()),
+            );
+            assert!(!s.vault_unlocked);
+            assert_eq!(s.vault_ttl_secs, 0);
+            assert!(s.vault.is_empty() && s.vault_query.text.is_empty());
+            assert!(!s.browser.catalog.writable && !s.browser.busy && s.browser.editor.is_none());
+            s.accept_vault_unlock(s.vault_epoch, 60);
+            assert!(s.vault_unlocked && s.vault.is_empty());
+        }
+    }
+
     #[test]
     fn locks_drop_drafts_and_late_results() {
         let mut s = sample();

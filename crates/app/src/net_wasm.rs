@@ -79,7 +79,7 @@ enum Cmd {
     Delivery(sudoloco_protocol::DeliveryChange),
     Approve { request_id: String, challenge_b64: String, message: Option<String> },
     Respond(RequestKey, Box<IrohMessage>),
-    VaultUnlock,
+    VaultUnlock(u64),
     VaultLock,
     Vault { action: String, payload: String, epoch:u64 },
     SecretApprove { request_id: String, challenge_b64: String },
@@ -860,7 +860,7 @@ async fn run(
                     }),
                 }
             }
-            Cmd::VaultUnlock => {
+            Cmd::VaultUnlock(epoch) => {
                 if vault_conn.as_ref().is_some_and(|c|c.close_reason().is_some()){vault_conn=None;}
                 let conn = match &vault_conn {
                     Some(c) => c.clone(),
@@ -894,14 +894,26 @@ async fn run(
                                     client_data_json_b64: fields["clientDataJSON"].as_str().unwrap_or_default().into(),
                                     signature_b64: fields["signature"].as_str().unwrap_or_default().into(),
                                 };
-                                if let Ok(Some(reply)) = request(&conn, &unlock).await {
-                                    apply_event(&app, &conn, reply);
+                                match request(&conn, &unlock).await {
+                                    Ok(Some(IrohMessage::VaultSessionState {
+                                        unlocked: true, expires_in_secs, ..
+                                    })) if conn.close_reason().is_none() => {
+                                        app.update(move |s, tx| {
+                                            s.accept_vault_unlock(epoch, expires_in_secs);
+                                            tx.instant();
+                                        });
+                                    }
+                                    Ok(Some(reply)) => apply_event(&app, &conn, reply),
+                                    _ => app.update(|s, tx| {
+                                        s.seal_vault();
+                                        s.show_toast("Vault unlock unavailable");
+                                        tx.instant();
+                                    }),
                                 }
                             }
                             Err(e) => {
                                 app.update(move |s, tx| {
-                                    s.vault_unlocked = false;
-                                    s.vault_ttl_secs = 0;
+                                    s.seal_vault();
                                     s.show_toast(format!("Vault Face ID cancelled: {e}"));
                                     tx.instant();
                                 });
@@ -919,8 +931,17 @@ async fn run(
             }
             Cmd::VaultLock => {
                 if let Some(conn) = &vault_conn {
-                    if let Ok(Some(reply)) = request(conn, &IrohMessage::VaultLock).await {
-                        apply_event(&app, conn, reply);
+                    // The UI sealed synchronously. Reapplying the acknowledgement
+                    // would invalidate a fresh unlock queued while it was in flight.
+                    let sealed = tokio::select! {
+                        result = request(conn, &IrohMessage::VaultLock) =>
+                            matches!(result, Ok(Some(IrohMessage::VaultSessionState {
+                                unlocked: false, expires_in_secs: 0, ..
+                            }))),
+                        _ = bridge::sleep(4000.) => false,
+                    };
+                    if !sealed {
+                        conn.close(0u32.into(), b"vault lock unconfirmed");
                     }
                 }
             }
@@ -976,7 +997,7 @@ async fn vault_operation(conn:&Connection,node:&str,action:&str,payload:String,e
     let assertion=serde_json::from_str(&json).map_err(|_|"cancelled")?;
     let body=serde_json::to_string(&Commit{change,assertion}).map_err(|_|"invalid_login")?;
     vault_call(conn,"commit_login",body).await.map_err(|e|match e.as_str(){
-        "read_only"|"approval_failed"|"invalid_login"=>e,_=>"uncertain".into()
+        "read_only"|"approval_failed"|"invalid_login"|"session_locked"=>e,_=>"uncertain".into()
     })
 }
 
@@ -1124,16 +1145,15 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         }
         // Only the matching request stream can acknowledge an in-flight response.
         IrohMessage::DecisionResult { .. } => {}
-        IrohMessage::VaultSessionState { unlocked, expires_in_secs, message } => {
+        // A push may seal the vault. Only the matching unlock request can open it.
+        IrohMessage::VaultSessionState { unlocked: false, message, .. } => {
             app.update(move |s, tx| {
-                s.purge_vault();
-                bridge::set_vault_open(unlocked);
-                s.vault_unlocked = unlocked;
-                s.vault_ttl_secs = expires_in_secs;
-                if unlocked { s.announce_unlock(); s.browse(String::new(),String::new()); } else { s.show_toast(message); }
+                s.seal_vault();
+                s.show_toast(message);
                 tx.instant();
             });
         }
+        IrohMessage::VaultSessionState { unlocked: true, .. } => {}
         IrohMessage::VaultRpcResult { ok, .. } => {
             app.update(move |s, tx| {
                 s.show_toast(if ok { "Vault request completed" } else { "Vault request failed" });
@@ -1342,14 +1362,18 @@ async fn send_response(app: &rune::AppHandle<App>, conn: &Connection, key: Reque
 }
 
 /// Request a Face ID WebAuthn challenge + unlock on `/sudoloco/vault/1`.
-pub fn vault_unlock(net: NetHandle) {
-    let _ = net.tx.send(Cmd::VaultUnlock);
+pub fn vault_unlock(net: NetHandle, epoch: u64) {
+    let _ = net.tx.send(Cmd::VaultUnlock(epoch));
+}
+
+/// A host-initiated seal must also cancel a pending WebAuthn write.
+pub fn invalidate_vault() {
+    VAULT_EPOCH.set(0);
+    bridge::set_vault_open(false);
 }
 
 /// Immediately lock the `/sudoloco/vault/1` session.
 pub fn vault_lock(net: NetHandle) {
-    VAULT_EPOCH.set(0);
-    bridge::set_vault_open(false);
     let _ = net.tx.send(Cmd::VaultLock);
 }
 

@@ -58,7 +58,10 @@ the unprivileged desktop user).
   agent invokes a fixed set of CLI operations without a shell. Unlocking the
   store stays local. Catalog reads use allowlisted MCP metadata calls.
   A separate write grant and a fresh, change-bound WebAuthn assertion gate
-  login creation and password replacement. Only the host constructs the
+  login creation and password replacement. Changing that grant invalidates
+  pending challenges and seals the phone's session. Each connected vault
+  lane receives a lock event so the app can discard revealed fields, drafts
+  and late replies. Only the host constructs the
   single-login import document or password assignment, both sent on stdin
   (`crates/agent/src/deadbolt/catalog.rs`, `crates/daemon/src/iroh_node/vault.rs`).
 - **Loopback-only `SUDOLOCO_VOXL_WS`:** `parse_voxl_ws_url` (`crates/agent/src/stream.rs:722-763`)

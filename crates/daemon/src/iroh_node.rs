@@ -52,6 +52,8 @@ struct PendingVaultChallenge {
 pub struct VaultSessions {
     ttl: Duration,
     inner: Mutex<VaultSessionMap>,
+    // One subscriber per live vault lane, including overlapping page reloads.
+    grant_changes: tokio::sync::broadcast::Sender<String>,
 }
 
 #[derive(Default)]
@@ -67,6 +69,7 @@ impl VaultSessions {
         VaultSessions {
             ttl,
             inner: Mutex::new(VaultSessionMap::default()),
+            grant_changes: tokio::sync::broadcast::channel(32).0,
         }
     }
 
@@ -89,26 +92,40 @@ impl VaultSessions {
         challenge
     }
 
-    /// Consume the active challenge if present and unexpired.
-    pub fn take_challenge(&self, peer_hex: &str) -> Option<[u8; 32]> {
+    /// Verification reads the pairing under the state mutex. Keep the challenge
+    /// revocable while doing that work, then consume it and unlock atomically.
+    fn verify_unlock(
+        &self,
+        peer_hex: &str,
+        verify: impl FnOnce([u8; 32]) -> Result<(), String>,
+    ) -> Result<u64, String> {
+        const STALE: &str = "no active vault challenge; request a fresh one";
         let key = peer_hex.to_ascii_lowercase();
+        let challenge = {
+            let inner = self.inner.lock().unwrap();
+            let pending = inner.challenges.get(&key).ok_or(STALE)?;
+            if Instant::now() >= pending.expires_at {
+                return Err(STALE.into());
+            }
+            pending.challenge
+        };
+        let verified = verify(challenge);
         let mut inner = self.inner.lock().unwrap();
-        let entry = inner.challenges.remove(&key)?;
-        if Instant::now() > entry.expires_at {
-            return None;
+        let pending = inner.challenges.get(&key).ok_or(STALE)?;
+        if pending.challenge != challenge || Instant::now() >= pending.expires_at {
+            return Err(STALE.into());
         }
-        Some(entry.challenge)
+        inner.challenges.remove(&key);
+        verified?;
+        inner.writes.remove(&key);
+        inner.unlocked_until.insert(key, Instant::now() + self.ttl);
+        Ok(self.ttl_secs())
     }
 
-    /// Record a successful Face ID verification on `/sudoloco/vault/1`,
-    /// unlocking `VaultRpc` until `now + ttl`.
-    pub fn mark_unlocked(&self, peer_hex: &str) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
-        inner.writes.remove(&peer_hex.to_ascii_lowercase());
-        inner
-            .unlocked_until
-            .insert(peer_hex.to_ascii_lowercase(), Instant::now() + self.ttl);
-        self.ttl_secs()
+    #[cfg(test)]
+    pub(crate) fn mark_unlocked(&self, peer_hex: &str) {
+        self.issue_challenge(peer_hex);
+        self.verify_unlock(peer_hex, |_| Ok(())).unwrap();
     }
 
     /// Remaining seconds for an active session (`0` when locked or expired).
@@ -137,6 +154,13 @@ impl VaultSessions {
         inner.unlocked_until.remove(&key);
         inner.challenges.remove(&key);
         inner.writes.remove(&key);
+    }
+
+    pub(crate) fn grant_changed(&self, peer_hex: &str) {
+        self.lock(peer_hex);
+        // The host deadline may already be gone while another open page
+        // still displays a field, e.g. after a sibling tab disconnected.
+        let _ = self.grant_changes.send(peer_hex.to_ascii_lowercase());
     }
 }
 
@@ -564,6 +588,7 @@ async fn run_lane_connection(
 ) {
     let peer_hex = peer.to_string();
     let mut revoked = ctx.revocations.subscribe();
+    let mut grants = ctx.vault_sessions.grant_changes.subscribe();
     let initially_paired = is_paired(&ctx, &peer_hex);
     if lane != IrohLane::Auth && !initially_paired {
         conn.close(0u32.into(), b"unpaired");
@@ -649,6 +674,23 @@ async fn run_lane_connection(
     tokio::select! {
         _ = closed => {},
         _ = accept_loop => {},
+        // A grant change seals this phone's vault without interrupting
+        // Activity, Quick Shell or future secret-approval prompts. If a lane
+        // misses a notification or stalls, close it so the client seals too.
+        _ = async {
+            while let Ok(node) = grants.recv().await {
+                if node != peer_hex { continue; }
+                let msg = IrohMessage::VaultSessionState {
+                    unlocked: false,
+                    expires_in_secs: 0,
+                    message: "Vault access changed. Unlock again.".into(),
+                };
+                if !matches!(tokio::time::timeout(Duration::from_secs(4),
+                    send_to_peer(&conn, &msg)).await, Ok(Ok(()))) {
+                    break;
+                }
+            }
+        }, if lane == IrohLane::Vault => conn.close(0u32.into(), b"vault access changed"),
         _ = unpaired_ttl => {
             debug!(peer = %peer, "closing idle unpaired auth connection after TTL");
             conn.close(0u32.into(), b"unpaired timeout");
@@ -1102,25 +1144,15 @@ async fn handle_lane_message(
                     })
                     .await;
             }
-            if !peer_has_cap(ctx, peer_hex, |c| c.can_vault) {
+            if !peer_has_cap(ctx, peer_hex, |c| c.can_vault)
+                || !ctx.vault_sessions.is_unlocked(peer_hex)
+            {
                 return sink
                     .send(&IrohMessage::VaultRpcResult {
                         call_id,
                         ok: false,
                         payload_json: serde_json::json!({
-                            "error": "peer is not paired or lacks can_vault"
-                        })
-                        .to_string(),
-                    })
-                    .await;
-            }
-            if !ctx.vault_sessions.is_unlocked(peer_hex) {
-                return sink
-                    .send(&IrohMessage::VaultRpcResult {
-                        call_id,
-                        ok: false,
-                        payload_json: serde_json::json!({
-                            "error": "vault session locked: verify Face ID first"
+                            "error": "session_locked"
                         })
                         .to_string(),
                     })
@@ -1294,13 +1326,12 @@ fn unlock_vault_session(
     peer_hex: &str,
     msg: &IrohMessage,
 ) -> (bool, u64, String) {
-    let Some(challenge) = ctx.vault_sessions.take_challenge(peer_hex) else {
-        return (false, 0, "no active vault challenge; request a fresh one".into());
+    let ttl = match ctx.vault_sessions.verify_unlock(peer_hex, |challenge| {
+        verify_vault_assertion(ctx, peer_hex, msg, challenge)
+    }) {
+        Ok(ttl) => ttl,
+        Err(message) => return (false, 0, message),
     };
-    if let Err(message) = verify_vault_assertion(ctx,peer_hex,msg,challenge) {
-        return (false,0,message);
-    }
-    let ttl = ctx.vault_sessions.mark_unlocked(peer_hex);
     info!(peer = %peer_hex, ttl_secs = ttl, "vault lane unlocked via Face ID");
     (true, ttl, format!("vault unlocked for {ttl}s"))
 }
@@ -2021,7 +2052,7 @@ mod tests {
         assert!(matches!(
             &out[0],
             IrohMessage::VaultRpcResult { ok: false, payload_json, .. }
-                if payload_json.contains("locked")
+                if payload_json == r#"{"error":"session_locked"}"#
         ));
 
         // 4. VaultChallengeRequest -> Face ID WebAuthn VaultUnlock -> unlocked session.

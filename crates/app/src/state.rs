@@ -2610,7 +2610,7 @@ impl App {
     pub fn unlock_vault(&mut self) {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if let Some(net) = self.net.clone() {
-            crate::net_wasm::vault_unlock(net);
+            crate::net_wasm::vault_unlock(net, self.vault_epoch);
             return;
         }
         if cfg!(all(target_arch = "wasm32", not(site_preview))) {
@@ -2646,9 +2646,7 @@ impl App {
         if let Some(net) = self.net.clone() {
             crate::net_wasm::vault_lock(net);
         }
-        self.purge_vault();
-        self.vault_unlocked=false;
-        self.vault_ttl_secs=0;
+        self.seal_vault();
         if was_open { self.show_toast("Vault locked"); }
     }
 

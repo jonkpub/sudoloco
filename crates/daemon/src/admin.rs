@@ -104,7 +104,7 @@ fn permit_write(ctx: &Arc<Ctx>, host: &str, node: &str, allowed: bool) -> anyhow
     let _guard = crate::state_lock(&ctx.state_path)?;
     let mut disk = State::load(&ctx.state_path)?;
     ensure!(
-        disk.host_id == st.host_id && st.iroh_node_id()? == host,
+        disk.host_id == st.host_id && disk.iroh_node_id()? == host && st.iroh_node_id()? == host,
         "host identity changed"
     );
     let local = st
@@ -128,7 +128,7 @@ fn permit_write(ctx: &Arc<Ctx>, host: &str, node: &str, allowed: bool) -> anyhow
     saved.capabilities.can_vault_write = allowed;
     disk.save(&ctx.state_path)?;
     local.capabilities.can_vault_write = allowed;
-    ctx.vault_sessions.lock(node);
+    ctx.vault_sessions.grant_changed(node);
     Ok(())
 }
 
@@ -213,12 +213,24 @@ mod tests {
         // Force an atomic write failure without changing filesystem permissions.
         let blocked = cfg.state_path().with_extension("json.tmp");
         std::fs::create_dir(&blocked).unwrap();
+        assert!(vault_writes(&cfg, &a, true).await.is_err());
+        assert!(
+            !ctx.state
+                .lock()
+                .unwrap()
+                .find_peer(&a)
+                .unwrap()
+                .capabilities
+                .can_vault_write
+        );
         assert!(request(&cfg, &a).await.is_err());
         assert!(ctx.paired_node_ids().contains(&a));
         assert!(ctx.vault_sessions.is_unlocked(&a));
         assert!(revoked.try_recv().is_err());
         std::fs::remove_dir(&blocked).unwrap();
         vault_writes(&cfg, &a, true).await.unwrap();
+        assert!(!ctx.vault_sessions.is_unlocked(&a));
+        assert!(ctx.vault_sessions.is_unlocked(&b));
         assert!(
             State::load(&cfg.state_path())
                 .unwrap()
@@ -227,7 +239,10 @@ mod tests {
                 .capabilities
                 .can_vault_write
         );
+        ctx.vault_sessions.mark_unlocked(&a);
         vault_writes(&cfg, &a, false).await.unwrap();
+        assert!(!ctx.vault_sessions.is_unlocked(&a));
+        assert!(ctx.vault_sessions.is_unlocked(&b));
         assert!(
             !State::load(&cfg.state_path())
                 .unwrap()
@@ -284,6 +299,23 @@ mod tests {
             send.finish()?;
             read_msg(&mut recv).await
         }
+        async fn expect_sealed(conn: &Connection) -> anyhow::Result<()> {
+            loop {
+                let (_, mut recv) = conn.accept_bi().await?;
+                match read_msg(&mut recv).await? {
+                    Some(
+                        IrohMessage::SecretReleasePending { .. }
+                        | IrohMessage::SecretLeaseSnapshot { .. },
+                    ) => continue,
+                    Some(IrohMessage::VaultSessionState {
+                        unlocked: false,
+                        expires_in_secs: 0,
+                        ..
+                    }) => return Ok(()),
+                    _ => anyhow::bail!("unexpected vault event"),
+                }
+            }
+        }
 
         let server = endpoint().await?;
         let a = endpoint().await?;
@@ -321,8 +353,35 @@ mod tests {
             assert!(hello(&stream).await?.is_none());
             assert!(hello(&vault).await?.is_none());
             let host = ctx.state.lock().unwrap().iroh_node_id()?;
+            // Both open copies of the same phone must hide a revealed field
+            // before they make another request. Other devices stay unlocked.
+            let second = a.connect(server.addr(), IROH_ALPN_VAULT).await?;
+            assert!(hello(&second).await?.is_none());
+            ctx.vault_sessions.mark_unlocked(&b.id().to_string());
+            for allowed in [true, false] {
+                ctx.vault_sessions.mark_unlocked(&a.id().to_string());
+                if !allowed {
+                    // A session can disappear on the host ahead of the UI.
+                    ctx.vault_sessions.lock(&a.id().to_string());
+                }
+                permit_write(&ctx, &host, &a.id().to_string(), allowed)?;
+                tokio::try_join!(expect_sealed(&vault), expect_sealed(&second))?;
+                assert!(!ctx.vault_sessions.is_unlocked(&a.id().to_string()));
+                assert!(ctx.vault_sessions.is_unlocked(&b.id().to_string()));
+                assert!(hello(&vault).await?.is_none());
+                assert!(hello(&stream).await?.is_none());
+                assert!(matches!(
+                    hello(&auth).await?,
+                    Some(IrohMessage::HostStatus { .. })
+                ));
+            }
             revoke(&ctx, &host, &a.id().to_string())?;
-            tokio::join!(auth.closed(), stream.closed(), vault.closed());
+            tokio::join!(
+                auth.closed(),
+                stream.closed(),
+                vault.closed(),
+                second.closed()
+            );
             // Pairing may start on a new auth lane, but the revoked key alone
             // must no longer receive host state or the phone token.
             let reconnect = a.connect(server.addr(), IROH_ALPN_AUTH).await?;

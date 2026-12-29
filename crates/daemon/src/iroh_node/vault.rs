@@ -157,7 +157,7 @@ pub(super) async fn dispatch(
         );
     }
     if !ctx.vault_sessions.is_unlocked(peer) || !peer_has_cap(ctx, peer, |c| c.can_vault) {
-        return denied("locked");
+        return denied("session_locked");
     }
     if !ok {
         let parsed: serde_json::Value = serde_json::from_str(&result).unwrap_or_default();
@@ -224,7 +224,7 @@ mod tests {
         assert!(s.propose("a", &change).is_none());
         s.mark_unlocked("a");
         let c = s.propose("a", &change).unwrap();
-        assert!(s.take_challenge("a").is_none());
+        assert!(s.verify_unlock("a", |_| Ok(())).is_err());
         assert!(s.consume_write("b", &change).is_none());
         assert_eq!(s.consume_write("a", &change), Some(c));
         assert!(s.consume_write("a", &change).is_none());
@@ -242,7 +242,28 @@ mod tests {
             .expires_at = Instant::now();
         assert!(s.consume_write("a", &change).is_none());
         s.propose("a", &change).unwrap();
-        s.lock("a");
+        s.grant_changed("a");
         assert!(s.consume_write("a", &change).is_none());
+    }
+
+    #[test]
+    fn grant_change_during_verification_cannot_reopen_the_session() {
+        let s = VaultSessions::new(Duration::from_secs(300));
+        let first = s.issue_challenge("a");
+        let result = s.verify_unlock("a", |challenge| {
+            assert_eq!(first, challenge);
+            s.grant_changed("a");
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(!s.is_unlocked("a"));
+        s.issue_challenge("a");
+        let result = s.verify_unlock("a", |_| {
+            s.issue_challenge("a");
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(s.verify_unlock("a", |_| Ok(())).is_ok());
+        assert!(s.verify_unlock("a", |_| Ok(())).is_err());
     }
 }
