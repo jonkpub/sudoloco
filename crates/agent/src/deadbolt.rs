@@ -1,19 +1,13 @@
 //! Optional Deadbolt vault bridge, gated behind the `deadbolt-plugin`
 //! cargo feature (off by default).
 //!
-//! `loco` forwards `AgentIpcMessage::VaultBridgeRequest` here only
-//! after the request arrived over the *verified* iroh channel from a paired
-//! device. The agent then invokes the user's local `deadbolt` CLI.
+//! The daemon forwards authenticated vault requests and individually approved
+//! local releases over the dedicated agent socket. The agent then invokes the user's local `deadbolt` CLI.
 //!
 //! Security invariants, enforced by construction and by tests:
 //!
-//! * Only whitelisted, read-oriented subcommands run (`status`, `ls`,
-//!   `activity`, `lock`, `unlock`, `read`, `get`, `code`, `show`).
-//!   Anything mutating the vault (`new`, `set`, `rm`, `inject`, `run`, ...)
-//!   is refused before a process is ever spawned.
-//! * Secrets (the vault passphrase) travel ONLY on stdin —
-//!   `deadbolt unlock --passphrase-stdin` — never in argv, never in the
-//!   environment, never in logs, never in error messages.
+//! * Only catalog::run implements scoped, approved login writes. Passwords
+//!   travel on stdin. Unlock and generic mutation commands are refused.
 //! * References and queries are strictly charset-validated before they may
 //!   become arguments, and the CLI is spawned directly (no shell).
 //! * stdout/stderr of secret-bearing actions are never logged; they only
@@ -28,12 +22,10 @@ use sudoloco_protocol::AgentIpcMessage;
 #[cfg(not(feature = "deadbolt-plugin"))]
 pub async fn handle_vault_bridge(
     call_id: String,
-    action: String,
+    _action: String,
     _payload_json: String,
 ) -> AgentIpcMessage {
-    crate::log_warn(&format!(
-        "vault bridge request `{action}` refused: this build has the deadbolt-plugin feature disabled"
-    ));
+    crate::log_warn("vault bridge disabled");
     AgentIpcMessage::VaultBridgeResponse {
         call_id,
         ok: false,
@@ -47,16 +39,18 @@ pub async fn handle_vault_bridge(
 }
 
 #[cfg(feature = "deadbolt-plugin")]
+mod catalog;
+#[cfg(feature = "deadbolt-plugin")]
 mod plugin {
     use std::process::Stdio;
     use std::time::Duration;
 
-    use serde_json::{json, Map, Value};
+    use serde_json::{Map, Value, json};
     use sudoloco_protocol::AgentIpcMessage;
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
-    use crate::{log_info, log_warn};
+    use crate::log_warn;
 
     /// `deadbolt` binary name unless overridden via `SUDOLOCO_DEADBOLT_BIN`.
     pub const DEFAULT_BINARY: &str = "deadbolt";
@@ -69,19 +63,11 @@ mod plugin {
 
     /// A fully built deadbolt invocation: argv plus an optional stdin payload.
     ///
-    /// Secrets live only in `stdin`; by construction they never appear in
-    /// `args`, so [`DeadboltCommandSpec::display`] is always log-safe.
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    /// Never log this struct: stdin may contain a password.
+    #[derive(Clone, PartialEq, Eq)]
     pub struct DeadboltCommandSpec {
         pub args: Vec<String>,
         pub stdin: Option<String>,
-    }
-
-    impl DeadboltCommandSpec {
-        /// Log-safe rendering: argv only, `stdin` is never included.
-        pub fn display(&self) -> String {
-            format!("deadbolt {}", self.args.join(" "))
-        }
     }
 
     /// A `deadbolt://[vault/]item/field` reference, safe to pass as argv:
@@ -96,9 +82,9 @@ mod plugin {
             && !rest.starts_with('/')
             && !rest.ends_with('/')
             && !rest.contains("//")
-            && rest.chars().all(|c| {
-                c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '@')
-            })
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '@'))
     }
 
     /// An item query safe to pass as argv: no leading dash (flag injection),
@@ -146,19 +132,6 @@ mod plugin {
             "ls" => spec(vec!["ls"], None),
             "activity" => spec(vec!["activity"], None),
             "lock" => spec(vec!["lock"], None),
-            "unlock" => {
-                let passphrase = required_str(&payload, "passphrase")
-                    .ok_or_else(|| "unlock requires a `passphrase` field".to_string())?;
-                if passphrase.is_empty() {
-                    return Err("passphrase must not be empty".to_string());
-                }
-                // SECURITY: the passphrase travels on stdin only
-                // (`deadbolt unlock --passphrase-stdin`), never in argv.
-                spec(
-                    vec!["unlock", "--passphrase-stdin"],
-                    Some(format!("{passphrase}\n")),
-                )
-            }
             "read" | "code" => {
                 let reference = required_str(&payload, "reference")
                     .ok_or_else(|| format!("`{action}` requires a `reference` field"))?;
@@ -173,7 +146,9 @@ mod plugin {
                 let query = required_str(&payload, "query")
                     .ok_or_else(|| format!("`{action}` requires a `query` field"))?;
                 if !safe_query(query) {
-                    return Err(format!("query {query:?} is not safe to pass as an argument"));
+                    return Err(format!(
+                        "query {query:?} is not safe to pass as an argument"
+                    ));
                 }
                 spec(vec![action, query], None)
             }
@@ -186,7 +161,10 @@ mod plugin {
     /// Run the spec. Never logs stdout/stderr: `get`/`read` output is secret.
     pub async fn execute(spec: &DeadboltCommandSpec, binary: &str, timeout: Duration) -> Value {
         let mut cmd = Command::new(binary);
-        cmd.args(&spec.args)
+        cmd.env("DEADBOLT_NO_UI", "1")
+            .env("DEADBOLT_NO_UPDATE_CHECK", "1")
+            .env_remove("DEADBOLT_PASSPHRASE")
+            .args(&spec.args)
             .stdin(if spec.stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -204,8 +182,7 @@ mod plugin {
         if let Some(payload) = spec.stdin.clone() {
             if let Some(mut stdin) = child.stdin.take() {
                 tokio::spawn(async move {
-                    // Write the secret and close: EOF is what signals
-                    // `--passphrase-stdin` consumers that input is complete.
+                    // Close stdin after the single assignment or MCP frame.
                     let _ = stdin.write_all(payload.as_bytes()).await;
                 });
             }
@@ -219,7 +196,13 @@ mod plugin {
             Err(_) => return json!({ "ok": false, "timed_out": true }),
         };
 
-        let (stdout, stdout_truncated) = lossy_capped(&output.stdout);
+        let (stdout, stdout_truncated) = if spec.args.first().is_some_and(|a| a == "mcp")
+            && output.stdout.len() <= 2 * 1024 * 1024
+        {
+            (String::from_utf8_lossy(&output.stdout).into_owned(), false)
+        } else {
+            lossy_capped(&output.stdout)
+        };
         let (stderr, stderr_truncated) = lossy_capped(&output.stderr);
         let ok = output.status.success();
         let mut result = json!({
@@ -252,17 +235,33 @@ mod plugin {
         action: String,
         payload_json: String,
     ) -> AgentIpcMessage {
+        let binary =
+            std::env::var("SUDOLOCO_DEADBOLT_BIN").unwrap_or_else(|_| DEFAULT_BINARY.to_string());
+        if matches!(action.as_str(), "catalog" | "field" | "apply_login") {
+            let result = super::catalog::run(&binary, &action, &payload_json).await;
+            return AgentIpcMessage::VaultBridgeResponse {
+                call_id,
+                ok: result.is_ok(),
+                payload_json: result
+                    .unwrap_or_else(|error| json!({"error":error}))
+                    .to_string(),
+            };
+        }
         let result = match build_command_spec(&action, &payload_json) {
-            Err(reason) => {
-                log_warn(&format!("vault bridge refused `{action}`: {reason}"));
-                json!({ "ok": false, "error": reason })
+            Err(_) => {
+                log_warn("vault bridge refused a request");
+                json!({ "ok": false, "error": "invalid request or action not whitelisted" })
             }
             Ok(spec) => {
-                // argv only in the log; secrets live on stdin and are never logged.
-                log_info(&format!("vault bridge: {}", spec.display()));
-                let binary = std::env::var("SUDOLOCO_DEADBOLT_BIN")
-                    .unwrap_or_else(|_| DEFAULT_BINARY.to_string());
-                execute(&spec, &binary, DEADBOLT_TIMEOUT).await
+                let mut result = execute(&spec, &binary, DEADBOLT_TIMEOUT).await;
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("stderr");
+                    fields.remove("spawn_error");
+                    if fields.get("ok") != Some(&Value::Bool(true)) {
+                        fields.remove("stdout");
+                    }
+                }
+                result
             }
         };
         AgentIpcMessage::VaultBridgeResponse {
@@ -277,19 +276,12 @@ mod plugin {
         use super::*;
 
         #[test]
-        fn unlock_passes_the_secret_only_via_stdin() {
-            let spec =
-                build_command_spec("unlock", r#"{"passphrase":"hunter2 correct horse"}"#).unwrap();
-            assert_eq!(spec.args, vec!["unlock", "--passphrase-stdin"]);
-            assert_eq!(spec.stdin.as_deref(), Some("hunter2 correct horse\n"));
-            // The secret must appear nowhere in argv and nowhere in logs.
-            let argv = spec.args.join(" ");
-            assert!(!argv.contains("hunter2"));
-            assert!(!spec.display().contains("hunter2"));
+        fn unlock_is_local_only() {
+            assert!(build_command_spec("unlock", r#"{"passphrase":"fixture"}"#).is_err());
         }
 
         #[test]
-        fn unlock_requires_a_non_empty_passphrase() {
+        fn malformed_unlock_is_refused() {
             assert!(build_command_spec("unlock", "{}").is_err());
             assert!(build_command_spec("unlock", "not json").is_err());
             assert!(build_command_spec("unlock", r#"{"passphrase":""}"#).is_err());
@@ -298,15 +290,19 @@ mod plugin {
 
         #[test]
         fn read_requires_a_well_formed_deadbolt_reference() {
-            let spec =
-                build_command_spec("read", r#"{"reference":"deadbolt://personal/GitHub/token"}"#)
-                    .unwrap();
+            let spec = build_command_spec(
+                "read",
+                r#"{"reference":"deadbolt://personal/GitHub/token"}"#,
+            )
+            .unwrap();
             assert_eq!(spec.args, vec!["read", "deadbolt://personal/GitHub/token"]);
             assert_eq!(spec.stdin, None);
 
-            let spec =
-                build_command_spec("code", r#"{"reference":"deadbolt://vault/name_x@host/field-1"}"#)
-                    .unwrap();
+            let spec = build_command_spec(
+                "code",
+                r#"{"reference":"deadbolt://vault/name_x@host/field-1"}"#,
+            )
+            .unwrap();
             assert_eq!(
                 spec.args,
                 vec!["code", "deadbolt://vault/name_x@host/field-1"]
@@ -385,10 +381,38 @@ mod plugin {
                 assert_eq!(spec.stdin, None);
             }
             for action in [
-                "rm", "new", "set", "unset", "restore", "inject", "run", "ask", "app", "mcp",
-                "init", "join", "approve", "send", "receive", "import", "update", "desktop",
-                "browser", "debug", "vault", "remote", "recover", "recovery", "sync", "health",
-                "touchid", "touch-id", "unlock --passphrase-stdin", "status;ls", "", "-h",
+                "rm",
+                "new",
+                "set",
+                "unset",
+                "restore",
+                "inject",
+                "run",
+                "ask",
+                "app",
+                "mcp",
+                "init",
+                "join",
+                "approve",
+                "send",
+                "receive",
+                "import",
+                "update",
+                "desktop",
+                "browser",
+                "debug",
+                "vault",
+                "remote",
+                "recover",
+                "recovery",
+                "sync",
+                "health",
+                "touchid",
+                "touch-id",
+                "unlock --passphrase-stdin",
+                "status;ls",
+                "",
+                "-h",
                 "status extra",
             ] {
                 assert!(
@@ -501,7 +525,7 @@ pub use plugin::handle_vault_bridge;
 #[cfg(all(test, not(feature = "deadbolt-plugin")))]
 mod disabled_tests {
     #[cfg(not(feature = "deadbolt-plugin"))]
-use sudoloco_protocol::AgentIpcMessage;
+    use sudoloco_protocol::AgentIpcMessage;
 
     #[tokio::test]
     async fn vault_bridge_answers_with_a_clean_disabled_message() {

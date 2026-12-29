@@ -9,8 +9,12 @@ let systemDir = "/private/var/db/sudoloco"
 let overrideDir: String? = {
   let testFlags: Set<String> = ["--test-menu", "--self-test", "--headless"]
   let testing = CommandLine.arguments.contains(where: { testFlags.contains($0) })
+  // Only an interactive launch needs to survive macOS Quit & Reopen.
+  // A CLI invocation may be using a short-lived, isolated profile.
+  let command = CommandLine.arguments.dropFirst().first ?? ""
+  let utility = ["--configure", "status", "qr", "toggle"].contains(command)
   if let envDir = ProcessInfo.processInfo.environment["SUDOLOCO_PROFILE"], !envDir.isEmpty {
-    if !testing {
+    if !testing && !utility {
       UserDefaults.standard.set(envDir, forKey: "lastProfileDir")
     }
     return envDir
@@ -159,6 +163,8 @@ final class HostSession {
       "HOME": files.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
       "SUDOLOCO_AGENT_UID": String(getuid()),
       "SUDOLOCO_GUI_CONFIRM": "1",
+      "SUDOLOCO_SECRET_SOCKET": root + "/secret.sock",
+      "SUDOLOCO_TOUCH_ID": systemMode ? "0" : "1",
       "SUDOLOCO_ALLOW_SHELL": UserDefaults.standard.bool(forKey: "allowShell") ? "1" : "0",
       "SUDOLOCO_DATA_DIR": root, "SUDOLOCO_SOCKET": root + "/pam.sock",
       "SUDOLOCO_AGENT_SOCKET": root + "/agent.sock",
@@ -166,6 +172,10 @@ final class HostSession {
       "SUDOLOCO_HOSTNAME": s?.hostname ?? "Mac",
       "SUDOLOCO_RP_ID": s?.domain ?? "", "SUDOLOCO_WORKER_URL": s?.worker ?? "",
     ]
+    if name == "sudoloco-agent" {
+      let helper = "/Applications/Deadbolt.app/Contents/Helpers/deadbolt"
+      if files.isExecutableFile(atPath: helper) { env["SUDOLOCO_DEADBOLT_BIN"] = helper }
+    }
     var fileSecrets: [String: String]?
     for key in ["SUDOLOCO_HOST_TOKEN", "SUDOLOCO_PHONE_TOKEN"] {
       if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty {

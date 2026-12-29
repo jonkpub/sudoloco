@@ -206,10 +206,11 @@
             extensions:{prf:{eval:{first:b64.dec(record.salt)}}}
           }});
           record.credential = b64.raw(created.rawId);
-          const extension = created.getClientExtensionResults().prf;
-          if (!extension?.enabled && !extension?.results?.first) throw new Error('prf');
+          // Some browsers return only attestation data at registration.
+          // Both subsequent assertions must still supply a 32-byte PRF result.
+          const extension = created.getClientExtensionResults?.()?.prf;
+          if (extension?.enabled === false) throw new Error('prf');
           if (epoch !== generation || !gate.open || document.hidden || stored() !== raw) return;
-          // Some providers only evaluate PRF during get(), not creation.
           candidate = record;
           button.textContent = 'Verify new passkey';
           document.getElementById('lock-copy').textContent = 'Verify your new App Lock passkey twice to protect your paired devices.';
@@ -253,7 +254,23 @@
     gate.showModal();
   }
   function lockSettings() { stopSignaling(); promptLock(lockEnabled() ? 'disable' : 'enable'); }
+  // Only plain development visits leave the app. Keep pairing data, wake
+  // links, explicit ?app=1 launches and installed windows on the PWA origin.
+  function developmentWebsite(url, device, installed) {
+    if (url.pathname !== '/' || url.hash || url.search || installed) return null;
+    const preview = /^[a-z0-9-]+-sudoloco-hub\.([a-z0-9-]+)\.workers\.dev$/.exec(url.hostname);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (!preview && !local) return null;
+    if (device.userAgentData?.mobile ||
+        /Android|Mobile|iPhone|iPad|iPod|IEMobile|Opera Mini/i.test(device.userAgent) ||
+        (/Macintosh/.test(device.userAgent) && device.maxTouchPoints > 1)) return null;
+    if (local) return url.port === '52930' ? null : 'http://127.0.0.1:52930/';
+    return `https://sudoloco-rainroom.${preview[1]}.workers.dev/`;
+  }
   function startProtected(launch) {
+    const website = developmentWebsite(location, navigator,
+      navigator.standalone || matchMedia('(display-mode: standalone)').matches);
+    if (website) { location.replace(website); return; }
     paintShell();
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change',paintShell);
     addEventListener('storage',e => {
@@ -264,6 +281,7 @@
     // transition is not a sign-out. Never restore a stale feed from bfcache.
     addEventListener('pageshow',e=>{ if(e.persisted && meshEntry()) location.reload(); });
     const leave = () => {
+      cancelRelease();
       stopSignaling();
       if (session || vaultOpen) shut();
       else if (candidate) dialog().close();
@@ -331,9 +349,25 @@
     if (!host) throw new Error('Pair this device first');
     return assertCredential(challengeB64, host.rp, host.credential);
   }
-  async function assertCredential(challengeB64, rpId, credentialId) {
+  let releasePrompt;
+  function cancelRelease(id) {
+    if (releasePrompt && (!id || releasePrompt.id === id)) releasePrompt.controller.abort();
+  }
+  async function approveRelease(challengeB64, node, id) {
+    const host = profiles().find(h => h.node === node);
+    if (!host || !id || releasePrompt) throw new Error('Approval unavailable');
+    const controller = new AbortController();
+    releasePrompt = { id, controller };
+    try {
+      const result = await assertCredential(challengeB64, host.rp, host.credential, controller.signal);
+      if (controller.signal.aborted) throw new Error('Already resolved');
+      return result;
+    } finally { releasePrompt = undefined; }
+  }
+  async function assertCredential(challengeB64, rpId, credentialId, signal) {
     const allow = { id: b64.dec(credentialId) };
     const assertion = await navigator.credentials.get({
+      signal,
       publicKey: {
         challenge: b64.dec(challengeB64),
         rpId,
@@ -1497,8 +1531,27 @@
     selectionTick() {
       try { globalThis.navigator?.vibrate?.(8); } catch { /* Optional device feedback. */ }
     },
+    async copyVaultField(value) {
+      if (!vaultOpen || document.hidden) return false;
+      try {
+        await navigator.clipboard.writeText(value);
+        // Keep only a digest for the expiry check. Never blindly overwrite
+        // subsequent copies or prompt for clipboard access in the background.
+        const digest = async text => b64.raw(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+        const copied = await digest(value);
+        value = '';
+        setTimeout(async () => {
+          try {
+            if (document.hidden || (await navigator.permissions.query({name:'clipboard-read'})).state !== 'granted') return;
+            if (await digest(await navigator.clipboard.readText()) === copied)
+              await navigator.clipboard.writeText('');
+          } catch { /* Safari may require a new user gesture. */ }
+        }, 30000);
+        return true;
+      } catch { return false; }
+    },
     setVaultOpen: open => { vaultOpen = open; if (open && document.hidden) shut(); },
-    startProtected, lockSettings, lockEnabled, appearance, darkMode, setAppearance,
+    developmentWebsite, startProtected, lockSettings, lockEnabled, appearance, darkMode, setAppearance,
     newId: () => crypto.randomUUID(),
     finishSetup() { try { sessionStorage.setItem('sudoloco.setup','push'); } catch {} },
     resumeSetup() {
@@ -1520,7 +1573,7 @@
     watchPush, watchWake,
     pairedHosts, activateHost, forgetHost, rememberHost, deviceSeed,
     auditKey: node => profiles().find(h => h.node === node)?.auditKey || '',
-    webauthnAssert,
+    webauthnAssert, approveRelease, cancelRelease,
     enrollPasskey,
     pushSubscribe,
     pushWake,

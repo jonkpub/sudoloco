@@ -43,8 +43,8 @@ flowchart TB
     subgraph z1["Zone 1: Phone Clients (iOS / Web PWA)"]
         ph_webauthn["WebAuthn Passkey & App Lock\nbridge.js (ES256 + WebKit Fallback, PRF AES-256-GCM)"]
         ph_push["Blind Web Push & Service Worker\nsw.js + bridge.js (RFC 8291 Wake, Badge, Scoped Focus)"]
-        ph_pwa["Rune WASM PWA (crates/app + net_wasm.rs)\nOnboarding, 1080p QR, Feed, Live Peek, Quick Shell\nMissing Step 3 fingerprint, physical iOS checks pending"]
-        ph_vault["PWA Vault UI (crates/app)\nSingle deadbolt://item/field RPC only\nNo item list, clipboard TTL, or env secret lifecycle"]
+        ph_pwa["Rune WASM PWA (crates/app + net_wasm.rs)\nOnboarding, 1080p QR, Feed, Live Peek, Quick Shell\nPairing fingerprint comparison, physical iOS checks pending"]
+        ph_vault["PWA Vault UI (crates/app)\nSearch, field access and approved writes\nBest-effort clipboard expiry"]
         ph_ios["Native iOS App (ios/)\nSample-data UI preview harness only\nZero live iroh, WebAuthn, APNs, or Keychain"]
     end
 
@@ -58,7 +58,7 @@ flowchart TB
         dt_webauthn["Host WebAuthn Verifier\ndaemon/src/webauthn.rs (ES256 P-256 + COSE CBOR)"]
         dt_audit["Tamper-Evident Audit Chain\nprotocol + state.rs + decision.rs (SHA-256 + Ed25519)"]
         dt_policy["Policy Engine (PsychoScript)\ncrates/policy (No unsafe, 150ms / 4MiB / 32KiB caps)"]
-        dt_agent["sudoloco-agent & Deadbolt Bridge\ncrates/agent + deadbolt.rs (Read-only, Context blocklist gap)"]
+        dt_agent["sudoloco-agent & Deadbolt Bridge\ncrates/agent + deadbolt.rs (Separate write grant, Context blocklist gap)"]
     end
 
     subgraph z3["Zone 3: Cloudflare Hub Worker (sudoloco-hub)"]
@@ -84,7 +84,7 @@ flowchart TB
     %% Intra-Zone 1
     ph_push -->|"Wake & Scoped Focus"| ph_pwa
     ph_webauthn -->|"Face ID Assertion & App Unlock"| ph_pwa
-    ph_pwa -->|"Single Vault RPC Stub"| ph_vault
+    ph_pwa -->|"Paired vault session"| ph_vault
 
     %% Direct P2P iroh Plane (Bypasses Cloudflare)
     ph_pwa <-->|"iroh QUIC: /sudoloco/auth/1 (Pairing, Sudo, Face ID)"| dt_daemon
@@ -127,8 +127,8 @@ flowchart TB
     mesh_unkernel -.->|"Loopback Only (Not Wired to CI or Mesh)"| ext_blob
 
     class ph_webauthn,ph_push,dt_pam,dt_audit,dt_webauthn,hub_do,hub_push,mesh_coord,mesh_gates,ext_blob hardened;
-    class ph_pwa,dt_daemon,dt_policy,dt_agent,dt_macos_app,dt_omarchy,mesh_unkernel,mesh_browser,ext_cloud progress;
-    class ph_vault,ph_ios,dt_fp,dt_macos_pam,hub_unbound,mesh_ctrl,ext_grok missing;
+    class ph_pwa,ph_vault,dt_daemon,dt_policy,dt_agent,dt_macos_app,dt_omarchy,mesh_unkernel,mesh_browser,ext_cloud progress;
+    class ph_ios,dt_fp,dt_macos_pam,hub_unbound,mesh_ctrl,ext_grok missing;
 ```
 
 ### Security Trust Boundaries & Active Stage 1 Gaps
@@ -145,7 +145,7 @@ flowchart LR
         loc_agent["sudoloco-agent (User Session)\nContext Capture, Live Peek, PTY, Deadbolt"]
         gap_sock["HIGH GAP 1: 30s Idle Disconnect Storm\nagent.sock & vault-agent.sock time out\nlong-lived sudoloco-agent links every 30s"]
         gap_ctx["HIGH GAP 3: ContextRequest Blocklist Gap\nDesktop screenshot/context capture lacks\nvisible-window secret-manager filtering"]
-        gap_vault["ARCH GAP 5: Read-Only Deadbolt Only\nSingle deadbolt://item/field behind feature flag\nNo dynamic zero-credential passthrough/proxy"]
+        gap_vault["ARCH GAP 5: Environment secrets\nPer-environment references and rotation remain open"]
     end
 
     subgraph tb_p2p["Trust Boundary 2: Direct P2P E2EE Plane (NEVER Touches Cloudflare)"]
@@ -175,7 +175,7 @@ flowchart LR
     loc_daemon -.->|"Drops Idle Socket at 30s"| gap_sock
     gap_sock -.->|"Reconnect Storm"| loc_agent
     loc_agent -.->|"Unfiltered Window Capture"| gap_ctx
-    loc_agent -.->|"Static Read-Only Secret Fetch"| gap_vault
+    loc_agent -.->|"Environment lifecycle pending"| gap_vault
 
     %% Strictly P2P E2EE Dataflow
     loc_daemon <-->|"2. Challenge + 4. Signed Verdict (/sudoloco/auth/1)"| p2p_lanes
@@ -242,19 +242,20 @@ Preserve these seven invariants across every future change:
 1. The operator runs `sudo loco pair` (or `loco qr` / desktop menu QR). If
    `loco` is already serving on its Unix sockets, `loco pair` mints a fresh
    32-byte pairing token into `state.json` under `state.lock` and prints the
-   QR/URL without launching a second daemon (`crates/daemon/src/main.rs:179-191`).
+   QR/URL without launching a second daemon (`crates/daemon/src/main.rs`, `state.new_pairing_token()`).
 2. The QR carries only public bootstrap material (`worker_url`, `iroh_node_id`,
    `host_pubkey_b64`, `rp_id`) plus the single-use `pairing_token` — never the
-   E2EE key (`crates/daemon/src/pairing.rs:212-246`).
-3. The phone PWA (`crates/app/src/net_wasm.rs:1361-1418`) enrolls a platform
+   E2EE key (`crates/daemon/src/pairing.rs`, `qr_payload`).
+3. The phone PWA (`crates/app/src/net_wasm.rs`, `enroll`) enrolls a platform
    WebAuthn P-256 passkey, dials the host's pinned `NodeID` on
-   `/sudoloco/auth/1`, and sends `IrohMessage::PairComplete`.
-4. `complete_pairing` (`crates/daemon/src/iroh_node.rs:1278-1369`) verifies the
+   `/sudoloco/auth/1`, displays its own `pairing_fingerprint` in four rows,
+   and sends `IrohMessage::PairComplete`.
+4. `complete_pairing` (`crates/daemon/src/iroh_node.rs`, `complete_pairing`) verifies the
    token in constant time, verifies `claimed == peer_hex`, parses the canonical
    P-256 public key, computes `pairing_fingerprint`, and awaits local host
    confirmation via `/dev/tty`, Unix GUI handshake (`pending_pair.json` when
    `SUDOLOCO_GUI_CONFIRM=1`), or macOS `osascript` dialog
-   (`crates/daemon/src/pairing.rs:49-184`).
+   (`crates/daemon/src/pairing.rs`, `confirm_pairing_on_tty`).
 5. Only after confirmation succeeds does `loco` re-check the token under lock,
    persist the peer, clear `active_pairing_token`, and return `PairAck`
    carrying the host's **random 32-byte symmetric `e2ee_key`**
@@ -267,11 +268,10 @@ Preserve these seven invariants across every future change:
   cuts off direct `iroh` lanes immediately, while previously uploaded Hub
   ciphertexts and shared `SUDOLOCO_PHONE_TOKEN` have a separate rotation
   lifecycle (`crates/daemon/src/admin.rs:2-3`).
-- **Known gaps:** `complete_pairing` runs confirmation synchronously on the
-  Tokio handler (`crates/daemon/src/iroh_node.rs:654-672`), live Step 3 does
-  not yet display `pairing_fingerprint` on the phone
-  (`crates/app/src/net_wasm.rs:1361-1418`), and root `0600` `pending_pair.json`
-  blocks unprivileged Linux widgets (`crates/daemon/src/pairing.rs:141`).
+- **Known gaps:** `complete_pairing` waits synchronously in the Tokio handler.
+  Test root-installed widget confirmation and real iPhone passkey enrollment
+  separately. `scripts/pwa-mac-pair.cjs` compares the full Rune fingerprint
+  with the user-mode daemon request using a virtual authenticator.
 
 ### 2. `sudo` WebAuthn Approval & `vm-gate` Teleport
 
@@ -328,13 +328,15 @@ Preserve these seven invariants across every future change:
 - **Deadbolt Vault (`/sudoloco/vault/1`, `can_vault`):** Dedicated ALPN +
   single-use WebAuthn `VaultUnlock` (300s TTL, locked on disconnect) +
   single-client `/run/sudoloco/vault-agent.sock` pinned to `SUDOLOCO_AGENT_UID`
-  -> optional `--features deadbolt-plugin` (`crates/agent/src/deadbolt.rs`)
-  invoking whitelisted read-oriented `deadbolt` subcommands with passphrases on
-  `stdin`. Local agents request a named field through `loco secret-request` /
-  `/run/sudoloco/secret.sock`; the phone must Face ID-approve the bound
-  request before the daemon fetches and leases the value. `--exec` children
-  run as the caller uid/gid, never as the root daemon, and the approved
-  command is part of the WebAuthn challenge.
+  -> optional `--features deadbolt-plugin`. The desktop agent searches and
+  reads through Deadbolt. Login creation and password replacement require
+  `can_vault_write` plus a fresh, change-bound WebAuthn assertion. The host
+  generates requested passwords after approval. The agent writes through
+  stdin (`crates/agent/src/deadbolt/catalog.rs`).
+  Local agents request a field through `loco secret-request` and `secret.sock`.
+  The daemon accepts one decision from the paired phone or, where enabled,
+  local Touch ID. Policy can require phone approval. `--exec` binds the
+  command to the request and runs it as the caller.
 
 - ***Why* three separate ALPNs instead of multiplexing over one QUIC connection?**
   Isolating `/auth/1`, `/stream/1`, and `/vault/1` lets `LaneHandler` enforce
@@ -344,8 +346,8 @@ Preserve these seven invariants across every future change:
 - **Known gaps:** `FRAME_HEADER_TIMEOUT = 30s` (`crates/daemon/src/agent.rs:45`)
   drops idle `agent.sock`/`vault-agent.sock` sessions; `read_msg`
   (`crates/daemon/src/iroh_node.rs:263-294`) discards pipelined bytes after
-  `\n`; `ContextRequest` misses unfocused visible secret managers; the PWA
-  still lacks a full Deadbolt item browser and clipboard TTL auto-clear.
+  `\n`; `ContextRequest` misses unfocused visible secret managers. Clipboard
+  clearing requires a foreground tab and read permission.
 
 ### 4. Hub E2EE Sync, Multi-User Routing & Blind Wake
 
@@ -405,8 +407,8 @@ Preserve these seven invariants across every future change:
 | **`crates/policy`** (`sudoloco-policy`) | 🟡 In Progress | **Responsibility:** Sandboxed PsychoScript evaluator for `routeNotification`, `evaluateSudo`, and resumable `vm-gate` snapshots.<br>**`Architecture Invariant:`** `#![forbid(unsafe_code)]`, hard `150ms` / `4 MiB` / `32 KiB` caps, zero FS/net globals, and structural rejection of auto-allow (`PolicyError::ForbiddenAutoAllow`).<br>**Test Coverage:** Verified in CI (`cargo test -p sudoloco-policy`, job `rust`). Gap: daemon `forward_notification` currently overrides agent `routeNotification` promotions; lacks adversarial escape tests and JS parity vectors against `worker/mesh/src/policy.mjs`. |
 | **`crates/pam-helper`** (`sudoloco-pam` + `fingerprint.c`) | 🟢 Hardened *(PAM)*<br>🔴 Incomplete *(FP)* | **Responsibility:** Synchronous `pam_exec` client collecting PAM env + 5-ancestor `/proc` chain and querying `/run/sudoloco/pam.sock`; plus experimental `fingerprint.c` local parallel helper.<br>**`Architecture Invariant:`** `sudoloco-pam` hardcodes `/run/sudoloco/pam.sock`, never decides policy, and exits `0` solely on `{ approved: true }`.<br>**Test Coverage:** `sudoloco-pam` unit/socket tests run in CI (`cargo test -p sudoloco-pam`, job `rust`), lacking a live daemon `pam.sock` integration test. `fingerprint.c` has zero tests and its expected `pam.d/sudoloco-fingerprint` config is not committed. |
 | **`crates/daemon`** (`sudoloco-daemon`, bin `loco`) | 🟡 In Progress | **Responsibility:** Root host authority owning `pam.sock` (`0600`), `agent.sock`/`vault-agent.sock` (`0660`), `revoke.sock` (`0600`), `state.json` (`0600`), 3-lane `iroh` router, WebAuthn verifier, audit chain, `vm-gate`, and Worker uplink.<br>**`Architecture Invariant:`** Sole authority able to approve `sudo`, enforce pinned `NodeID` + `PeerCapabilities`, verify WebAuthn assertions locally, and fail fast when offline.<br>**Test Coverage:** Broad unit/async suite runs in CI (`cargo test -p sudoloco-daemon`, job `rust`). Active bugs tracked in `docs/IMPROVEMENTS.md`: 30s idle disconnect storm on `agent.sock`/`vault-agent.sock`, `read_msg` dropping pipelined QUIC bytes, `apply_rules_update` missing lock/agent broadcast, synchronous `complete_pairing` confirm, and WebAuthn CBOR/origin hardening gaps. |
-| **`crates/agent`** (`sudoloco-agent`) | 🟡 In Progress | **Responsibility:** Unprivileged desktop user session daemon monitoring D-Bus (Linux) / Accessibility banners (macOS), capturing JPEG context screenshots, streaming Live Peek, managing Quick Shell PTYs, and bridging optional `--features deadbolt-plugin`.<br>**`Architecture Invariant:`** Strictly unprivileged advisory producer with zero access to `pam.sock`; Deadbolt bridge is compiled out by default, read-only, and passes passphrases strictly over `stdin`.<br>**Test Coverage:** Default Linux tests run in CI (`cargo test -p sudoloco-agent`, job `rust`). Gaps: `--features deadbolt-plugin` tests and macOS-gated tests are skipped in CI; `ContextRequest` lacks visible-window blocklist filtering; Linux `handle_stream_input` skips blocklist check. |
-| **`crates/app`** (`sudoloco-app`, Rune WASM PWA) | 🟡 In Progress | **Responsibility:** Single-codebase Rune UI (`wasm32-unknown-unknown` PWA + native `headless_preview`), `iroh` 1.7 WASM client (`net_wasm.rs`), WebAuthn/PRF App Lock/Push JS bridge (`web/bridge.js`, `web/sw.js`).<br>**`Architecture Invariant:`** `#![forbid(unsafe_code)]`; WebAuthn assertions and `iroh` keys stay in browser/authenticator boundaries, never sent through `sudoloco-hub` API routes.<br>**Test Coverage:** Native Rust UI tests (`cargo test -p sudoloco-app`, job `rust`), `scripts/build-web.sh --opt` compile check (job `wasm-pwa-build`), and Node bridge tests (job `bridge-and-script-tests`) run in CI. Gaps: zero `wasm-bindgen-test` for `net_wasm.rs`, zero Playwright E2E in CI, live Step 3 misses `pairing_fingerprint`, PWA Vault UI is a single `deadbolt://item/field` RPC stub, physical iOS checklist incomplete. |
+| **`crates/agent`** (`sudoloco-agent`) | 🟡 In Progress | **Responsibility:** Unprivileged desktop user session daemon monitoring D-Bus (Linux) / Accessibility banners (macOS), capturing JPEG context screenshots, streaming Live Peek, managing Quick Shell PTYs, and bridging optional `--features deadbolt-plugin`.<br>**`Architecture Invariant:`** Strictly unprivileged advisory producer with zero access to `pam.sock`; Deadbolt login writes use stdin and require separate authorization.<br>**Test Coverage:** Default Linux tests run in CI (`cargo test -p sudoloco-agent`, job `rust`). CI also runs `--features deadbolt-plugin`. Gaps: macOS-gated tests run locally; `ContextRequest` lacks visible-window blocklist filtering; Linux `handle_stream_input` skips blocklist check. |
+| **`crates/app`** (`sudoloco-app`, Rune WASM PWA) | 🟡 In Progress | **Responsibility:** Single-codebase Rune UI (`wasm32-unknown-unknown` PWA + native `headless_preview`), `iroh` 1.7 WASM client (`net_wasm.rs`), WebAuthn/PRF App Lock/Push JS bridge (`web/bridge.js`, `web/sw.js`).<br>**`Architecture Invariant:`** `#![forbid(unsafe_code)]`; WebAuthn assertions and `iroh` keys stay in browser/authenticator boundaries, never sent through `sudoloco-hub` API routes.<br>**Test Coverage:** Native Rust UI tests (`cargo test -p sudoloco-app`, job `rust`), `scripts/build-web.sh --opt` compile check (job `wasm-pwa-build`), and Node bridge tests (job `bridge-and-script-tests`) run in CI. Gaps: zero `wasm-bindgen-test` for `net_wasm.rs`, zero Playwright E2E in CI, physical iOS checklist incomplete. |
 | **`ios/`** (`sudoloco-ios-preview`) | 🔴 Incomplete | **Responsibility:** Native SwiftUI/RuneHostView iOS simulator harness rendering the shared `sudoloco-app` UI with sample data (`ios/README.md`).<br>**`Architecture Invariant:`** Preview-only shell — never enters live credentials or connects to production hosts.<br>**Test Coverage:** Minimal Rust target tests run in CI (`cargo test -p sudoloco-ios-preview`, job `rust`). Zero live `iroh`, WebAuthn, APNs, or Keychain wiring; zero macOS/Xcode CI build check. |
 | **`macos/`** (`SudoLoco.app` + `pam_sudoloco.m`) | 🟡 In Progress *(App)*<br>🔴 Incomplete *(PAM)* | **Responsibility:** Native AppKit menu-bar popover (`Popover.swift`, `Permissions.swift`, `Host.swift`, `main.swift`), Lift-Off System Settings guide, bundled `loco` + `sudoloco-agent`, and experimental System PAM module (`pam_sudoloco.m`, `install-system.sh`).<br>**`Architecture Invariant:`** User-mode menu app never modifies PAM; optional system PAM runs in a separate root LaunchDaemon with separate private state.<br>**Test Coverage:** **Zero CI** (all runners are `ubuntu-latest`). Local-only scripts (`--self-test`, `test-mac-host.py`, `test-mac-pam.c`); ad-hoc signed only; `Resources/System/install-system.sh` path bug, unsigned `pam_sudoloco.so`, and untested live System PAM. |
 | **`desktop-plugin/`** (`dev.sudoloco.widget`) | 🟡 In Progress | **Responsibility:** Native Quickshell / Omarchy top-bar widget (`BarWidget.qml`, helper script) showing status, toggles, inline pairing confirm, and QR generation.<br>**`Architecture Invariant:`** Delegates state mutations exclusively to the `loco` CLI and fails closed when state permissions deny access.<br>**Test Coverage:** **Zero CI.** Local `scripts/check-widget.sh` exercises a subset of helper commands and is gated on `qrencode` in `scripts/verify.sh`; root `0600` `pending_pair.json` blocks unprivileged desktop confirmation. |

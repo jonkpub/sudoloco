@@ -59,6 +59,7 @@ use crate::bridge;
 use crate::state::{App, Link, PendingSudo, RequestKey, Response};
 
 thread_local! {
+    static VAULT_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// The Remote Input opt-in, mirrored from the UI toggle so the net task can
     /// drop `StreamInput` commands without a state round trip. The JS canvas
     /// gates capture on the same flag; this is the second half of the defense.
@@ -80,7 +81,7 @@ enum Cmd {
     Respond(RequestKey, Box<IrohMessage>),
     VaultUnlock,
     VaultLock,
-    Vault { action: String, payload: String },
+    Vault { action: String, payload: String, epoch:u64 },
     SecretApprove { request_id: String, challenge_b64: String },
     SecretDeny { request_id: String },
     SecretRevoke { lease_id: String },
@@ -130,6 +131,7 @@ pub fn connect(node_id: &str, app: rune::AppHandle<App>) -> NetHandle {
             bridge::set_phone_token("", &node);
             app.update(move |s, tx| {
                 s.pending.clear();
+                bridge::cancel_release("");
                 s.pending_secrets.clear();
                 s.secret_leases.clear();
                 s.suspend_gates();
@@ -784,7 +786,7 @@ async fn run(
                     });
                     continue;
                 };
-                match bridge::webauthn_assert(&challenge_b64, &node_id).await
+                match bridge::approve_release(&challenge_b64, &node_id,&request_id).await
                     .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string()))
                 {
                     Ok(fields) => {
@@ -859,6 +861,7 @@ async fn run(
                 }
             }
             Cmd::VaultUnlock => {
+                if vault_conn.as_ref().is_some_and(|c|c.close_reason().is_some()){vault_conn=None;}
                 let conn = match &vault_conn {
                     Some(c) => c.clone(),
                     None => {
@@ -921,39 +924,60 @@ async fn run(
                     }
                 }
             }
-            Cmd::Vault { action, payload } => {
-                let Some(conn) = &vault_conn else {
-                    app.update(|s, tx| {
-                        s.vault_unlocked = false;
-                        s.show_toast("Unlock Vault with Face ID first");
-                        tx.instant();
-                    });
+            Cmd::Vault { action, payload, epoch } => {
+                let Some(conn)=&vault_conn else{
+                    app.update(|s,tx|{s.lock_vault();tx.instant();});
                     continue;
                 };
-                let reference = serde_json::from_str::<serde_json::Value>(&payload)
-                    .ok().and_then(|v| v["reference"].as_str().map(str::to_owned));
-                let call_id = new_call_id();
-                let msg = IrohMessage::VaultRpc {
-                    call_id: call_id.clone(), action, payload_json: payload,
-                };
-                match request(conn, &msg).await {
-                    Ok(Some(IrohMessage::VaultRpcResult { call_id: reply_id, ok: true, payload_json }))
-                        if reply_id == call_id && reference.is_some() => {
-                            app.update(move |s, tx| {
-                                s.receive_field(reference.unwrap_or_default(), &payload_json);
-                                tx.instant();
-                            });
-                        }
-                    _ => app.update(|s, tx| {
-                        s.show_toast("Field unavailable. Check the host vault and plugin.");
-                        tx.instant();
-                    }),
-                }
+                let label=serde_json::from_str::<serde_json::Value>(&payload).ok()
+                    .and_then(|v|v["field"].as_str().or(v["reference"].as_str()).map(str::to_owned))
+                    .unwrap_or_default();
+                let result=vault_operation(conn,&node_id,&action,payload,epoch).await;
+                app.update(move |s,tx|{
+                    s.vault_reply(epoch,&action,label,result);
+                    tx.instant();
+                });
             }
         }
     }
 
     Ok(())
+}
+
+async fn vault_call(conn:&Connection, action:&str,payload_json:String)->Result<String,String>{
+    let call_id=new_call_id();
+    let msg=IrohMessage::VaultRpc{call_id:call_id.clone(),action:action.into(),payload_json};
+    let reply=tokio::select!{
+        r=request(conn,&msg)=>r,
+        _=bridge::sleep(32000.)=>return Err("timeout".into()),
+    };
+    match reply{
+        Ok(Some(IrohMessage::VaultRpcResult{call_id:id,ok,payload_json})) if id==call_id=>{
+            if ok{return Ok(payload_json)}
+            let err:serde_json::Value=serde_json::from_str(&payload_json).unwrap_or_default();
+            Err(err["error"].as_str().unwrap_or("failed").to_owned())
+        }
+        _=>Err("failed".into())
+    }
+}
+
+async fn vault_operation(conn:&Connection,node:&str,action:&str,payload:String,epoch:u64)->Result<String,String>{
+    use sudoloco_protocol::vault::{LoginChange,Commit};
+    let active=|| VAULT_EPOCH.get()==epoch && conn.close_reason().is_none();
+    if !active(){return Err("cancelled".into())}
+    if action!="prepare_login"{return vault_call(conn,action,payload).await}
+    let change:LoginChange=serde_json::from_str(&payload).map_err(|_|"invalid_login")?;
+    let reply=vault_call(conn,action,payload).await?;
+    let reply:serde_json::Value=serde_json::from_str(&reply).map_err(|_|"failed")?;
+    let challenge=reply["challenge"].as_str().ok_or("failed")?;
+    if !active(){return Err("cancelled".into())}
+    let json=bridge::webauthn_assert(challenge,node).await.map_err(|_|"cancelled")?;
+    if !active(){return Err("cancelled".into())}
+    let assertion=serde_json::from_str(&json).map_err(|_|"cancelled")?;
+    let body=serde_json::to_string(&Commit{change,assertion}).map_err(|_|"invalid_login")?;
+    vault_call(conn,"commit_login",body).await.map_err(|e|match e.as_str(){
+        "read_only"|"approval_failed"|"invalid_login"=>e,_=>"uncertain".into()
+    })
 }
 
 /// One request/response round trip over a fresh bidirectional stream.
@@ -1015,7 +1039,7 @@ async fn vault_accept_loop(conn: Connection, app: rune::AppHandle<App>) {
     loop {
         let incoming = match conn.accept_bi().await {
             Ok(incoming) => incoming,
-            Err(_) => return,
+            Err(_) => {bridge::cancel_release("");app.update(|s,tx|{s.receive_secret_requests(vec![]);s.secret_leases.clear();if s.vault_unlocked{s.lock_vault();}tx.instant();});return},
         };
         let (mut send_half, mut recv) = incoming;
         let _ = send_half.finish();
@@ -1102,11 +1126,11 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
         IrohMessage::DecisionResult { .. } => {}
         IrohMessage::VaultSessionState { unlocked, expires_in_secs, message } => {
             app.update(move |s, tx| {
-                if !unlocked { s.vault.clear(); }
+                s.purge_vault();
                 bridge::set_vault_open(unlocked);
                 s.vault_unlocked = unlocked;
                 s.vault_ttl_secs = expires_in_secs;
-                if unlocked { s.announce_unlock(); } else { s.show_toast(message); }
+                if unlocked { s.announce_unlock(); s.browse(String::new(),String::new()); } else { s.show_toast(message); }
                 tx.instant();
             });
         }
@@ -1324,16 +1348,15 @@ pub fn vault_unlock(net: NetHandle) {
 
 /// Immediately lock the `/sudoloco/vault/1` session.
 pub fn vault_lock(net: NetHandle) {
+    VAULT_EPOCH.set(0);
     bridge::set_vault_open(false);
     let _ = net.tx.send(Cmd::VaultLock);
 }
 
 /// Run a Deadbolt vault RPC strictly over `/sudoloco/vault/1`.
-pub fn vault_rpc(net: NetHandle, action: &str, payload: &str) {
-    let _ = net.tx.send(Cmd::Vault {
-        action: action.into(),
-        payload: payload.into(),
-    });
+pub fn vault_rpc(net: NetHandle,action:&str,payload:String,epoch:u64)->bool {
+    VAULT_EPOCH.set(epoch);
+    net.tx.send(Cmd::Vault{action:action.into(),payload,epoch}).is_ok()
 }
 
 pub fn respond_secret(net: &NetHandle, request_id: String, challenge_b64: String, approve: bool) -> bool {
@@ -1562,10 +1585,21 @@ async fn enroll(app: &rune::AppHandle<App>, info: crate::state::ParsedPairing, s
         result = pending => result?,
         _ = bridge::sleep(12000.) => return Err("Host unavailable. Retry when online.".into()),
     };
+    // Show the phone's independently computed fingerprint until the host
+    // answers. A transient toast can disappear before the user compares it.
+    let peer_node_id = endpoint.id().to_string();
+    let public_key = B64.decode(&reg.public_key_b64)
+        .ok().filter(|key| key.len() == 64 && !reg.credential_id.is_empty())
+        .ok_or("Invalid passkey response")?;
+    let fingerprint = pairing_fingerprint(&peer_node_id, &reg.credential_id, &public_key);
+    app.update(move |s, tx| {
+        s.pair_fingerprint = Some(fingerprint);
+        tx.instant();
+    });
     let msg = IrohMessage::PairComplete {
         pairing_token: info.pairing_token,
         device_name: "sudoloco phone".into(),
-        peer_node_id: endpoint.id().to_string(),
+        peer_node_id,
         webauthn_cred_id: Some(reg.credential_id.clone()),
         webauthn_pubkey_b64: Some(reg.public_key_b64),
     };
@@ -1580,7 +1614,11 @@ async fn enroll(app: &rune::AppHandle<App>, info: crate::state::ParsedPairing, s
         return Err("Host rejected pairing. Scan a fresh QR code.".into());
     };
     // After a confirmed commit, finishing local persistence is mandatory.
-    app.update(|s, tx| { s.cancel_pairing = None; tx.instant(); });
+    app.update(|s, tx| {
+        s.cancel_pairing = None;
+        s.pair_fingerprint = None;
+        tx.instant();
+    });
     bridge::remember_host(&info.node_id, &hostname, &reg.seed, &reg.credential_id, &info.rp_id, &info.host_pubkey_b64).await
         .map_err(|_| "Unable to save pairing. Check browser storage.")?;
     bridge::finish_setup();

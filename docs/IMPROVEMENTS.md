@@ -5,6 +5,14 @@
 
 Every entry in this register is directly verified against source code, deployment configuration, and CI definitions at commit `11cae31` and follows the 5-field proof-sourced schema (**Scope**, **Proof**, **Verification Gap**, **Recommended Fix**, **Impact**).
 
+> **Follow-up to this audit:** The PWA now displays the full pairing
+> fingerprint. `scripts/pwa-mac-pair.cjs` checks it against the Mac daemon
+> before enrollment. The Vault tab supports browsing and separately approved
+> writes. Clipboard clearing depends on browser permissions. The `rust` job
+> runs the Deadbolt plugin suite. Physical-device verification and environment
+> secret references remain open; see [the device checklist](DEVICE-CHECK.md)
+> and [the trust boundary](trust-boundary.md).
+
 | Priority | Category | Open Items |
 | :---: | :--- | :---: |
 | **P0** | Critical Security, Auth & Install Blockers | **8** |

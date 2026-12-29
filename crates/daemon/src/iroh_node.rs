@@ -29,6 +29,7 @@ use tracing::{debug, info, warn};
 
 use crate::state::PairedPeer;
 use crate::{Ctx, VAULT_BRIDGE_TIMEOUT};
+mod vault;
 
 /// Isolated protocol lanes served on the host endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,8 @@ pub struct VaultSessions {
 
 #[derive(Default)]
 struct VaultSessionMap {
+    history: HashMap<String, std::collections::VecDeque<sudoloco_protocol::vault::WriteEvent>>,
+    writes: HashMap<String, ([u8; 32], PendingVaultChallenge)>,
     challenges: HashMap<String, PendingVaultChallenge>,
     unlocked_until: HashMap<String, Instant>,
 }
@@ -101,6 +104,7 @@ impl VaultSessions {
     /// unlocking `VaultRpc` until `now + ttl`.
     pub fn mark_unlocked(&self, peer_hex: &str) -> u64 {
         let mut inner = self.inner.lock().unwrap();
+        inner.writes.remove(&peer_hex.to_ascii_lowercase());
         inner
             .unlocked_until
             .insert(peer_hex.to_ascii_lowercase(), Instant::now() + self.ttl);
@@ -132,6 +136,7 @@ impl VaultSessions {
         let mut inner = self.inner.lock().unwrap();
         inner.unlocked_until.remove(&key);
         inner.challenges.remove(&key);
+        inner.writes.remove(&key);
     }
 }
 
@@ -384,13 +389,35 @@ pub async fn read_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessag
     }
 }
 
+// The isolated website guest has only lo. With a preview build and an
+// explicit port, avoid starting relay, DNS publication and gateway probes.
+// The same ALPN handlers and authenticated handshake run in both modes.
+fn host_builder() -> anyhow::Result<iroh::endpoint::Builder> {
+    #[cfg(feature = "site-preview")]
+    if let Some(raw) = std::env::var_os("SUDOLOCO_PREVIEW_PORT") {
+        let port = raw
+            .to_str()
+            .and_then(|s| s.parse::<std::num::NonZeroU16>().ok())
+            .ok_or_else(|| anyhow!("invalid SUDOLOCO_PREVIEW_PORT"))?;
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port.get()));
+        return Ok(Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+            .clear_ip_transports()
+            .bind_addr(addr)
+            .map_err(|e| anyhow!("invalid guest address: {e}"))?);
+    }
+    Ok(Endpoint::builder(iroh::endpoint::presets::N0))
+}
+
 /// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
 /// the router accepting all three isolated ALPN lanes (`/sudoloco/auth/1`,
 /// `/sudoloco/stream/1`, `/sudoloco/vault/1`).
 pub async fn start_endpoint(ctx: &std::sync::Arc<Ctx>) -> anyhow::Result<(Endpoint, Router)> {
     let secret_bytes = ctx.state.lock().unwrap().iroh_secret_key()?;
     let secret = SecretKey::from_bytes(&secret_bytes);
-    let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
+    let endpoint = host_builder()?
         .secret_key(secret)
         .alpns(vec![
             IROH_ALPN_AUTH.to_vec(),
@@ -1099,10 +1126,7 @@ async fn handle_lane_message(
                     })
                     .await;
             }
-            let (ok, payload) = ctx
-                .agent
-                .request_vault_bridge(&call_id, &action, &payload_json, VAULT_BRIDGE_TIMEOUT)
-                .await;
+            let (ok, payload) = vault::dispatch(ctx, peer_hex, &action, &payload_json).await;
             sink.send(&IrohMessage::VaultRpcResult {
                 call_id,
                 ok,
@@ -1273,25 +1297,34 @@ fn unlock_vault_session(
     let Some(challenge) = ctx.vault_sessions.take_challenge(peer_hex) else {
         return (false, 0, "no active vault challenge; request a fresh one".into());
     };
+    if let Err(message) = verify_vault_assertion(ctx,peer_hex,msg,challenge) {
+        return (false,0,message);
+    }
+    let ttl = ctx.vault_sessions.mark_unlocked(peer_hex);
+    info!(peer = %peer_hex, ttl_secs = ttl, "vault lane unlocked via Face ID");
+    (true, ttl, format!("vault unlocked for {ttl}s"))
+}
+
+fn verify_vault_assertion(ctx:&std::sync::Arc<Ctx>,peer_hex:&str,msg:&IrohMessage,challenge:[u8;32])->Result<(),String> {
     let peer = {
         let state = ctx.state.lock().unwrap();
         state.find_peer(peer_hex).cloned()
     };
     let Some(peer) = peer else {
-        return (false, 0, "peer is not paired".into());
+        return Err("peer is not paired".into());
     };
     if !peer.capabilities.can_vault {
-        return (false, 0, "peer lacks can_vault capability".into());
+        return Err("peer lacks can_vault capability".into());
     }
     let Some(pubkey_b64) = peer.webauthn_pubkey_b64.as_deref() else {
-        return (false, 0, "peer has no enrolled passkey".into());
+        return Err("peer has no enrolled passkey".into());
     };
     let decoded = crate::webauthn::decode_assertion_fields(msg);
     let Ok((cred_id, auth_data, client_data, signature)) = decoded else {
-        return (false, 0, "malformed WebAuthn assertion".into());
+        return Err("malformed WebAuthn assertion".into());
     };
     let Ok(pubkey) = crate::webauthn::parse_passkey_pubkey(pubkey_b64) else {
-        return (false, 0, "invalid stored passkey public key".into());
+        return Err("invalid stored passkey public key".into());
     };
     if let Err(err) = crate::webauthn::verify_assertion(&crate::webauthn::AssertionChecks {
         pubkey: &pubkey,
@@ -1304,11 +1337,9 @@ fn unlock_vault_session(
         client_data_json: &client_data,
         signature: &signature,
     }) {
-        return (false, 0, format!("webauthn verification failed: {err}"));
+        return Err(format!("webauthn verification failed: {err}"));
     }
-    let ttl = ctx.vault_sessions.mark_unlocked(peer_hex);
-    info!(peer = %peer_hex, ttl_secs = ttl, "vault lane unlocked via Face ID");
-    (true, ttl, format!("vault unlocked for {ttl}s"))
+    Ok(())
 }
 
 /// True when the connection's authenticated NodeID is pinned in the paired
@@ -2047,6 +2078,54 @@ mod tests {
                 if *expires_in_secs > 0
         ));
         assert!(ctx.vault_sessions.is_unlocked(&peer_hex));
+
+        // Write access is separately granted. The only route to apply_login
+        // consumes a signed, change-specific challenge on the vault lane.
+        let draft = serde_json::json!({
+            "vault":"a".repeat(64),"item":null,"title":"Example","username":"user",
+            "site":"","password":"fixture-only","length":24,"symbols":true,"favorite":false,"tag":""
+        });
+        let raw = draft.to_string();
+        for op in ["prepare_login", "commit_login", "apply_login", "unlock", "set"] {
+            assert!(!vault::dispatch(&ctx, &peer_hex, op, &raw).await.0);
+        }
+        ctx.state.lock().unwrap().paired_peers[0].capabilities.can_vault_write = true;
+        assert!(!vault::dispatch(&ctx, &peer_hex, "apply_login", &raw).await.0);
+        let (ok, reply) = vault::dispatch(&ctx, &peer_hex, "prepare_login", &raw).await;
+        assert!(ok && !reply.contains("fixture-only"));
+        let challenge = serde_json::from_str::<serde_json::Value>(&reply).unwrap();
+        let bytes = B64.decode(challenge["challenge"].as_str().unwrap()).unwrap();
+        let client = serde_json::json!({
+            "type":"webauthn.get", "origin":"https://localhost",
+            "challenge":base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+        }).to_string();
+        let mut signed = auth_data.clone();
+        signed.extend_from_slice(&Sha256::digest(client.as_bytes()));
+        let sig: Signature = key.sign(&signed);
+        let commit = serde_json::json!({"change":draft,"assertion":{
+            "credentialId":"cred-1","authenticatorData":B64.encode(&auth_data),
+            "clientDataJSON":B64.encode(client),"signature":B64.encode(sig.to_der().as_bytes())
+        }}).to_string();
+        let (broker, mut rx) = ctx.agent.register_vault().unwrap();
+        let worker = async {
+            let frame = rx.recv().await.unwrap();
+            let sudoloco_protocol::AgentIpcMessage::VaultBridgeRequest { call_id, action, payload_json } =
+                serde_json::from_slice(&frame[4..]).unwrap() else { panic!("unexpected agent frame") };
+            assert!(action == "apply_login" && serde_json::from_str::<serde_json::Value>(&payload_json).unwrap() == draft);
+            ctx.agent.fulfill_vault(broker, &call_id, true, r#"{"ok":true}"#.into());
+        };
+        let ((ok, reply), ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(vault::dispatch(&ctx,&peer_hex,"commit_login",&commit), worker)
+        }).await.unwrap();
+        assert!(ok && !reply.contains("fixture-only"));
+        assert!(!vault::dispatch(&ctx,&peer_hex,"commit_login",&commit).await.0);
+        assert!(rx.try_recv().is_err());
+        {
+            let inner=ctx.vault_sessions.inner.lock().unwrap();
+            let events=&inner.history[&peer_hex];
+            assert!(events.len()==1 && events[0].confirmed && events[0].create);
+            assert!(!serde_json::to_string(events).unwrap().contains("fixture-only"));
+        }
 
         // 5. VaultLock seals the session immediately.
         out.clear();

@@ -34,6 +34,7 @@ const status = () => JSON.parse(cmd("status"));
     const bin = path.dirname(exe);
     Object.assign(env, {
       SUDOLOCO_DATA_DIR: profile,
+      SUDOLOCO_GUI_CONFIRM: "1",
       SUDOLOCO_HOSTNAME: "Mac Fixture",
       SUDOLOCO_RP_ID: domain,
       SUDOLOCO_SOCKET: profile + "/pam.sock",
@@ -75,6 +76,7 @@ const status = () => JSON.parse(cmd("status"));
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
+      reducedMotion: "reduce",
     });
     await context.addInitScript(() =>
       Object.defineProperty(navigator, "standalone", { value: true }),
@@ -117,7 +119,39 @@ const status = () => JSON.parse(cmd("status"));
     };
     if (process.env.KEEP_TEST_PROFILE) console.log(profile);
     await shot("before");
-    await page.touchscreen.tap(195, 794);
+    const tapButton = async (name) => {
+      // Rune mirrors the canvas controls into its accessibility tree.
+      const mirror = page.locator("[data-rune-a11y]");
+      // Live Peek also has a shortcut in the welcome feed. Use the header.
+      const button = name === "Live Peek"
+        ? mirror.locator('button[aria-label="Live Peek"]')
+        : mirror.getByRole("button", { name, exact: true });
+      await button.waitFor({ state: "visible", timeout: 15000 });
+      const box = await button.boundingBox();
+      assert(box && box.width > 1 && box.height > 1, `Missing ${name} bounds`);
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    };
+    await tapButton("Create passkey");
+
+    // Compare the phone's independently computed code with the daemon's
+    // pending request. Only this disposable profile gets a GUI decision.
+    const request = path.join(profile, "pending_pair.json");
+    for (let i = 0; i < 150 && !fs.existsSync(request); i++) await sleep(100);
+    assert(fs.existsSync(request), "No host confirmation request");
+    const { fingerprint } = JSON.parse(fs.readFileSync(request, "utf8"));
+    assert(/^[0-9a-f]{64}$/.test(fingerprint), "Invalid host fingerprint");
+    await page.waitForFunction((expected) => {
+      const text = document.querySelector("[data-rune-a11y]")?.innerText || "";
+      return text.includes("Compare with your computer") &&
+        text.replace(/\s+/g, "").includes(expected);
+    }, fingerprint, { timeout: 8000 });
+    console.log("PASS: full phone and daemon fingerprints match before approval");
+    assert.equal(status().paired_peers.length, 0);
+    fs.writeFileSync(
+      path.join(profile, "pending_pair_decision.json"),
+      JSON.stringify({ fingerprint, approved: true }),
+      { mode: 0o600, flag: "wx" },
+    );
     for (let i = 0; i < 40; i++) {
       await sleep(1000);
       if (i === 2) await shot("early");
@@ -131,7 +165,7 @@ const status = () => JSON.parse(cmd("status"));
     }
     await shot("after");
     assert.equal(status().paired_peers.length, 1);
-    await page.touchscreen.tap(195, 804);
+    await tapButton("Continue without alerts");
     await sleep(2000);
     for (let i = 0; i < 5; i++) {
       agent.stdin.write(
@@ -180,7 +214,7 @@ const status = () => JSON.parse(cmd("status"));
     );
     await sleep(5500);
     await shot("reload");
-    await page.touchscreen.tap(353, 32);
+    await tapButton("Live Peek");
     await sleep(1600);
     await shot("peek");
 

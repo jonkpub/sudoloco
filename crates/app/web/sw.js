@@ -121,7 +121,7 @@ self.addEventListener('push', (event) => {
       client.postMessage(wake);
     }
     return self.registration.showNotification('sudoloco', {
-      body: wake.kind === 'sudo' ? 'A sudo approval is waiting.' : 'New activity on your host.',
+      body: wake.kind === 'sudo' ? 'An approval is waiting.' : 'New activity on your host.',
       icon: './icon-192x192.png',
       badge: './icon-192x192.png',
       tag: `sudoloco-${wake.kind}`,
@@ -150,6 +150,7 @@ self.addEventListener('notificationclick', (event) => {
     }
     const url = appUrl();
     if (route) url.hash = 'review/' + route;
+    else url.searchParams.set('app', '1');
     return self.clients.openWindow(url.href);
   }));
 });

@@ -11,6 +11,14 @@ use tokio::net::UnixStream;
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub async fn request(cfg: &Config, node: &str) -> anyhow::Result<()> {
+    control(cfg, node, None).await
+}
+
+pub async fn vault_writes(cfg: &Config, node: &str, enabled: bool) -> anyhow::Result<()> {
+    control(cfg, node, Some(enabled)).await
+}
+
+async fn control(cfg: &Config, node: &str, write: Option<bool>) -> anyhow::Result<()> {
     let id = node.trim().to_ascii_lowercase();
     ensure!(
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -22,21 +30,24 @@ pub async fn request(cfg: &Config, node: &str) -> anyhow::Result<()> {
     tokio::time::timeout(TIMEOUT, async {
         let mut socket = UnixStream::connect(cfg.data_dir.join("revoke.sock"))
             .await
-            .context("start loco before revoking a pairing")?;
+            .context("start loco before changing a pairing")?;
         ensure!(
             socket.peer_cred()?.uid() == std::fs::metadata(cfg.state_path())?.uid(),
             "unexpected daemon user"
         );
+        if let Some(enabled) = write {
+            socket.write_all(&[b'W', u8::from(enabled)]).await?;
+        }
         socket.write_all(host.as_bytes()).await?;
         socket.write_all(id.as_bytes()).await?;
         ensure!(
             socket.read_u8().await? == 1,
-            "host did not confirm revocation, check status"
+            "host did not confirm change, check status"
         );
         Ok(())
     })
     .await
-    .context("no revocation acknowledgement, check host status")?
+    .context("no control acknowledgement, check host status")?
 }
 
 pub async fn serve(ctx: Arc<Ctx>) -> anyhow::Result<()> {
@@ -58,20 +69,67 @@ pub async fn serve(ctx: Arc<Ctx>) -> anyhow::Result<()> {
         if socket.peer_cred().ok().is_none_or(|who| who.uid() != owner) {
             continue;
         }
-        // Exactly two hex NodeIDs. No device name or credential is transferred.
+        // A non-hex prefix makes old daemons reject this instead of revoking.
         let mut ids = [0u8; 128];
-        if !matches!(
-            tokio::time::timeout(TIMEOUT, socket.read_exact(&mut ids)).await,
-            Ok(Ok(_))
-        ) {
+        let frame = async {
+            let first = socket.read_u8().await?;
+            let mode = if first == b'W' {
+                let mode = socket.read_u8().await?;
+                socket.read_exact(&mut ids).await?;
+                Some(mode)
+            } else {
+                ids[0] = first;
+                socket.read_exact(&mut ids[1..]).await?;
+                None
+            };
+            Ok::<_, std::io::Error>(mode)
+        };
+        let Ok(Ok(mode)) = tokio::time::timeout(TIMEOUT, frame).await else {
             continue;
-        }
+        };
         let ok = std::str::from_utf8(&ids)
             .ok()
             .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .is_some_and(|s| revoke(&ctx, &s[..64], &s[64..]).is_ok());
+            .is_some_and(|s| match mode {
+                None => revoke(&ctx, &s[..64], &s[64..]).is_ok(),
+                Some(value @ 0..=1) => permit_write(&ctx, &s[..64], &s[64..], value == 1).is_ok(),
+                _ => false,
+            });
         let _ = socket.write_u8(u8::from(ok)).await;
     }
+}
+
+fn permit_write(ctx: &Arc<Ctx>, host: &str, node: &str, allowed: bool) -> anyhow::Result<()> {
+    let mut st = ctx.state.lock().unwrap();
+    let _guard = crate::state_lock(&ctx.state_path)?;
+    let mut disk = State::load(&ctx.state_path)?;
+    ensure!(
+        disk.host_id == st.host_id && st.iroh_node_id()? == host,
+        "host identity changed"
+    );
+    let local = st
+        .paired_peers
+        .iter_mut()
+        .find(|p| p.peer_node_id == node)
+        .context("unpaired")?;
+    let saved = disk
+        .paired_peers
+        .iter_mut()
+        .find(|p| p.peer_node_id == node)
+        .context("unpaired")?;
+    ensure!(
+        local.webauthn_pubkey_b64 == saved.webauthn_pubkey_b64,
+        "pairing changed"
+    );
+    ensure!(
+        !allowed || local.capabilities.can_vault,
+        "vault unavailable"
+    );
+    saved.capabilities.can_vault_write = allowed;
+    disk.save(&ctx.state_path)?;
+    local.capabilities.can_vault_write = allowed;
+    ctx.vault_sessions.lock(node);
+    Ok(())
 }
 
 fn revoke(ctx: &Arc<Ctx>, host: &str, node: &str) -> anyhow::Result<()> {
@@ -160,6 +218,24 @@ mod tests {
         assert!(ctx.vault_sessions.is_unlocked(&a));
         assert!(revoked.try_recv().is_err());
         std::fs::remove_dir(&blocked).unwrap();
+        vault_writes(&cfg, &a, true).await.unwrap();
+        assert!(
+            State::load(&cfg.state_path())
+                .unwrap()
+                .find_peer(&a)
+                .unwrap()
+                .capabilities
+                .can_vault_write
+        );
+        vault_writes(&cfg, &a, false).await.unwrap();
+        assert!(
+            !State::load(&cfg.state_path())
+                .unwrap()
+                .find_peer(&a)
+                .unwrap()
+                .capabilities
+                .can_vault_write
+        );
         request(&cfg, &a).await.unwrap();
         assert!(request(&cfg, &a).await.is_err());
         assert!(request(&cfg, &b[..8]).await.is_err());

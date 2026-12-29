@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(dir='/tmp') as profile:
         try:
             for _ in range(100):
                 assert p.poll() is None
-                if (root/'pam.sock').is_socket() and (root/'agent.sock').is_socket():
+                if all((root/name).is_socket() for name in ('pam.sock','agent.sock','secret.sock','vault-agent.sock')):
                     return p
                 time.sleep(.1)
             raise TimeoutError('daemon sockets')
@@ -34,6 +34,13 @@ with tempfile.TemporaryDirectory(dir='/tmp') as profile:
         s = json.loads(invoke('status'))
         assert s['initialized'] and s['disarmed'] and not s['paired_peers']
         assert not s['rules']['forward_enabled'] and s['rules']['screenshot_mode'] == 'off'
+        # Agent requests must use this profile and fail before any biometric
+        # prompt or Deadbolt access while the host is disarmed.
+        reply = subprocess.run([exe.with_name('loco'), 'secret-request',
+            '--reference','deadbolt://Fixture/password','--requester','fixture',
+            '--purpose','Test disarmed host','--exec','--','/usr/bin/true'],
+            capture_output=True,env=env,timeout=8)
+        assert reply.returncode != 0 and b'disarmed' in reply.stderr + reply.stdout
         assert s['webauthn_rp_id'] == 'phone.example.org'
         qr = json.loads(invoke('qr'))
         assert json.loads(qr['qr_payload'])['iroh_node_id'] == s['iroh_node_id']

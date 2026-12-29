@@ -230,7 +230,7 @@ test("badge snapshots survive restart and notification clicks preserve open draf
   await send("notificationclick", { route });
   await send("notificationclick", { route: {kind:"sudo",id:"bad#input"} });
   assert.deepEqual(actions, [scope + "index.html#draft", scope + "index.html#draft",
-    scope, scope + "#review/req-123", scope]);
+    scope + "?app=1", scope + "#review/req-123", scope + "?app=1"]);
 });
 
 test("a failing native QR detector falls back once and releases the camera", async () => {

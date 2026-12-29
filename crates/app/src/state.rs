@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use rune::{TextEdit, Tx};
+pub mod vault;
 use sudoloco_protocol::{
     secret::{SecretLeaseMeta, SecretReleasePayload},
     AppRule, AuditRecord, DecisionMethod, DesktopNotification, NotificationPriority,
@@ -661,6 +662,8 @@ pub struct App {
     pub safe_progress: f32,
     pub panel_heights: [f32;2],
     pub vault_ttl_secs: u64,
+    pub browser: vault::Browser,
+    pub vault_epoch: u64,
     pub vault_query: TextEdit,
     pub vault: Vec<VaultItem>,
     /// Incoming Face ID-gated secret-release requests from local agents.
@@ -695,6 +698,8 @@ pub struct App {
     pub pairing_busy: bool,
     #[cfg(all(target_arch = "wasm32", not(site_preview)))]
     pub cancel_pairing: Option<tokio::sync::oneshot::Sender<()>>,
+    #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+    pub(crate) pair_fingerprint: Option<String>,
     pub deal_time: f32,
     pub pair_origin: [f32; 2],
     pub pair_sheet: rune_kit::SheetState,
@@ -976,6 +981,8 @@ pub fn sample() -> App {
         safe_progress: 0.,
         panel_heights: [0.;2],
         vault_ttl_secs: 0,
+        browser: vault::Browser::default(),
+        vault_epoch: 0,
         vault_query: TextEdit::new(""),
         vault: sample_vault(),
         pending_secrets: Vec::new(),
@@ -1018,6 +1025,8 @@ pub fn sample() -> App {
         pairing_busy: false,
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         cancel_pairing: None,
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        pair_fingerprint: None,
         deal_time: 0.,
         pair_origin: [0.; 2],
         pair_sheet: rune_kit::SheetState::new(),
@@ -1410,6 +1419,7 @@ impl App {
         let ticks = s.clock.floor() as u64;
         s.clock = s.clock.fract();
         if s.vault_unlocked {
+            s.tick_vault_fields(ticks);
             s.vault_ttl_secs = s.vault_ttl_secs.saturating_sub(ticks);
             if s.vault_ttl_secs == 0 { s.lock_vault(); }
             changed = true;
@@ -1425,6 +1435,14 @@ impl App {
                 p.seconds_left = p.seconds_left.saturating_sub(ticks as u32);
                 changed = true;
             }
+        }
+        if s.pending_secrets.iter().any(|p|p.seconds_left==0){
+            s.pending_secrets.retain(|p|{
+                #[cfg(all(target_arch="wasm32",not(site_preview)))]
+                if p.seconds_left==0 {crate::bridge::cancel_release(&p.request.id);}
+                p.seconds_left>0
+            });
+            s.sync_app_badge();
         }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         for rows in s.other_requests.values_mut() {
@@ -1681,7 +1699,7 @@ impl App {
         self.vault
             .iter()
             .filter(|v| {
-                v.name.to_ascii_lowercase().contains(&q)
+                v.id=="field" || v.name.to_ascii_lowercase().contains(&q)
                     || v.username.to_ascii_lowercase().contains(&q)
             })
             .collect()
@@ -1765,12 +1783,16 @@ impl App {
 
     /// Allow pairing directly from a browser tab without installing the PWA first.
     pub fn continue_in_browser(&mut self) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "recheck") { return; }
         self.browser_override = true;
         self.show_toast("Direct iroh mode — install PWA anytime for Push & Badges");
     }
 
     /// Re-check standalone PWA status (browser build) and report readiness.
     pub fn refresh_pwa_status(&mut self) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "recheck") { return; }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         {
             self.pwa_installed = crate::bridge::is_standalone_pwa();
@@ -1819,6 +1841,8 @@ impl App {
     }
 
     pub(crate) fn paste_pair_input(&mut self, _tx: &mut Tx) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "paste") { return; }
         self.pair_generation = self.pair_generation.wrapping_add(1);
         let epoch = self.pair_generation;
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -1948,6 +1972,8 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn pair_from_input(&mut self) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "connect") { return; }
         match self.apply_pairing_text() {
             Ok((node, token, name, rp_id)) => {
                 #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -1995,8 +2021,7 @@ impl App {
         }
         self.host = PairedHost { hostname: name.clone(), node_id: node.clone() };
         self.link = Link::Direct { rtt_ms: 24 };
-        self.vault_unlocked = false;
-        self.vault_ttl_secs = 0;
+        self.lock_vault();
         self.seed_welcome_feed(&node, &name);
         Ok((node, parsed.pairing_token, name, parsed.rp_id))
     }
@@ -2063,13 +2088,18 @@ impl App {
 
     pub fn interrupt_pairing(&mut self, submitted: bool, reason: String) {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
-        { self.cancel_pairing = None; }
+        {
+            self.cancel_pairing = None;
+            self.pair_fingerprint = None;
+        }
         self.pairing_busy = false;
         if submitted { self.pairing = None; }
         self.show_toast(reason);
     }
 
     pub fn scan_qr(&mut self, _origin: [f32; 2]) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "scan") { return; }
         if self.pairing_busy { return; }
         self.pair_generation = self.pair_generation.wrapping_add(1);
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
@@ -2100,11 +2130,15 @@ impl App {
 
     #[cfg(any(not(target_arch = "wasm32"), site_preview))]
     pub fn enroll_passkey(&mut self) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "passkey") { return; }
         self.passkey_enrolled = true;
         self.show_toast("Face ID passkey enrolled for sudoloco");
     }
 
     pub fn enable_push_notifications(&mut self) {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        if crate::showcase::setup_action(self, "alerts") { return; }
         if self.push_busy {
             return;
         }
@@ -2456,7 +2490,7 @@ impl App {
         #[cfg(any(not(target_arch = "wasm32"), site_preview))]
         {
             #[cfg(all(target_arch = "wasm32", site_preview))]
-            crate::showcase::decide(key, action);
+            if crate::showcase::decide(key, action) { return; }
             // Headless preview only. Device builds wait for the host acknowledgement.
             let status = match (key, action) {
                 (_, Response::Reply) => "Replied without approval",
@@ -2555,6 +2589,7 @@ impl App {
                 self.show_toast("Could not save your draft. Copy or discard it before switching.");
                 return;
             }
+            self.lock_vault();
             if crate::bridge::activate_host(&chosen.node_id).is_err() {
                 self.show_toast("Could not switch hosts");
             }
@@ -2566,8 +2601,7 @@ impl App {
             node_id: chosen.node_id,
         };
         self.link = chosen.link;
-        self.vault_unlocked = false;
-        self.vault_ttl_secs = 0;
+        self.lock_vault();
         drop(self.host_switcher_sheet.close());
         self.show_toast(format!("Switched to {}", chosen.hostname));
     }
@@ -2600,7 +2634,8 @@ impl App {
             id: "field".into(), name: reference, username: "Deadbolt".into(),
             secret: field.trim_end_matches(['\r', '\n']).into(), revealed: false,
         }];
-        self.vault_query.text.clear();
+        self.browser.field_secs = 30;
+        self.browser.reveal_secs = 0;
         self.show_toast("Field received. Tap the eye to reveal.");
     }
 
@@ -2611,10 +2646,9 @@ impl App {
         if let Some(net) = self.net.clone() {
             crate::net_wasm::vault_lock(net);
         }
-        self.vault_unlocked = false;
-        self.vault_ttl_secs = 0;
-        self.vault.clear();
-        self.vault_query.text.clear();
+        self.purge_vault();
+        self.vault_unlocked=false;
+        self.vault_ttl_secs=0;
         if was_open { self.show_toast("Vault locked"); }
     }
 
@@ -2630,6 +2664,10 @@ impl App {
                 0
             }
         };
+        #[cfg(all(target_arch="wasm32",not(site_preview)))]
+        for old in &self.pending_secrets {
+            if !requests.iter().any(|p|p.id==old.request.id && p.expires_at>now){crate::bridge::cancel_release(&old.request.id);}
+        }
         self.pending_secrets = requests
             .into_iter()
             .filter(|request| request.expires_at > now)
@@ -2704,7 +2742,7 @@ impl App {
         {
             pending.sending = false;
         }
-        self.show_toast(message);
+        if accepted || self.pending_secrets.iter().any(|p|p.request.id==request_id){self.show_toast(message);}
         self.sync_app_badge();
     }
 

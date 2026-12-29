@@ -16,7 +16,8 @@ await page.route('http://localhost/**',r=>{
 const c=await page.context().newCDPSession(page);
 await c.send('WebAuthn.enable');
 await c.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',ctap2Version:'ctap2_1',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,hasPrf:true,automaticPresenceSimulation:true}});
-await page.goto('http://localhost/'+(process.argv.includes('--legacy')?'#legacy':''));
+// Opt into the PWA on desktop so a bare development URL can open the Rain Room.
+await page.goto('http://localhost/?app=1'+(process.argv.includes('--legacy')?'#legacy':''));
 await page.waitForFunction(()=>window.started);
 if (process.argv.includes('--attestation-only')) {
   await page.evaluate(() => {
@@ -49,7 +50,24 @@ await page.evaluate(()=>locoBridge.lockSettings());
 const verify=async()=>{await page.click('#verify');await page.waitForTimeout(350);};
 await verify();
 if (await page.locator('#verify').textContent()==='Create App Lock passkey') {
- await verify(); await verify();
+ await verify();
+ await page.getByRole('button',{name:'Verify new passkey'}).waitFor();
+ // A provider that omits the PRF result cannot replace the saved pairing.
+ const unchanged=await page.evaluate(()=>{
+   const original=navigator.credentials.get.bind(navigator.credentials);
+   navigator.credentials.get=async opts=>{
+     navigator.credentials.get=original;
+     const {rawId,response}=await original(opts);
+     return {rawId,response,getClientExtensionResults:()=>({})};
+   };
+   return localStorage.getItem('sudoloco.devices.v1');
+ });
+ await verify();
+ await page.waitForFunction(()=>document.querySelector('#lock-error').textContent.includes('PRF'));
+ assert(await page.evaluate(()=>localStorage.getItem('sudoloco.devices.v1'))===unchanged,
+   'A missing PRF result must preserve the existing pairing');
+ assert.equal(await page.evaluate(()=>locoBridge.lockEnabled()),false);
+ await verify();
 }
 assert.equal(await page.locator('#verify').innerText(),'Confirm with passkey');
 await verify();
