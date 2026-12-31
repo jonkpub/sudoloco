@@ -63,6 +63,8 @@ enum Command {
     },
     /// Revoke one direct pairing by its full NodeID. Requires a running daemon.
     Revoke { node_id: String },
+    /// Allow or deny Face ID-confirmed login changes from one paired phone.
+    VaultWrites { node_id: String, #[arg(value_parser=["on","off"])] mode: String },
     /// Wipe the persisted state: unpairs every device and rotates all keys.
     Reset,
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
@@ -81,7 +83,7 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout_secs: u64,
     },
-    /// Ask a paired phone to Face ID-approve releasing a Deadbolt secret.
+    /// Request one Deadbolt field with desktop Touch ID or paired phone approval.
     SecretRequest {
         /// `deadbolt://item/field` reference to release after approval.
         #[arg(long)]
@@ -95,7 +97,7 @@ enum Command {
         /// Lease TTL in seconds (clamped to 15..=300; default 60).
         #[arg(long)]
         ttl: Option<u64>,
-        /// Seconds to wait for phone approval (default 60).
+        /// Seconds to wait for biometric approval (default 60).
         #[arg(long, default_value_t = 60)]
         timeout_secs: u64,
         /// Inject the secret into a child environment instead of printing it.
@@ -138,6 +140,11 @@ async fn main() -> anyhow::Result<()> {
         Command::Revoke { node_id } => {
             sudoloco_daemon::admin::request(&cfg, &node_id).await?;
             println!("Direct pairing revoked. Retire any worker grants and notification subscriptions separately.");
+            Ok(())
+        }
+        Command::VaultWrites { node_id, mode } => {
+            sudoloco_daemon::admin::vault_writes(&cfg, &node_id, mode == "on").await?;
+            println!("Vault writes {mode}. Unlock the phone vault again.");
             Ok(())
         }
         Command::Reset => reset(&cfg),
@@ -607,10 +614,11 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     println!("paired peers     : {}", state.paired_peers.len());
     for peer in &state.paired_peers {
         println!(
-            "  - {} ({}) passkey: {}",
+            "  - {} ({}) passkey: {} · vault writes: {}",
             peer.device_name.escape_default(),
             peer.peer_node_id,
-            if peer.webauthn_cred_id.is_some() { "enrolled" } else { "none" }
+            if peer.webauthn_cred_id.is_some() { "enrolled" } else { "none" },
+            peer.capabilities.can_vault_write
         );
     }
     println!(

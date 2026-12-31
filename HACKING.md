@@ -56,7 +56,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs five `ubuntu-latest` jobs (`rus
 | :--- | :---: | :---: | :--- |
 | `python3 scripts/check-anomaly-pins.py` | Yes (`rust`) | **No** | Checks root `Cargo.toml`/`Cargo.lock` only; does not inspect `scripts/mesh/blob` or `worker/mesh/volumes`. |
 | `cargo test --workspace` | Yes (`--locked`) | Yes (unlocked) | Skips optional features (`deadbolt-plugin`, `design-lab`) and standalone `scripts/mesh/blob`. |
-| `cargo test -p sudoloco-agent --features deadbolt-plugin` | **No** | Yes | Deadbolt stdin bridge tests are currently local-only. |
+| `cargo test -p sudoloco-agent --features deadbolt-plugin` | Yes (`rust`, `--locked`) | Yes | The ignored live test requires a disposable Deadbolt store. |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **No** | Yes | **Currently fails on active warnings** tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md); fix warnings before relying on green `verify.sh`. |
 | `scripts/build-web.sh` (`dist/web/`) | Yes (`--opt`) | Yes (default + asset check) | Build-only; no `wasm-bindgen-test` execution yet. |
 | `headless_preview` PNG renders | **No** | Yes | Verifies non-empty output PNGs locally only. |

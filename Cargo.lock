@@ -4949,6 +4949,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "cc",
  "chrono",
  "clap",
  "ed25519-dalek 2.2.0",

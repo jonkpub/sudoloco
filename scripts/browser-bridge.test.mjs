@@ -255,3 +255,74 @@ test('BrowserPresence handles handshake, retry_after=0, 401 revocation, and hand
   assert.equal(stallTimers.length, 2);
   stalled.stop();
 });
+
+test('vault copy expires only its own clipboard content and never stores values', async t => {
+  const before = [...data];
+  const oldDocument = globalThis.document;
+  globalThis.document = {hidden:false};
+  t.after(() => { bridge.setVaultOpen(false); globalThis.document = oldDocument; });
+  let value, expire;
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    assert.equal(delay, 30000);
+    expire = callback;
+  });
+  const permissions = navigator.permissions, clipboard = navigator.clipboard;
+  t.after(() => {navigator.permissions=permissions; navigator.clipboard=clipboard;});
+  navigator.permissions = {query:async () => ({state:'granted'})};
+  navigator.clipboard = {readText:async()=>value, writeText:async text=>{value=text;}};
+  bridge.setVaultOpen(false);
+  assert.equal(await bridge.copyVaultField('fixture'), false);
+  bridge.setVaultOpen(true);
+  assert.equal(await bridge.copyVaultField('fixture'), true);
+  assert.equal(value, 'fixture');
+  await expire();
+  assert.equal(value, '');
+  await bridge.copyVaultField('fixture');
+  value = 'later copy';
+  await expire();
+  assert.equal(value, 'later copy');
+  assert.deepEqual([...data], before);
+});
+test('desktop approval dismisses only the matching phone biometric request', async () => {
+  const previous = navigator.credentials;
+  const old = new Map(data);
+  try {
+    data.clear();
+    bridge.rememberHost('fixture', 'Fixture', 'test', 'AQ==', location.hostname);
+    let signal;
+    navigator.credentials = {get: options => new Promise((_, reject) => {
+      assert.equal(options.publicKey.userVerification, 'required');
+      signal = options.signal;
+      signal.addEventListener('abort', () => reject(new Error('resolved')));
+    })};
+    const waiting = bridge.approveRelease('AQ==', 'fixture', 'one');
+    bridge.cancelRelease('two');
+    assert.equal(signal.aborted, false);
+    bridge.cancelRelease('one');
+    await assert.rejects(waiting, /resolved/);
+    assert.equal(signal.aborted, true);
+  } finally {
+    navigator.credentials = previous;
+    data.clear();
+    for (const [k,v] of old) data.set(k,v);
+  }
+});
+
+test('desktop previews open Rain Room; phones and app links stay on the PWA', () => {
+  const host = 'https://branch-sudoloco-hub.example.workers.dev';
+  const route = (path, userAgent = 'Macintosh', opts = {}, installed = false) =>
+    bridge.developmentWebsite(new URL(path, host), {userAgent, ...opts}, installed);
+  assert.equal(route('/'), 'https://sudoloco-rainroom.example.workers.dev/');
+  for (const local of ['http://localhost:8787/', 'http://127.0.0.1:8000/', 'http://[::1]:8787/']) {
+    assert.equal(route(local), 'http://127.0.0.1:52930/');
+    assert.equal(route(local, 'iPhone'), null);
+  }
+  assert.equal(route('http://127.0.0.1:52930/'), null);
+  for (const ua of ['iPhone', 'Android 16', 'iPad', 'Mobile Safari']) assert.equal(route('/',ua),null);
+  assert.equal(route('/','Macintosh',{maxTouchPoints:5}),null);
+  assert.equal(route('/','Chrome',{userAgentData:{mobile:true}}),null);
+  assert.equal(route('/','Windows',{},true),null);
+  for (const path of ['/?app=1','/?pair=machine','/#review/abc','/#pair=abc','/app/','https://sudoloco-hub.example.workers.dev/']) {
+    assert.equal(route(path),null);
+  }
+});

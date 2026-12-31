@@ -49,7 +49,7 @@ def run(stage, inputs, command, target):
             read(name, cache/name)
             env[name.upper()] = str(cache/name)
         env['PROFILE'] = os.getenv('PROFILE','release')
-        env['DEADBOLT'] = os.getenv('DEADBOLT','0')
+        env['DEADBOLT'] = os.getenv('DEADBOLT', '1' if sys.platform == 'darwin' else '0')
     else:
         read('host',dest/'host')
         env['HOST'] = str(dest/'host')

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod secret;
+pub mod vault;
 
 use std::collections::BTreeMap;
 
@@ -40,6 +41,9 @@ pub struct PeerCapabilities {
     pub can_terminal: bool,
     #[serde(default = "default_true")]
     pub can_vault: bool,
+    /// Explicit host opt-in; legacy pairings are read-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_vault_write: bool,
 }
 
 impl Default for PeerCapabilities {
@@ -49,6 +53,7 @@ impl Default for PeerCapabilities {
             can_stream: true,
             can_terminal: true,
             can_vault: true,
+            can_vault_write: false,
         }
     }
 }

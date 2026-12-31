@@ -58,6 +58,7 @@ mod notice;
 mod safe;
 mod pour;
 mod secret;
+mod vault;
 use marks::{FACE_ID, TERMINAL_ICON};
 
 /// The design viewport (iPhone 12/13/14 point size); the window scales around it.
@@ -830,14 +831,6 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             .key("enroll-faceid-step")
             .w_full()
             .gap(9.).items_center();
-        if waiting {
-            step = step.child(pour::connecting(
-                k,
-                reduced,
-                "Pouring a connection…",
-                pair_wait_detail(s),
-            ));
-        }
         let passkey_btn = if can_cancel {
             Button::new(s.pairing_label())
                 .variant(ButtonVariant::GhostMuted)
@@ -864,6 +857,30 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                 .build(k).h(46.).radius(15.).w_full().max_w(294.).self_center()
                 .key("enroll-passkey-btn")
         };
+        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        if let Some(fingerprint) = &s.pair_fingerprint {
+            step = step.child(text("Compare with your computer")
+                .font(k.ty.ui_medium).color(k.c.text_base).align(rune::Align::Center).wrap());
+            let mut lines = col().gap(2.).items_center();
+            // Match the four rows in the Mac confirmation card.
+            for row in fingerprint.as_bytes().chunks(16) {
+                let groups = row.chunks(4).map(String::from_utf8_lossy).collect::<Vec<_>>();
+                lines = lines.child(text(groups.join(" ")).font(k.ty.mono).color(k.c.text_base));
+            }
+            step = step.child(lines)
+                .child(text("Confirm on your computer only if every group matches.")
+                    .font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap())
+                .child(passkey_btn);
+            return body.child(card(step, k));
+        }
+        if waiting {
+            step = step.child(pour::connecting(
+                k,
+                reduced,
+                "Pouring a connection…",
+                pair_wait_detail(s),
+            ));
+        }
         step = step
             .child(
                 text(if waiting { "Connecting to host" } else { "Protect with a passkey" })
@@ -888,6 +905,8 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut App, tx: &mut Tx| {
+                        #[cfg(all(target_arch = "wasm32", site_preview))]
+                        let _ = crate::showcase::setup_action(s, "rescan");
                         s.pairing = None;
                         s.toast = None;
                         tx.instant();
@@ -1744,6 +1763,8 @@ fn response_controls(key: state::RequestKey, draft: &state::DecisionDraft, k: &r
     let count = draft.message.text.chars().count();
     let limit = sudoloco_protocol::MAX_DENY_REASON_CHARS;
     let hint = match draft.sending {
+        #[cfg(all(target_arch = "wasm32", site_preview))]
+        Some(_) if matches!(&key, RequestKey::Sudo(id) if id == "guest-setup") => "Checking Linux…".into(),
         Some(Response::Approve) if matches!(key, RequestKey::Sudo(_)) => "Waiting for passkey…".into(),
         Some(_) => "Waiting for host…".into(),
         None if count > limit => format!("Shorten your message · {count}/{limit}"),
@@ -2637,7 +2658,7 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
         .child(
             col().grow(1.).shrink()
                 .gap(2.0)
-                .child(text("Personal vault").font(k.ty.ui_medium).color(k.c.text_base))
+                .child(text(s.browser.catalog.vaults.iter().find(|v|v.id==s.browser.catalog.vault).map(|v|v.name.clone()).unwrap_or_else(||"Deadbolt".into())).font(k.ty.ui_medium).color(k.c.text_base))
                 .child(
                     row()
                         .gap(6.0)
@@ -2657,25 +2678,10 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
         .child(lock);
     body = body.child(card(head, k));
 
-    let search = TextInput::new(&s.vault_query)
-        .placeholder("deadbolt://item/field")
-        .leading_icon(&ic::MAGNIFYING_GLASS)
-        .on_edit(|s: &mut App| &mut s.vault_query)
-        .width(None)
-        .build(k)
-        .key("vault-search")
-        .w_full();
-    body = body.child(search);
-
-    body = body.child(section_title(
-        &format!("{} items · end-to-end over iroh", s.filtered_vault().len()),
-        k,
-    ));
-
+    body = body.child(vault::controls(s,k));
     let mut list = col().key("vault-list").w_full().gap(8.0);
     for item in s.filtered_vault() {
         let id = item.id.clone();
-        let secret = item.secret.clone();
         let revealed = item.revealed;
 
         let eye = rune_kit::IconButton::new(&ic::EYE)
@@ -2685,23 +2691,56 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 if let Some(v) = s.vault.iter_mut().find(|v| v.id == id) {
                     v.revealed = !v.revealed;
+                    s.browser.reveal_secs=if v.revealed{10}else{0};
                 }
                 tx.instant();
             })
             .build(k).size(44.,44.).radius(14.).key(format!("reveal-{}",item.id));
 
-        let secret_copy = secret.clone();
+        let copy_id = item.id.clone();
         let copy = rune_kit::IconButton::new(&ic::COPY)
             .label("Copy secret")
             .variant(rune_kit::IconButtonVariant::Neutral)
             .control_size(ControlSize::Small)
-            .on_press(move |_: &mut App, tx: &mut Tx| {
-                tx.copy(secret_copy.clone());
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(v)=s.vault.iter().find(|v|v.id==copy_id && s.vault_unlocked){
+                    #[cfg(all(target_arch="wasm32",not(site_preview)))]
+                    {
+                        let secret=v.secret.clone();
+                        let app=s.app_handle.clone();
+                        wasm_bindgen_futures::spawn_local(async move{
+                            let ok=crate::bridge::copy_vault_field(&secret).await.as_bool()==Some(true);
+                            if let Some(app)=app{app.update(move|s,tx|{
+                                s.show_toast(if ok{"Copied · clipboard may keep this value"}else{"Clipboard unavailable"});
+                                tx.instant();
+                            });}
+                        });
+                        tx.instant();
+                    }
+                    #[cfg(any(not(target_arch="wasm32"),site_preview))]
+                    tx.copy(v.secret.clone());
+                }
             })
             .build(k).size(44.,44.).radius(14.);
 
+        if item.id == "field" {
+            let countdown = if revealed { s.browser.reveal_secs.min(s.browser.field_secs) } else { s.browser.field_secs };
+            let mut field = col().w_full().gap(8.).px(12.).py(10.).radius(k.radius.md)
+                .fill(k.c.layer_01).key("vault-field")
+                .child(row().center_y().w_full().gap(6.)
+                    .child(col().grow(1.).shrink().gap(3.)
+                        .child(text(item.name.clone()).font(k.ty.ui_medium).color(k.c.text_base).truncate_middle())
+                        .child(text(format!("{} in {countdown}s", if revealed {"Hides"} else {"Clears"}))
+                            .font(k.ty.small).color(k.c.text_muted)))
+                    .child(eye).child(copy));
+            if revealed {
+                field = field.child(text(item.secret.clone()).font(k.ty.mono).color(k.c.text_base).wrap());
+            }
+            list = list.child(field);
+            continue;
+        }
         let mask = if revealed {
-            secret
+            item.secret.clone()
         } else {
             "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}".to_string()
         };
@@ -2740,35 +2779,6 @@ fn deadbolt_view(s: &App, k: &rune_kit::Kit, reduced: bool) -> El {
         );
     }
     body = body.child(list);
-
-    body = body.child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(
-                Button::new("Read reference")
-                    .variant(ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .on_press(|s: &mut App, tx: &mut Tx| {
-                        #[cfg(all(target_arch = "wasm32", not(site_preview)))]
-                        if let Some(net) = s.net.clone() {
-                            let reference = s.vault_query.text.trim();
-                            if reference.starts_with("deadbolt://") && s.vault_unlocked {
-                                let payload = serde_json::json!({"reference":reference}).to_string();
-                                crate::net_wasm::vault_rpc(net, "read", &payload);
-                                s.show_toast("Requesting a masked field from the host");
-                            } else {
-                                s.show_toast("Enter a deadbolt://item/field reference");
-                            }
-                        }
-                        #[cfg(any(not(target_arch = "wasm32"), site_preview))]
-                        s.show_toast("Connect to a paired host to read a field");
-                        tx.instant();
-                    })
-                    .build(k).h(44.).radius(14.).px(20.),
-            )
-            .child(el().grow(1.0)),
-    );
 
     body = body.child(section_title("Active secret leases", k));
     body = body.child(secret::lease_list(s, k));
@@ -4299,6 +4309,33 @@ mod tests {
         assert!(rt.presented("vault-locked-callout").is_some());
         assert!(rt.presented("vault-list").is_none());
         assert!(rt.presented("vault-sealed").is_some());
+    }
+
+    #[test]
+    fn paired_vault_browser_obeys_write_access_and_masks_the_editor() {
+        let mut rt=settled(Some("deadbolt"));
+        rt.state.vault.clear();
+        let id="b".repeat(32);
+        let catalog=&mut rt.state.browser.catalog;
+        catalog.vault="a".repeat(64);
+        catalog.items.push(sudoloco_protocol::vault::Entry{
+            id:id.clone(),title:"Fixture".into(),kind:"login".into(),detail:None,
+            favorite:true,tags:vec![],
+        });
+        rt.frame(0.);
+        assert!(rt.presented("add-login").is_none());
+        rt.state.browser.catalog.writable=true;
+        rt.frame(0.);
+        rt.click("add-login");
+        rt.frame(0.);
+        assert!(rt.state.browser.editor.as_ref().unwrap().password.is_secure());
+        assert!(rt.presented("save-login").is_some());
+        rt.state.browser.editor=None;
+        rt.frame(0.);
+        rt.click(&format!("entry-{id}"));
+        rt.frame(0.);
+        assert!(rt.presented("fetch-password").is_some());
+        assert!(rt.presented("fetch-code").is_some());
     }
 
     #[test]

@@ -49,7 +49,7 @@ struct PopoverCallbacks {
   var onSendTestAlert: (() -> Void)?
   var onTestSudo: (() -> Void)?
   var onAuthenticateBiometric: (() -> Void)?
-  var onDecidePairing: ((Bool) -> Void)?
+  var onDecidePairing: ((String, Bool) -> Bool)?
   var onRefresh: (() -> Void)?
   var onQuit: (() -> Void)?
 }
@@ -1117,13 +1117,16 @@ final class PopoverViewController: NSViewController {
       phoneIcon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
     ])
 
-    let title = NSTextField(labelWithString: "Approve New Device?")
+    let title = NSTextField(labelWithString: "Compare with your phone")
     title.font = .systemFont(ofSize: 14, weight: .semibold)
     title.textColor = .labelColor
     title.alignment = .center
 
-    pairConfirmDetail.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-    pairConfirmDetail.textColor = .secondaryLabelColor
+    pairConfirmDetail.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
+    pairConfirmDetail.textColor = .labelColor
+    pairConfirmDetail.maximumNumberOfLines = 4
+    pairConfirmDetail.lineBreakMode = .byWordWrapping
+    pairConfirmDetail.usesSingleLineMode = false
     pairConfirmDetail.alignment = .center
 
     pairConfirmStatus.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -1541,8 +1544,12 @@ final class PopoverViewController: NSViewController {
       pairDenyButton.isEnabled = true
     }
     if hasPendingConfirm {
-      pairConfirmDetail.stringValue =
-        "Device \(state.pendingPairPeer.prefix(10))… · \(state.pendingPairFingerprint.prefix(10))…"
+      if let code = Self.pairingCode(state.pendingPairFingerprint) {
+        pairConfirmDetail.stringValue = code
+      } else {
+        pairConfirmDetail.stringValue = "Invalid pairing fingerprint"
+        pairApproveButton.isEnabled = false
+      }
     }
     qrCard.isHidden = !showQRNow
     controlsCard.isHidden = !(state.running && !showQRNow && !hasPendingConfirm)
@@ -1711,18 +1718,36 @@ final class PopoverViewController: NSViewController {
   @objc private func testAlertClicked() { callbacks.onSendTestAlert?() }
   @objc private func testSudoClicked() { callbacks.onTestSudo?() }
   @objc private func biometricClicked() { callbacks.onAuthenticateBiometric?() }
+  // Keep the complete fingerprint visible in the same groups as the phone.
+  static func pairingCode(_ fingerprint: String) -> String? {
+    guard fingerprint.utf8.count == 64,
+      fingerprint.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+    var code = ""
+    for (i, digit) in fingerprint.enumerated() {
+      if i > 0 && i.isMultiple(of: 4) { code += i.isMultiple(of: 16) ? "\n" : " " }
+      code.append(digit)
+    }
+    return code
+  }
+
   @objc private func pairApproveClicked() { animatePairingDecision(approved: true) }
   @objc private func pairDenyClicked() { animatePairingDecision(approved: false) }
 
   private func animatePairingDecision(approved: Bool) {
     guard !pairConfirmAnimating else { return }
+    let fingerprint = state.pendingPairFingerprint
+    guard callbacks.onDecidePairing?(fingerprint, approved) == true else {
+      pairConfirmStatus.stringValue = "Check the current code and try again."
+      pairConfirmStatus.textColor = .systemRed
+      pairConfirmStatus.isHidden = false
+      return
+    }
     pairConfirmAnimating = true
     pairApproveButton.isEnabled = false
     pairDenyButton.isEnabled = false
-    pairConfirmStatus.stringValue = approved ? "✓  Device Authorized" : "✕  Pairing Denied"
+    pairConfirmStatus.stringValue = approved ? "✓  Confirmation Sent" : "✕  Pairing Denied"
     pairConfirmStatus.textColor = approved ? .systemGreen : .systemRed
     pairConfirmStatus.isHidden = false
-    callbacks.onDecidePairing?(approved)
 
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { [weak self] in
       guard let self else { return }

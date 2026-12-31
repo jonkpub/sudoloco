@@ -54,10 +54,16 @@ the unprivileged desktop user).
   `RequireFaceId`.
 
 ### What `sudoloco-agent` enforces (and active local caveats)
-- **Deadbolt stdin isolation (`--features deadbolt-plugin`):** Only whitelisted
-  read-oriented `deadbolt` subcommands run (`status`, `ls`, `activity`, `lock`,
-  `unlock`, `read`, `get`, `code`, `show`), arguments are charset-validated
-  without a shell, and passphrases travel only on `stdin` (`crates/agent/src/deadbolt.rs:139-214`).
+- **Deadbolt stdin isolation (`--features deadbolt-plugin`):** The desktop
+  agent invokes a fixed set of CLI operations without a shell. Unlocking the
+  store stays local. Catalog reads use allowlisted MCP metadata calls.
+  A separate write grant and a fresh, change-bound WebAuthn assertion gate
+  login creation and password replacement. Changing that grant invalidates
+  pending challenges and seals the phone's session. Each connected vault
+  lane receives a lock event so the app can discard revealed fields, drafts
+  and late replies. Only the host constructs the
+  single-login import document or password assignment, both sent on stdin
+  (`crates/agent/src/deadbolt/catalog.rs`, `crates/daemon/src/iroh_node/vault.rs`).
 - **Loopback-only `SUDOLOCO_VOXL_WS`:** `parse_voxl_ws_url` (`crates/agent/src/stream.rs:722-763`)
   rejects non-loopback hosts and `wss://` so local capture cannot be redirected
   to a remote server.
@@ -100,7 +106,12 @@ paired Ed25519 `NodeID`s.
 - **Host-confirmed first trust:** A pairing QR bearer token alone never
   releases the host's 32-byte E2EE key or enrolls a peer; the host must confirm
   the domain-separated `pairing_fingerprint` out-of-band before `PairAck` is
-  sent (`crates/daemon/src/iroh_node.rs:1278-1369`).
+  sent. The browser computes the fingerprint from its authenticated endpoint
+  ID, credential ID and P-256 public key (`crates/app/src/net_wasm.rs`,
+  `enroll`). Compare every group in the phone sheet with the Mac confirmation
+  card before approving. The card submits the displayed fingerprint; a
+  changed request cannot inherit that decision (`macos/Popover.swift`,
+  `macos/main.swift`, `crates/daemon/src/pairing.rs`).
 
 ### What peers cannot trust
 - **Untrusted PWA origins:** The phone browser executes the Rune WASM PWA and
@@ -118,9 +129,6 @@ paired Ed25519 `NodeID`s.
   require an Ed25519 `SignedRulesUpdate` signed by the host's non-shared key
   (`crates/protocol/src/lib.rs:766-826`).
 - **Active P2P caveats (tracked in [docs/IMPROVEMENTS.md](IMPROVEMENTS.md)):**
-  - Live Step 3 `enroll()` in `crates/app/src/net_wasm.rs:1361-1418` does not
-    yet render `pairing_fingerprint` on the phone UI for out-of-band visual
-    comparison.
   - `crates/daemon/src/webauthn.rs` currently lacks a CBOR nesting depth limit,
     accepts `http://localhost*` prefixes when `expected_origin` is `None`, and
     does not check `crossOrigin: false` or COSE `alg == -7`.

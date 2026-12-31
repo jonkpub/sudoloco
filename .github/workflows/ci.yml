@@ -17,6 +17,7 @@ jobs:
       - name: Check Anomaly stack pins
         run: python3 scripts/check-anomaly-pins.py
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p sudoloco-agent --features deadbolt-plugin
 
   wasm-pwa-build:
     name: PWA WASM build

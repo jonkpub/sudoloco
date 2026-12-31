@@ -1,14 +1,15 @@
-//! Face ID-gated Deadbolt secret release for local agents and processes.
+//! Biometric Deadbolt secret release for local agents and processes.
 //!
 //! A requester knocks on `secret.sock`. The daemon never auto-releases a
-//! secret: a paired phone with `can_vault` must approve the exact request
+//! secret: Touch ID or a paired phone with `can_vault` approves one request
 //! (reference, requester, purpose, TTL, and any `--exec` command) with a
-//! WebAuthn assertion. On approval the daemon fetches the field through
+//! fresh biometric check. On approval the daemon fetches the field through
 //! `vault-agent.sock` and returns it only to the waiting caller. Supervised
 //! `--exec` children drop to the caller uid/gid before exec. Audit records
 //! keep redacted metadata; secret values stay in memory for the lease TTL
 //! and are never written to disk, logs, or the hub.
 
+mod touch_id;
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -56,6 +57,15 @@ pub fn secret_socket_path_from_env(env_value: Option<&OsStr>) -> PathBuf {
 }
 
 pub fn secret_socket_path() -> PathBuf {
+    #[cfg(target_os="macos")]
+    if std::env::var_os(SECRET_SOCKET_ENV).is_none() && crate::current_uid()!=0 {
+        if let Some(dir)=std::env::var_os("SUDOLOCO_PROFILE").or_else(||std::env::var_os("SUDOLOCO_DATA_DIR")){
+            return PathBuf::from(dir).join("secret.sock");
+        }
+        if let Some(home)=std::env::var_os("HOME"){
+            return PathBuf::from(home).join(".local/share/sudoloco/secret.sock");
+        }
+    }
     secret_socket_path_from_env(std::env::var_os(SECRET_SOCKET_ENV).as_deref())
 }
 
@@ -588,7 +598,7 @@ async fn handle_secret_conn(
             timeout_secs,
             exec,
         } => {
-            request_release(
+            request_release_with_client(
                 &ctx,
                 reference,
                 requester,
@@ -597,6 +607,7 @@ async fn handle_secret_conn(
                 timeout_secs,
                 identity,
                 exec,
+                Some(&mut stream),
             )
             .await
         }
@@ -653,7 +664,7 @@ async fn policy_gate(ctx: &Ctx, payload: &SecretReleasePayload) -> SecretRelease
     }
 }
 
-/// Open a pending secret-release request and wait for a Face ID verdict.
+/// Open a pending secret-release request and wait for one verified verdict.
 pub async fn request_release(
     ctx: &Arc<Ctx>,
     reference: String,
@@ -663,6 +674,20 @@ pub async fn request_release(
     timeout_secs: Option<u64>,
     identity: PeerIdentity,
     exec: Option<SecretExecSpec>,
+) -> SecretIpcResponse {
+    request_release_with_client(ctx,reference,claimed_requester,purpose,ttl_secs,timeout_secs,identity,exec,None).await
+}
+
+async fn request_release_with_client(
+    ctx: &Arc<Ctx>,
+    reference: String,
+    claimed_requester: String,
+    purpose: String,
+    ttl_secs: Option<u64>,
+    timeout_secs: Option<u64>,
+    identity: PeerIdentity,
+    exec: Option<SecretExecSpec>,
+    client: Option<&mut UnixStream>,
 ) -> SecretIpcResponse {
     if !valid_deadbolt_reference(&reference) {
         return SecretIpcResponse::Error {
@@ -686,7 +711,8 @@ pub async fn request_release(
             error: "host is disarmed".into(),
         };
     }
-    if !has_vault_approver(ctx) {
+    let phone=has_vault_approver(ctx);
+    if !phone && !touch_id::enabled(ctx) {
         return SecretIpcResponse::Error {
             error: "no paired phone with can_vault and an enrolled passkey".into(),
         };
@@ -769,8 +795,37 @@ pub async fn request_release(
         });
     }
 
-    let verdict = match tokio::time::timeout(wait, rx).await {
-        Ok(Ok(verdict)) => verdict,
+    // Both devices compete for the same one-shot sender. Dropping `present`
+    // invalidates the system prompt on phone verdict, timeout or disconnect.
+    let wait_for_approval = async {
+        let mut rx = rx;
+        tokio::select! {
+            result = &mut rx => result.ok(),
+            approved = touch_id::present(ctx,&payload) => {
+                if approved || phone { rx.await.ok() } else {
+                    Some(SecretVerdict::Deny{reason:Some("Touch ID unavailable or cancelled".into())})
+                }
+            }
+        }
+    };
+    // Exactly one frame per connection. An EOF, error or additional frame
+    // invalidates the pending consent before any Deadbolt field is fetched.
+    let disconnected = async {
+        if let Some(client) = client {
+            let _ = client.read_u8().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    let decision = tokio::select! {
+        biased;
+        _ = disconnected => Some(SecretVerdict::Deny {
+            reason: Some("requester disconnected".into()),
+        }),
+        result = tokio::time::timeout(wait, wait_for_approval) => result.ok().flatten(),
+    };
+    let verdict = match decision {
+        Some(verdict) => verdict,
         _ => {
             ctx.secrets.pending.lock().unwrap().remove(&request_id);
             ctx.secrets.record(SecretAuditEvent {
@@ -791,6 +846,12 @@ pub async fn request_release(
     };
     ctx.secrets.pending.lock().unwrap().remove(&request_id);
 
+    broadcast_secret_state(ctx).await;
+    let verdict = if ctx.disarmed() || unix_now() >= payload.expires_at {
+        SecretVerdict::Deny { reason: Some("Approval expired or host paused".into()) }
+    } else {
+        verdict
+    };
     match verdict {
         SecretVerdict::Deny { reason } => {
             ctx.secrets.record(SecretAuditEvent {
@@ -842,8 +903,6 @@ pub async fn request_release(
                 info!(
                     request = %request_id,
                     lease = %lease_id,
-                    reference = %payload.reference,
-                    requester = %payload.requester,
                     "secret released to approved local requester"
                 );
                 broadcast_secret_state(ctx).await;
@@ -914,6 +973,7 @@ async fn fetch_secret(ctx: &Arc<Ctx>, reference: &str) -> Result<String, String>
             .unwrap_or("vault broker unavailable");
         return Err(error.to_string());
     }
+    if value["stdout_truncated"] == true {return Err("Deadbolt field too large".into());}
     let secret = value
         .get("stdout")
         .and_then(|v| v.as_str())
@@ -1197,7 +1257,7 @@ pub async fn ipc_request(
     let owner = std::fs::symlink_metadata(path)?.uid();
     ensure!(daemon == owner, "unexpected secret socket owner");
     write_secret_frame(&mut socket, request).await?;
-    // The daemon sends nothing until Face ID approval or denial. Wait for the
+    // The daemon sends nothing until biometric approval or denial. Wait for the
     // first response byte for the full approval window, then apply the short
     // framing timeout once bytes start arriving.
     let idle = match request {
@@ -1428,6 +1488,60 @@ mod tests {
             }
             other => panic!("expected release, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn closing_the_request_socket_withdraws_both_prompts() {
+        let passkey = make_passkey();
+        let ctx = test_ctx("withdraw", &passkey, true);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let handler = tokio::spawn(handle_secret_conn(ctx.clone(), server, test_identity()));
+        write_secret_frame(&mut client, &SecretIpcRequest::Release {
+            reference: "deadbolt://Example/password".into(),
+            requester: "fixture".into(),
+            purpose: "Test cancellation".into(),
+            ttl_secs: None, timeout_secs: Some(30), exec: None,
+        }).await.unwrap();
+        let _ = wait_for_pending(&ctx).await;
+        let payload = ctx.secrets.pending_payloads().pop().unwrap();
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(2), handler).await.unwrap().unwrap();
+        assert!(ctx.secrets.pending_payloads().is_empty());
+        assert!(!touch_id::approve(&ctx, &payload));
+        assert!(ctx.secrets.lease_snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn desktop_and_phone_share_a_single_verdict() {
+        let passkey = make_passkey();
+        let ctx = test_ctx("desktop-approval", &passkey, true);
+        spawn_vault_broker(ctx.clone(), serde_json::json!({"ok":true,"stdout":"fixture-only"}));
+        let waiter = {
+            let ctx=ctx.clone();
+            tokio::spawn(async move {
+                request_release(&ctx,"deadbolt://Example/password".into(),"Builder".into(),
+                    "Sign in for the build".into(),Some(60),Some(5),test_identity(),None).await
+            })
+        };
+        let (id,challenge)=wait_for_pending(&ctx).await;
+        let payload=ctx.secrets.pending_payloads().pop().unwrap();
+        let reason=touch_id::reason(&payload).unwrap();
+        assert!(reason.contains("Example/password") && reason.contains("Builder") && reason.contains("Sign in for the build"));
+        assert!(!reason.contains("fixture-only"));
+        let mut changed=payload.clone();
+        changed.purpose="Other purpose".into();
+        assert!(!touch_id::approve(&ctx,&changed));
+        changed.purpose="spoof\u{202e}text".into();
+        assert!(touch_id::reason(&changed).is_none());
+        assert!(touch_id::approve(&ctx,&payload));
+        assert!(!touch_id::approve(&ctx,&payload));
+        let (auth,client,sig)=sign_assertion(&passkey,&challenge);
+        assert!(apply_secret_verdict(&ctx,&"ab".repeat(32),&IrohMessage::SecretReleaseApprove{
+            request_id:id,credential_id:passkey.cred_id,authenticator_data_b64:auth,client_data_json_b64:client,signature_b64:sig,
+        }).is_err());
+        assert!(matches!(waiter.await.unwrap(), SecretIpcResponse::Released{..}));
+        assert!(ctx.secrets.pending_payloads().is_empty());
+        assert_eq!(ctx.secrets.lease_snapshot().len(),1);
     }
 
     #[tokio::test]
@@ -1756,21 +1870,21 @@ mod tests {
 
     #[tokio::test]
     async fn secret_socket_rejects_non_socket_paths_and_sets_mode() {
-        let dir = std::env::temp_dir().join(format!(
-            "loco-secret-sock-{}-{}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // Darwin's sockaddr_un has 104 bytes, including the terminator.
+        // Keep the suffix short even when the system temp directory is long.
+        let dir = std::env::temp_dir().join(format!("sl-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
         let path = dir.join("secret.sock");
         std::fs::write(&path, b"not a socket").unwrap();
         assert!(bind_secret_socket(&path).await.is_err());
         std::fs::remove_file(&path).unwrap();
-        let _listener = bind_secret_socket(&path).await.unwrap();
+        let listener = bind_secret_socket(&path).await.unwrap();
         let meta = std::fs::symlink_metadata(&path).unwrap();
         assert!(meta.file_type().is_socket());
         assert_eq!(meta.permissions().mode() & 0o777, 0o660);
+        drop(listener);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

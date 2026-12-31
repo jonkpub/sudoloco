@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-18",
+  "updated": "2026-12-27",
   "milestones": [
     {
       "id": "identity",
@@ -67,6 +67,14 @@
     }
   ],
   "checks": [
+    {
+      "id": "deadbolt-approvals",
+      "title": "Deadbolt browsing and biometric approval",
+      "scope": "macOS user host · paired phone",
+      "state": "partial",
+      "evidence": "An isolated Deadbolt store passed single-login stdin import, duplicate rejection, exact username and password reads, password replacement and soft deletion. Daemon tests cover generation on the host. The macOS bundle passed scripts/test-mac-host.py including refusal while disarmed. Daemon tests use a simulated Touch ID callback and signed test assertions for one-shot approval. Node tests cover dismissing a pending phone prompt and conditional clipboard clearing. A virtual authenticator passed PRF App Lock setup, fallback and failure handling. The packaged Mac and Chromium PWA compared full pairing fingerprints before enrollment, then reconnected and rendered a synthetic Live Peek frame.",
+      "accept": "Verify the system prompt and a single sensor press on a Touch ID Mac. Confirm background wake, Face ID, both approval orders, lock on backgrounding and clipboard behavior on an installed iPhone PWA."
+    },
     {
       "id": "pair-reuse",
       "title": "Original card table and scanner",
@@ -799,6 +807,15 @@
   ],
   "changes": [
     {
+      "id": "20261227-163049",
+      "at": "2026-12-27T16:30:49-08:00",
+      "title": "Add the paired Deadbolt browser and desktop Touch ID approval",
+      "note": "Vault writes require a separate host grant and a fresh passkey assertion. Local agent requests show the caller, field and reason and accept one decision from the Mac or paired phone. Physical biometrics remain unverified.",
+      "refs": [
+        "checks/deadbolt-approvals"
+      ]
+    },
+    {
       "id": "20261218-105500",
       "at": "2026-12-18T10:55:00-05:00",
       "title": "Rebranded sudoloco-hub/loco, shipped desktop popover/widget parity, and published proof-sourced audit register",
@@ -1065,5 +1082,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-18T08:49:16-05:00"
+  "publishedAt": "2026-12-27T16:30:59-08:00"
 }

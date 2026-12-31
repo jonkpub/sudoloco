@@ -1328,6 +1328,7 @@ mod tests {
                 can_stream: true,
                 can_terminal: false,
                 can_vault: false,
+                can_vault_write: false,
             },
         });
         let ctx = test_ctx("nosudocap", state, None);

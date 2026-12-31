@@ -42,12 +42,12 @@ multi-cloud mesh surfaces are labeled candidly below.
 | # | Capability | Status | Current Reality |
 | :---: | :--- | :---: | :--- |
 | 1 | **Biometric `sudo` Core, 3-Lane `iroh` P2P & `sudoloco-hub` E2EE Relay** | ✅ | Working end-to-end: hardcoded `0600` Linux PAM helper (`sudoloco-pam`), local WebAuthn ES256 verification, SHA-256 + Ed25519 audit chain, offline fail-fast, PsychoScript `ForbiddenAutoAllow` policy, and zero-knowledge Cloudflare `UserHubDO` + blind RFC 8291/8292 Web Push. |
-| 2 | **Phone Rune WASM PWA (`crates/app`)** | 🟡 | Functional installable PWA (4-step onboarding, 1080p QR scanner, Activity feed, Live Peek, Quick Shell, PRF App Lock). Physical iOS hardware sign-off ([docs/DEVICE-CHECK.md](docs/DEVICE-CHECK.md)) and live Step 3 `pairing_fingerprint` display remain open. |
-| 3 | **Desktop Clients — macOS Menu-Bar App & Linux Omarchy Widget** | 🟡 | macOS user-mode `SudoLoco.app` popover + inline QR/permissions work locally (ad-hoc signed, zero macOS CI). Linux `dev.sudoloco.widget` works locally, but root `0600` `pending_pair.json` currently blocks inline confirmation from unprivileged sessions. |
+| 2 | **Phone Rune WASM PWA (`crates/app`)** | 🟡 | Installable PWA with pairing fingerprint comparison, QR scanning, Activity, Live Peek, Quick Shell, Vault and PRF App Lock. [Physical iOS sign-off](docs/DEVICE-CHECK.md) is pending. |
+| 3 | **Desktop Clients — macOS Menu-Bar App & Linux Omarchy Widget** | 🟡 | macOS user-mode `SudoLoco.app` popover + inline QR/permissions work locally (ad-hoc signed, zero macOS CI). The Linux widget needs verification under the installed service account. |
 | 4 | **Live Peek Remote Screen & Quick Shell PTY** | 🟡 | Working over `/sudoloco/stream/1` with visible-window secret-manager blocklists and double-gated opt-in remote input. Active 30s idle `agent.sock` disconnect bug and `ContextRequest` visible-window blocklist gap are tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). |
 | 5 | **Experimental Mesh Coordinator, Unkernel Linux DOs & Native Blobs** | 🟡 | Proven feasibility previews: `workerd`-tested SHA-256 DAGs & passkey gates (`worker/mesh/`), 64 MiB no-network BusyBox guests in DOs (`worker/mesh/volumes/`), Oracle/Azure one-shot SHA-256 adapters (`scripts/mesh/`), and loopback 4 GiB `iroh-blobs` (`scripts/mesh/blob/`). Open P0 Mesh attestation bypass and non-CI gaps — do not expose as production compute. |
 | 6 | **macOS System PAM, Local Linux Fingerprint PAM & Native iOS App** | ❌ | `macos/pam_sudoloco.m` is unverified live (installer path/signing bugs); `crates/pam-helper/fingerprint.c` is an untested prototype missing its PAM config; `ios/` is a sample-data Rune UI preview harness with zero live `iroh`/WebAuthn/APNs. |
-| 7 | **Zero-Credential Dynamic Deadbolt Passthrough & Full PWA Vault UI** | 🟡 | Face ID-gated secret release is implemented: `loco secret-request` knocks on `secret.sock`, a `can_vault` phone must approve the bound request, and the daemon fetches the field through `vault-agent.sock` without writing secret values to logs, disk, or the hub. Active leases support TTL expiry and PWA/`loco secret-revoke` revocation. A full vault item browser and clipboard TTL auto-clear remain open. |
+| 7 | **Deadbolt** | 🟡 | [Vault browsing, approved login writes and biometric agent requests](#deadbolt-on-a-paired-host) are implemented. Physical-device verification remains open. |
 | 8 | **Multi-Cloud Agent Compute Fabric & Hosted Unkernel Hub Integration** | ❌ | Not yet wired. `UNKERNEL_SANDBOX_URL` and `UNKERNEL_ENVIRONMENTS` are unbound in `worker/cloudflare.config.ts`; cloud adapters are limited to 1,024-byte SHA-256 feasibility jobs and `grokbot.py` is manual copy-paste JSON. |
 
 ---
@@ -142,7 +142,7 @@ the inline QR code in the menu bar popover.
    Or run `./scripts/setup.sh` without `--skip-deploy` to also deploy
    `sudoloco-hub` to Cloudflare and generate `SUDOLOCO_HOST_TOKEN` /
    `SUDOLOCO_PHONE_TOKEN` in `worker/.dev.vars`. Pass `--with-deadbolt` only if
-   you want the optional read-only `deadbolt-plugin` feature compiled into
+   you want the optional `deadbolt-plugin` feature compiled into
    `sudoloco-agent`.
 3. Set `SUDOLOCO_RP_ID` (PWA registrable hostname, no scheme/port/path) — and,
    if using the Worker, `SUDOLOCO_WORKER_URL` and relay tokens — in
@@ -194,7 +194,7 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
 | `SUDOLOCO_SOCKET` | `loco` *(daemon only)* | `/run/sudoloco/pam.sock` | Root-owned PAM approval Unix socket (`0600`). **`sudoloco-pam` ignores this variable** and intentionally hardcodes `/run/sudoloco/pam.sock` (`crates/pam-helper/src/main.rs:26,67`). |
 | `SUDOLOCO_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/agent.sock` | Advisory context, notification, Live Peek, and Quick Shell Unix socket (`0660`) |
 | `SUDOLOCO_VAULT_AGENT_SOCKET` | `loco`, `sudoloco-agent` | `/run/sudoloco/vault-agent.sock` | Dedicated single-client Deadbolt vault broker socket (`0660`) |
-| `SUDOLOCO_SECRET_SOCKET` | `loco` | `/run/sudoloco/secret.sock` | Local Face ID-gated Deadbolt secret-release socket (`0660`) for `loco secret-request` |
+| `SUDOLOCO_SECRET_SOCKET` | `loco` | `/run/sudoloco/secret.sock` | Local biometric Deadbolt secret-release socket (`0660`) for `loco secret-request` |
 | `SUDOLOCO_AGENT_UID` | `loco` | daemon UID; installer pins desktop user | Numeric UID verified via `SO_PEERCRED` on `agent.sock`, `secret.sock`, and required for `vault-agent.sock` |
 | `SUDOLOCO_HOSTNAME` | `loco` | system hostname | Override display hostname in audit & feed cards |
 | `SUDOLOCO_DISARMED` | `loco` | `false` | Immediately fall back to local PAM auth without prompting phone |
@@ -203,6 +203,62 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
 | `SUDOLOCO_DEADBOLT_BIN` | `sudoloco-agent` | `deadbolt` | Path to local `deadbolt` CLI when built with `--features deadbolt-plugin` |
 
 ---
+
+## Deadbolt on a paired host
+
+The macOS app builds the Deadbolt plugin by default. Linux installs use
+`--with-deadbolt`. Open and unlock Deadbolt on the desktop. The phone never
+needs the master passphrase. Open **Vault** and verify with your passkey.
+Search narrows the first 100 results, and the star and category controls
+filter the returned items. Select a field to fetch it, then reveal it for
+10 seconds or copy it. Fetched fields leave the UI after 30 seconds. Clipboard
+clearing requires permission to read the clipboard and may fail on iOS.
+
+New and existing pairings start read-only. On a standard Mac profile:
+
+```sh
+export SUDOLOCO_DATA_DIR="$HOME/.local/share/sudoloco"
+loco=/Applications/SudoLoco.app/Contents/MacOS/loco
+"$loco" status
+"$loco" vault-writes "<full-phone-node-id>" on
+```
+
+Replace `<full-phone-node-id>` with the 64-character ID from status. Use
+`off` to revoke writes. Changing access locks the phone's vault and clears
+revealed fields and drafts on connected screens. Unlock again to see the
+updated permissions. The editor can
+create logins and replace passwords on existing logins. Each save requires
+fresh verification. Recent changes show the last 12 outcomes for this phone
+in daemon memory. They contain no item names or values.
+
+### Agent requests
+
+An agent must explicitly use `loco secret-request`. Prefer supervised execution
+so the agent receives an exit status and lease metadata instead of the value:
+
+```sh
+"$loco" secret-request --reference deadbolt://Example/password \
+  --requester build-agent --purpose "Authenticate the staging deployment" \
+  --exec --env DEPLOY_PASSWORD -- /absolute/path/to/deploy staging
+```
+
+The command receives the field in its environment. Review the executable and
+arguments before approving. Never put secrets in the reason or arguments.
+Without `--exec`, the CLI prints the secret to stdout. Avoid this in agent logs.
+Revoking a lease stops a supervised process; it cannot erase an already copied
+value. Use `loco secret-leases` and `loco secret-revoke <lease-id>`.
+
+On the standard macOS user host, touch the sensor at the system prompt or
+open the phone's neutral approval alert and use **Approve · Face ID**. The
+request shows the reference, reason, caller identity, reported agent label,
+delivery method and duration. The first verdict wins. Cancelling Touch ID
+leaves a paired phone free to decide. A phone denial ends the request.
+The Mac must be armed; root/system hosts, hosts with custom policy scripts
+and requests too long for a safe local prompt require phone approval.
+The phone needs a paired `can_vault` device with an enrolled passkey and
+Web Push enabled for background alerts. An unlocked Deadbolt CLI is separately
+accessible to local programs with sufficient OS permissions; this broker
+cannot intercept programs that call Deadbolt directly.
 
 ## Diagnostics & Troubleshooting
 
@@ -214,15 +270,6 @@ Canonical binary names, socket paths, ALPNs, and reverse-DNS IDs live in
   remove the `pam_exec` line from `/etc/pam.d/sudo`).
 - **Revoke one lost phone:** `sudo loco revoke <64-char-node-id>` (then rotate
   `SUDOLOCO_PHONE_TOKEN` if using `sudoloco-hub`).
-- **Request a Deadbolt secret from an agent:** with `loco` serving and a
-  `can_vault` phone paired,
-  `loco secret-request --reference deadbolt://item/field --requester my-agent --purpose "deploy"`.
-  The phone must Face ID-approve a kernel-verified caller identity
-  (`uid`/`pid`/`exe`); `--requester` is only a claimed label. `--exec --env NAME -- /abs/cmd`
-  shows that command on the phone, binds it into the Face ID challenge, drops
-  to the caller uid/gid, injects the value into a supervised child, and
-  revoking that lease kills the child. List or revoke leases with
-  `loco secret-leases` and `loco secret-revoke <lease-id>`.
 - **Full build, targeted tests, logging, and release runbooks:**
   [HACKING.md](HACKING.md).
 

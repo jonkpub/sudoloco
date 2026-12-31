@@ -44,6 +44,8 @@ extern "C" {
     pub fn lock_settings();
     #[wasm_bindgen(js_namespace = locoBridge, js_name = setVaultOpen)]
     pub fn set_vault_open(open: bool);
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = copyVaultField)]
+    pub async fn copy_vault_field(value:&str)->JsValue;
 
     #[wasm_bindgen(js_namespace = locoBridge, js_name = newId)]
     pub fn new_id() -> String;
@@ -73,6 +75,11 @@ extern "C" {
     /// `credentialId`, `authenticatorData`, `clientDataJSON`, `signature`.
     #[wasm_bindgen(js_namespace = locoBridge, js_name = "webauthnAssert")]
     fn webauthn_assert_js(challenge_b64: &str, rp_id: &str) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = approveRelease)]
+    fn approve_release_js(challenge:&str,node:&str,id:&str)->js_sys::Promise;
+    #[wasm_bindgen(js_namespace = locoBridge, js_name = cancelRelease)]
+    pub fn cancel_release(id:&str);
 
     #[wasm_bindgen(js_namespace = locoBridge, js_name = "enrollPasskey")]
     fn enroll_passkey_js(rp_id: &str) -> js_sys::Promise;
@@ -341,3 +348,7 @@ pub fn register_service_worker() {
     });
 }
 pub fn now_fractional() -> f64 { now_secs_js() }
+
+pub async fn approve_release(challenge:&str,node:&str,id:&str)->Result<String,String>{
+    await_promise(approve_release_js(challenge,node,id)).await
+}

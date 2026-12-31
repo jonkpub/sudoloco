@@ -880,8 +880,8 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
           }
         }
       },
-      onDecidePairing: { [weak self] approved in
-        self?.writePairingDecision(approved: approved)
+      onDecidePairing: { [weak self] fingerprint, approved in
+        self?.writePairingDecision(fingerprint, approved: approved) ?? false
       },
       onRefresh: { [weak self] in self?.refresh() },
       onQuit: { NSApp.terminate(nil) }
@@ -953,15 +953,14 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
       installDismissMonitors()
     }
   }
-  private func writePairingDecision(approved: Bool) {
-    let fp = pendingPairFingerprint
-    guard !fp.isEmpty else { return }
+  private func writePairingDecision(_ fp: String, approved: Bool) -> Bool {
+    guard !fp.isEmpty, fp == pendingPairFingerprint,
+      !approved || PopoverViewController.pairingCode(fp) != nil else { return false }
     let decPath = pairGuiDir + "/pending_pair_decision.json"
     let payload: JSON = ["fingerprint": fp, "approved": approved]
-    if let data = try? JSONSerialization.data(withJSONObject: payload) {
-      files.createFile(
-        atPath: decPath, contents: data, attributes: [.posixPermissions: 0o600])
-    }
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+      files.createFile(atPath: decPath, contents: data, attributes: [.posixPermissions: 0o600])
+    else { return false }
     pendingPairPeer = ""
     pendingPairFingerprint = ""
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
@@ -970,6 +969,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopoverDele
       self?.updateStatusIcon()
       self?.syncPopoverModel()
     }
+    return true
   }
   @objc func togglePopover(_ sender: Any?) {
     dismissPermissionGuide()
@@ -1308,6 +1308,11 @@ if args.count > 1 && ["--window", "--windows", "--capture"].contains(args[1]) {
   dispatchMain()
 }
 if args.contains("--self-test") {
+  let fingerprint = String(repeating: "0123456789abcdef", count: 4)
+  let rows = Array(repeating: "0123 4567 89ab cdef", count: 4).joined(separator: "\n")
+  precondition(PopoverViewController.pairingCode(fingerprint) == rows)
+  precondition(PopoverViewController.pairingCode(String(fingerprint.dropLast())) == nil)
+  precondition(PopoverViewController.pairingCode(String(repeating: "z", count: 64)) == nil)
   precondition(Settings.valid("phone.example.org") && !Settings.valid("https://bad.org/path"))
   precondition(Banner(["Mail", "Test", "Body"])?.body == "Body" && Banner([""]) == nil)
   precondition(Banners.classify(["AXNotificationCenterAlert"]))
@@ -1315,7 +1320,9 @@ if args.contains("--self-test") {
   precondition(!Banners.classify(["AXUnknown"]))
   // Verify every rotating styled QR emblem decodes cleanly via CoreImage CIDetector.
   let samplePayload =
-    "https://phone.example.org/#/pair?node=d933261cbedc0123456789abcdef0123456789abcdef0123456789abcdef0123&pub=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&token=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB&rp=phone.example.org"
+    "https://phone.example.org/#/pair?node=" + String(repeating: "a", count: 64)
+    + "&pub=" + String(repeating: "A", count: 43)
+    + "&token=" + String(repeating: "B", count: 43) + "&rp=phone.example.org"
   let qrDetector = CIDetector(
     ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])!
   for idx in 0..<4 {

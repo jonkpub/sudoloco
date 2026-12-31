@@ -7,8 +7,9 @@ use crate::state::{App, PendingSecretRelease};
 use crate::theme;
 
 pub fn pending_cards(s: &App, k: &rune_kit::Kit) -> Vec<El> {
-    s.pending_secrets
-        .iter()
+    let mut pending:Vec<_>=s.pending_secrets.iter().collect();
+    pending.sort_by_key(|p|s.review_id.as_ref()!=Some(&p.request.id));
+    pending.into_iter()
         .map(|pending| approval_card(pending, k))
         .collect()
 }
@@ -61,13 +62,13 @@ fn approval_card(pending: &PendingSecretRelease, k: &rune_kit::Kit) -> El {
             .wrap(),
         )
         .child(
-            text(request.reference.clone())
+            text(format!("Needed: {}", request.reference))
                 .font(k.ty.mono)
                 .color(k.c.text_accent)
                 .wrap(),
         )
         .child(
-            text(request.purpose.clone())
+            text(format!("Why: {}", request.purpose))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .wrap(),
@@ -79,14 +80,14 @@ fn approval_card(pending: &PendingSecretRelease, k: &rune_kit::Kit) -> El {
                         "Will run as uid {}: {}={}",
                         request.peer_uid,
                         env,
-                        command.join(" ")
+                        serde_json::to_string(command).unwrap_or_default()
                     )
                 }
                 (Some(command), None) => {
                     format!(
                         "Will run as uid {}: {}",
                         request.peer_uid,
-                        command.join(" ")
+                        serde_json::to_string(command).unwrap_or_default()
                     )
                 }
                 _ => format!("Direct delivery to uid {} after approval", request.peer_uid),
