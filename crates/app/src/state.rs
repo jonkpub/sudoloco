@@ -8,6 +8,9 @@
 //! Phase 3 Live Peek session ([`StreamState`]) and Phase 4 paused VM gates
 //! ([`VmGate`]) ride the same direct-iroh wire messages.
 
+#[cfg(feature = "alpha")]
+mod alpha_history;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -1565,6 +1568,7 @@ impl App {
 
     }
 
+    #[cfg(not(feature = "alpha"))]
     pub fn accept_audit(&mut self, record: AuditRecord) {
         let Some(key) = self.audit_key else { return };
         let mut records: Vec<_> = self.audit.iter().map(|a| a.record.clone()).collect();

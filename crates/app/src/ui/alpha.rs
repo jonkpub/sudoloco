@@ -71,6 +71,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             ("alpha-host", "Host", Some(&ic::MONITOR)),
         ], |s, i, tx| {
             s.tab = match i { 1 => Tab::Audit, 2 => Tab::Settings, _ => Tab::Feed };
+            #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+            if s.tab == Tab::Audit { s.refresh_alpha_history(); }
             tx.blur();
         });
         let bar = col().pin(Some(left + 12.), None, Some(right + 12.), Some(nav_lift(s, bottom)))
@@ -114,7 +116,7 @@ fn history(s: &App, k: &rune_kit::Kit) -> El {
     let detail = if s.chain.detail.starts_with("verification failed") {
         "Could not verify this history against the paired host key."
     } else {
-        "Signed decisions appear here while connected. An approval cannot tell you whether the command ran."
+        "Recent signed decisions appear here. The host keeps them in memory until restart or revocation."
     };
     scroll_panel(card(text(detail).font(k.ty.small).color(k.c.text_muted).wrap(), k))
 }

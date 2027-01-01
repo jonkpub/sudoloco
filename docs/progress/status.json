@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20261231-233808",
+      "at": "2026-12-31T23:38:08-08:00",
+      "title": "Recover signed decisions after reconnect and invalidate stale prompts",
+      "note": "Added a bounded in-memory history window scoped to the paired phone and a check for pauses between control refreshes. Local Node tests and the dependency pin check passed. Linux CI covers the loopback exchange, stale responses, native UI tests and compiled phone bundle. Physical reconnects, cross-network delivery and recovery remain open.",
+      "refs": [
+        "checks/audit-access",
+        "checks/phone",
+        "checks/device-auth"
+      ]
+    },
+    {
       "id": "20261231-230020",
       "at": "2026-12-31T23:00:20-08:00",
       "title": "Limit the alpha iPhone app to foreground sudo decisions",
@@ -1114,5 +1125,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-31T23:00:20-08:00"
+  "publishedAt": "2026-12-31T23:38:08-08:00"
 }

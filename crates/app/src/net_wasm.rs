@@ -189,10 +189,14 @@ pub fn watch_host(node: String, app: rune::AppHandle<App>) {
 }
 
 // One page at connection time. Older pages are fetched only on demand.
+// Keep the reduced client within the auth frame budget. Full builds allow
+// larger pages that also carry desktop notifications.
+const HISTORY_FRAME_LIMIT: usize = if cfg!(feature = "alpha") { 1 << 20 } else { 8 << 20 };
+
 fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
     secondary: Option<ed25519_dalek::VerifyingKey>) {
     wasm_bindgen_futures::spawn_local(async move {
-        let (sender, mut clicks) = tokio::sync::mpsc::channel(1);
+        let (sender, mut clicks) = tokio::sync::mpsc::channel::<()>(1);
         let (refresh, mut pulls) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(1);
         let peer = node.clone();
         app.update(move |s, _| { s.inbox.latest.insert(peer, refresh); });
@@ -203,7 +207,7 @@ fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
             let result = tokio::select! {
                 _ = conn.closed() => break,
                 _ = bridge::sleep(12000.0) => None,
-                response = exchange(&conn, &query, 8 << 20) =>
+                response = exchange(&conn, &query, HISTORY_FRAME_LIMIT) =>
                     response.ok().and_then(|bytes| serde_json::from_slice::<IrohMessage>(&bytes).ok()),
             };
             let source = node.clone();
@@ -214,38 +218,58 @@ fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
                 if done.is_none() || page.is_none() { page = next; }
                 let has_earlier = page.is_some();
                 audits.sort_by_key(|a| a.seq);
+                #[cfg(feature = "alpha")]
+                let page_conn = conn.clone();
                 app.update(move |s, tx| {
                     if secondary.is_none() && s.host.node_id != source { return; }
-                    if has_earlier { s.inbox.earlier.insert(source.clone(), load); }
-                    else { s.inbox.earlier.remove(&source); }
                     #[cfg(feature = "alpha")]
-                    let _ = notifications;
-                    #[cfg(not(feature = "alpha"))]
-                    for mut notification in notifications {
-                        notification.host_id = source.clone();
-                        s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
-                    }
-                    for record in audits {
-                        if secondary.is_none() && !older {
-                            s.accept_audit(record);
-                        } else if let Some(key) = secondary.or(s.audit_key)
-                            && sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_ok() {
-                            if let Some(rows) = s.other_requests.get_mut(&source) {
-                                rows.retain(|r| r.0 != record.request.id);
-                            }
-                            s.record_outcome(&record, source.clone());
+                    {
+                        if page_conn.close_reason().is_some() || secondary.is_some() || older
+                            || has_earlier || !notifications.is_empty()
+                        {
+                            return;
                         }
+                        s.accept_alpha_records(audits, true);
+                        tx.instant();
                     }
-                    s.sync_app_badge();
-                    tx.instant();
+                    #[cfg(not(feature = "alpha"))]
+                    {
+                        if has_earlier { s.inbox.earlier.insert(source.clone(), load); }
+                        else { s.inbox.earlier.remove(&source); }
+                        for mut notification in notifications {
+                            notification.host_id = source.clone();
+                            s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
+                        }
+                        for record in audits {
+                            if secondary.is_none() && !older {
+                                s.accept_audit(record);
+                            } else if let Some(key) = secondary.or(s.audit_key)
+                                && sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_ok() {
+                                if let Some(rows) = s.other_requests.get_mut(&source) {
+                                    rows.retain(|r| r.0 != record.request.id);
+                                }
+                                s.record_outcome(&record, source.clone());
+                            }
+                        }
+                        s.sync_app_badge();
+                        tx.instant();
+                    }
                 });
                 if let Some(reply) = done.take() { let _ = reply.send(true); }
             } else if let Some(reply) = done.take() {
                 let _ = reply.send(false);
             } else {
                 app.update(move |s, tx| {
-                    s.inbox.earlier.insert(source, load);
-                    s.show_toast("History unavailable. Tap Load earlier activity to retry.");
+                    #[cfg(feature = "alpha")]
+                    {
+                        let _ = (source, load);
+                        s.show_toast("History unavailable. Tap History to retry.");
+                    }
+                    #[cfg(not(feature = "alpha"))]
+                    {
+                        s.inbox.earlier.insert(source, load);
+                        s.show_toast("History unavailable. Tap Load earlier activity to retry.");
+                    }
                     tx.instant();
                 });
             }
@@ -289,13 +313,22 @@ fn poll_decisions(conn: Connection, app: rune::AppHandle<App>, node: String,
             let poll = IrohMessage::DecisionPoll { ids };
             let bytes = tokio::select! {
                 _ = bridge::sleep(5000.0) => continue,
-                result = exchange(&conn, &poll, 8 << 20) => result,
+                result = exchange(&conn, &poll, HISTORY_FRAME_LIMIT) => result,
             };
             let Ok(bytes) = bytes else { continue };
-            let Ok(IrohMessage::FeedHistory { mut audits, .. }) = serde_json::from_slice(&bytes) else { continue };
+            let Ok(IrohMessage::FeedHistory { mut audits, notifications, next }) =
+                serde_json::from_slice(&bytes) else { continue };
+            if cfg!(feature = "alpha") && (next.is_some() || !notifications.is_empty()) { continue; }
             audits.sort_by_key(|a| a.seq);
             let source = node.clone();
+            #[cfg(feature = "alpha")]
+            let active = conn.clone();
             app.update(move |s, tx| {
+                #[cfg(feature = "alpha")]
+                if secondary.is_none() && s.host.node_id == source && active.close_reason().is_none() {
+                    s.accept_alpha_records(audits, true);
+                }
+                #[cfg(not(feature = "alpha"))]
                 for record in audits {
                     if let Some(key) = secondary {
                         if sudoloco_protocol::verify_chain(std::slice::from_ref(&record), &key).is_err() { continue; }
@@ -1140,6 +1173,8 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
                 bridge::set_phone_token(phone_token.as_deref().unwrap_or_default(), &node);
                 s.view_only = view_only;
                 s.remote_armed = armed;
+                #[cfg(feature = "alpha")]
+                if !armed || view_only { s.pending.clear(); }
                 #[cfg(not(feature = "alpha"))]
                 {
                     s.receive_rules(*rules);
@@ -1161,15 +1196,29 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
             });
         }
         IrohMessage::HostAudit { record } => {
+            #[cfg(feature = "alpha")]
+            let lane = conn.clone();
             app.update(move |s, tx| {
+                #[cfg(feature = "alpha")]
+                if lane.close_reason().is_some() || lane.remote_id().to_string() != s.host.node_id {
+                    return;
+                }
                 s.accept_audit(*record);
+                #[cfg(feature = "alpha")]
+                if !s.chain.verified { s.refresh_alpha_history(); }
                 s.sync_app_badge();
                 tx.instant();
             });
         }
         IrohMessage::PendingRequests { requests } => {
             let now = bridge::now_secs();
+            #[cfg(feature = "alpha")]
+            let lane = conn.clone();
             app.update(move |s, tx| {
+                #[cfg(feature = "alpha")]
+                if lane.close_reason().is_some() || lane.remote_id().to_string() != s.host.node_id {
+                    return;
+                }
                 let mut previous = std::mem::take(&mut s.pending);
                 s.pending = requests
                     .into_iter()

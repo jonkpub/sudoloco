@@ -158,6 +158,14 @@ async fn local_fingerprint(ctx: &Arc<Ctx>, pam: &PamSocketRequest, id: &str) {
     }
 }
 
+/// An in-flight request belongs to the pairing that was current at creation.
+/// Disarming or revoking a phone (even with a later re-pair) ends that scope.
+struct RequestStart {
+    at: Instant,
+    #[cfg(feature = "alpha")]
+    generation: Arc<()>,
+}
+
 /// Run a sudo request to completion and produce the PAM reply plus the signed
 /// audit record. Bounded by `ctx.sudo_wait` (plus at most ~10s of best-effort
 /// context/upload/wake work before the wait).
@@ -165,12 +173,19 @@ pub async fn decide_sudo(
     ctx: &Arc<Ctx>,
     pam: &PamSocketRequest,
 ) -> (PamSocketResponse, AuditRecord) {
-    let started = Instant::now();
+    let started_at = Instant::now();
+    let disarmed = ctx.disarmed();
+    let (started, paired_peers) = {
+        let state = ctx.state.lock().unwrap();
+        (RequestStart {
+            at: started_at,
+            #[cfg(feature = "alpha")]
+            generation: state.history.generation(),
+        }, state.paired_peers.len())
+    };
     let rules = ctx.rules();
     let host_id = ctx.host_id();
     let hostname = ctx.hostname();
-    let disarmed = ctx.disarmed();
-    let paired_peers = ctx.state.lock().unwrap().paired_peers.len();
 
     let request_id = new_request_id();
     let challenge = random_challenge();
@@ -298,16 +313,31 @@ pub async fn decide_sudo(
     // Live phase: register the pending request and fan it out to every
     // connected paired peer over the iroh plane.
     let (tx, rx) = oneshot::channel();
-    ctx.pending.lock().unwrap().insert(
-        request.id.clone(),
-        PendingEntry {
-            request: request.clone(),
-            challenge,
-            #[cfg(feature = "alpha")]
-            deadline: started + ctx.sudo_wait,
-            tx: Arc::new(Mutex::new(Some(tx))),
-        },
-    );
+    let register = || {
+        ctx.pending.lock().unwrap().insert(
+            request.id.clone(),
+            PendingEntry {
+                request: request.clone(),
+                challenge,
+                #[cfg(feature = "alpha")]
+                deadline: started.at + ctx.sudo_wait,
+                tx: Arc::new(Mutex::new(Some(tx))),
+            },
+        );
+    };
+    #[cfg(feature = "alpha")]
+    {
+        let state = ctx.state.lock().unwrap();
+        if !state.disarmed && state.history.current(&started.generation) {
+            register();
+        } else {
+            // Drop the sender so the request immediately falls back locally.
+            drop(register);
+        }
+    }
+    #[cfg(not(feature = "alpha"))]
+    register();
+
     broadcast_pending_requests(ctx).await;
 
     // Sync a non-actionable activity entry. Only the direct auth stream has
@@ -334,7 +364,7 @@ pub async fn decide_sudo(
         }
     }
 
-    let deadline = started + ctx.sudo_wait;
+    let deadline = started.at + ctx.sudo_wait;
     #[cfg(feature = "alpha")]
     let verdict = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rx).await;
     #[cfg(not(feature = "alpha"))]
@@ -399,7 +429,7 @@ async fn immediate_decision(
     request: SudoRequestPayload,
     reason: &str,
     method: DecisionMethod,
-    started: Instant,
+    started: RequestStart,
 ) -> (PamSocketResponse, AuditRecord) {
     let decision = SudoDecision {
         request_id: request.id.clone(),
@@ -599,6 +629,19 @@ async fn policy_gate(rules: &NotificationRules, request: &SudoRequestPayload) ->
 /// come back on that same stream or on any later stream — both are routed
 /// through `apply_peer_verdict`.
 pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
+    #[cfg(feature = "alpha")]
+    let (requests, recipients) = {
+        // Revocation takes these locks in this order and clears the queue.
+        // Snapshot both together to avoid pairing old prompts with a new phone.
+        let state = ctx.state.lock().unwrap();
+        let requests = ctx.pending.lock().unwrap().values()
+            .map(|entry| entry.request.clone()).collect::<Vec<_>>();
+        let recipients = state.paired_peers.iter().filter(|p| p.capabilities.can_sudo)
+            .filter_map(|p| ctx.peers.find_by_hex(&p.peer_node_id)
+                .map(|conn| (p.peer_node_id.clone(), conn))).collect::<Vec<_>>();
+        (requests, recipients)
+    };
+    #[cfg(not(feature = "alpha"))]
     let requests: Vec<SudoRequestPayload> = ctx
         .pending
         .lock()
@@ -609,7 +652,9 @@ pub async fn broadcast_pending_requests(ctx: &Arc<Ctx>) {
     if requests.is_empty() {
         return;
     }
-    for (peer_hex, conn) in ctx.connected_paired_conns() {
+    #[cfg(not(feature = "alpha"))]
+    let recipients = ctx.connected_paired_conns();
+    for (peer_hex, conn) in recipients {
         if !crate::iroh_node::can_receive_activity(ctx, &peer_hex) { continue; }
         let ctx = ctx.clone();
         let requests = requests.clone();
@@ -681,13 +726,46 @@ pub fn apply_peer_verdict(
         (entry.challenge, entry.tx.clone())
     };
 
+    // Recheck after any WebAuthn work, at the point the request is
+    // consumed. Use the same lock order as revocation for every response.
+    let deliver = |verdict: PeerVerdict| -> anyhow::Result<()> {
+        #[cfg(feature = "alpha")]
+        let _guards = {
+            let state = ctx.state.lock().unwrap();
+            let file = crate::state_lock(&ctx.state_path)?;
+            let disk = crate::state::State::load(&ctx.state_path)?;
+            if disk.host_id != state.host_id || disk.disarmed || state.disarmed
+                || disk.pause_count != state.pause_count
+            {
+                bail!("remote approvals paused");
+            }
+            for current in [&*state, &disk] {
+                if !current.find_peer(peer_hex).is_some_and(|p| {
+                    p.capabilities.can_sudo
+                        && p.webauthn_cred_id == peer.webauthn_cred_id
+                        && p.webauthn_pubkey_b64 == peer.webauthn_pubkey_b64
+                }) {
+                    bail!("pairing changed");
+                }
+            }
+            let pending = ctx.pending.lock().unwrap();
+            if !pending.get(request_id).is_some_and(|p| {
+                Arc::ptr_eq(&tx_slot, &p.tx) && Instant::now() < p.deadline
+            }) {
+                bail!("request expired");
+            }
+            (state, file, pending)
+        };
+        let tx = tx_slot.lock().unwrap().take()
+            .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
+        tx.send(verdict).map_err(|_| anyhow::anyhow!("request expired"))
+    };
+
     match msg {
         IrohMessage::ReplyRequest { message, .. } => {
             let text = sudoloco_protocol::sanitize_deny_reason(Some(message))
                 .ok_or_else(|| anyhow::anyhow!("a reply requires a message"))?;
-            let tx = tx_slot.lock().unwrap().take()
-                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
-            tx.send(PeerVerdict::Reply(text)).map_err(|_| anyhow::anyhow!("request expired"))?;
+            deliver(PeerVerdict::Reply(text))?;
             Ok((true, "Replied without approval".into()))
         }
         IrohMessage::DenyRequest { reason, .. } => {
@@ -696,10 +774,7 @@ pub fn apply_peer_verdict(
                 Some(note) => format!("request denied: {note}"),
                 None => "request denied".to_string(),
             };
-            let tx = tx_slot.lock().unwrap().take()
-                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
-            tx.send(PeerVerdict::Deny { reason: clean_reason })
-                .map_err(|_| anyhow::anyhow!("request expired"))?;
+            deliver(PeerVerdict::Deny { reason: clean_reason })?;
             Ok((true, reply_msg))
         }
         IrohMessage::ApproveWebAuthn { message, .. } => {
@@ -729,39 +804,11 @@ pub fn apply_peer_verdict(
             })
             .map_err(|e| anyhow::anyhow!("webauthn verification failed: {e:#}"))?;
 
-            // Re-check after WebAuthn: revocation, a CLI disarm, or expiry can
-            // win while a credential is being verified. Use the same lock
-            // order as revocation and retain both locks through the send.
-            #[cfg(feature = "alpha")]
-            let _approval_guards = {
-                let state = ctx.state.lock().unwrap();
-                let file = crate::state_lock(&ctx.state_path)?;
-                let disk = crate::state::State::load(&ctx.state_path)?;
-                if disk.host_id != state.host_id || disk.disarmed || state.disarmed {
-                    bail!("remote approvals paused");
-                }
-                for current in [&*state, &disk] {
-                    if !current.find_peer(peer_hex).is_some_and(|p| {
-                        p.capabilities.can_sudo
-                            && p.webauthn_cred_id == peer.webauthn_cred_id
-                            && p.webauthn_pubkey_b64 == peer.webauthn_pubkey_b64
-                    }) {
-                        bail!("pairing changed");
-                    }
-                }
-                let pending = ctx.pending.lock().unwrap();
-                if !pending.get(request_id).is_some_and(|p| {
-                    Arc::ptr_eq(&tx_slot, &p.tx) && Instant::now() < p.deadline
-                }) {
-                    bail!("request expired");
-                }
-                (state, file, pending)
-            };
             #[cfg(not(feature = "alpha"))]
             if ctx.disarmed() { bail!("remote approvals paused"); }
-            let tx = tx_slot.lock().unwrap().take()
-                .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
-            tx.send(PeerVerdict::Approve { message: sudoloco_protocol::sanitize_deny_reason(message.as_deref()) }).map_err(|_| anyhow::anyhow!("request expired"))?;
+            deliver(PeerVerdict::Approve {
+                message: sudoloco_protocol::sanitize_deny_reason(message.as_deref()),
+            })?;
             Ok((true, "approved".to_string()))
         }
         _ => unreachable!("checked above"),
@@ -775,18 +822,42 @@ async fn finalize(
     ctx: &Arc<Ctx>,
     request: SudoRequestPayload,
     decision: SudoDecision,
-    started: Instant,
+    started: RequestStart,
 ) -> AuditRecord {
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let duration_ms = u64::try_from(started.at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    #[cfg(feature = "alpha")]
+    let mut recipient = None;
     let record = {
         let mut state = ctx.state.lock().unwrap();
-        state
+        let record = state
             .append_audit(request, decision, None, Some(duration_ms))
-            .expect("audit chain append must not fail (state keys are validated on load)")
+            .expect("audit chain append must not fail (state keys are validated on load)");
+        #[cfg(feature = "alpha")]
+        if state.history.current(&started.generation)
+            && !state.disarmed
+            && record.decision.method != DecisionMethod::Disarmed
+            && let [phone] = state.paired_peers.as_slice()
+            && phone.capabilities == crate::alpha::PHONE
+        {
+            recipient = ctx.peers.find_by_hex(&phone.peer_node_id);
+            state.history.push(&record);
+        }
+        record
     };
     if let Err(e) = ctx.persist_state() {
         warn!("persisting state after audit append failed: {e:#}");
     }
+    #[cfg(feature = "alpha")]
+    if let Some(conn) = recipient {
+        // Send only on the connection selected before releasing the state
+        // lock. A subsequent phone must not receive an earlier phone's record.
+        let msg = IrohMessage::HostAudit { record: Box::new(record.clone()) };
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(4),
+                crate::iroh_node::send_to_peer(&conn, &msg)).await;
+        });
+    }
+    #[cfg(not(feature = "alpha"))]
     crate::iroh_node::publish_activity(ctx, IrohMessage::HostAudit { record: Box::new(record.clone()) });
 
     if let Some(worker) = &ctx.worker {
@@ -1269,6 +1340,92 @@ mod tests {
 
     #[cfg(feature = "alpha")]
     #[tokio::test]
+    async fn alpha_only_replays_decisions_from_the_current_pairing() {
+        let mut state = fresh_state();
+        let phone = PairedPeer {
+            peer_node_id: "ab".repeat(32), device_name: "phone".into(),
+            webauthn_cred_id: None, webauthn_pubkey_b64: None,
+            capabilities: crate::alpha::PHONE,
+        };
+        state.upsert_peer(phone.clone());
+        let ctx = test_ctx("history", state, None);
+        let (_, record) = decide_sudo(&ctx, &pam_request()).await;
+        assert_eq!(record.decision.method, DecisionMethod::OfflineFailFast);
+        {
+            let mut state = ctx.state.lock().unwrap();
+            assert_eq!(state.history.page(None), vec![record]);
+            state.rules.fail_fast_offline = false;
+        }
+        let engine = ctx.clone();
+        let task = tokio::spawn(async move { decide_sudo(&engine, &pam_request()).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while ctx.pending.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        {
+            let mut state = ctx.state.lock().unwrap();
+            assert!(state.remove_peer(&phone.peer_node_id));
+            ctx.pending.lock().unwrap().clear();
+            state.upsert_peer(phone);
+        }
+        let (reply, _) = task.await.unwrap();
+        assert!(!reply.approved);
+        assert!(ctx.state.lock().unwrap().history.page(None).is_empty());
+        let mut disk = State::load(&ctx.state_path).unwrap();
+        disk.disarmed = true;
+        disk.save(&ctx.state_path).unwrap();
+        let (_, paused) = decide_sudo(&ctx, &pam_request()).await;
+        assert_eq!(paused.decision.method, DecisionMethod::Disarmed);
+        assert!(ctx.state.lock().unwrap().history.page(None).is_empty());
+    }
+
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
+    async fn alpha_rearming_between_refreshes_never_revives_a_pending_prompt() {
+        let passkey = make_passkey();
+        let ctx = paired_ctx_with_passkey(&passkey, false);
+        let cfg = Config {
+            pam_socket: ctx.state_path.with_file_name("pam.sock"),
+            agent_socket: ctx.state_path.with_file_name("agent.sock"),
+            data_dir: ctx.state_path.parent().unwrap().to_owned(),
+            hostname_override: None, disarmed: false, worker_url: None,
+            webauthn_rp_id: ctx.rp_id.clone(),
+        };
+        let engine = ctx.clone();
+        let task = tokio::spawn(async move { decide_sudo(&engine, &pam_request()).await });
+        let (id, challenge) = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let current = ctx.pending.lock().unwrap().values().next()
+                    .map(|p| (p.request.id.clone(), p.challenge));
+                if let Some(entry) = current { break entry; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let (auth, client, sig) = sign_assertion(&passkey, &challenge, &rp_id());
+        let msg = IrohMessage::ApproveWebAuthn {
+            message: None, request_id: id.clone(), credential_id: passkey.cred_id,
+            authenticator_data_b64: auth, client_data_json_b64: client, signature_b64: sig,
+        };
+        let peer = "ab".repeat(32);
+        crate::toggle_state(&cfg, Some(false), None, None).unwrap();
+        crate::toggle_state(&cfg, Some(true), None, None).unwrap();
+        // Even before the periodic refresh runs, the disk guard must hold.
+        assert!(apply_peer_verdict(&ctx, &peer, &msg).is_err());
+        assert!(apply_peer_verdict(&ctx, &peer, &IrohMessage::ReplyRequest {
+            request_id: id, message: "late".into(),
+        }).is_err());
+        ctx.refresh_controls().unwrap();
+        assert!(ctx.pending.lock().unwrap().is_empty());
+        assert!(!ctx.disarmed());
+        assert!(apply_peer_verdict(&ctx, &peer, &msg).is_err());
+        let (reply, record) = task.await.unwrap();
+        assert!(!reply.approved && !record.decision.approved);
+        assert_eq!(State::load(&ctx.state_path).unwrap().pause_count, 1);
+    }
+
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
     async fn alpha_verified_assertions_still_require_an_active_request_and_phone() {
         for case in ["disarm", "revoked", "expired", "lost_state", "changed_key"] {
             let passkey = make_passkey();
@@ -1305,6 +1462,7 @@ mod tests {
             ctx.pending.lock().unwrap().clear();
             let (reply, record) = task.await.unwrap();
             assert!(!reply.approved && !record.decision.approved, "{case}");
+            if case == "lost_state" { assert!(!ctx.state_path.exists()); }
         }
     }
 

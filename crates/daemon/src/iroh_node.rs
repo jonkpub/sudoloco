@@ -817,10 +817,26 @@ async fn handle_lane_message(
             | IrohMessage::ReplyRequest { .. }
             | IrohMessage::DenyRequest { .. }
             | IrohMessage::FeedHistoryRequest
-            | IrohMessage::EarlierActivity { .. }
             | IrohMessage::DecisionPoll { .. }
     ) {
         return Ok(());
+    }
+
+    #[cfg(feature = "alpha")]
+    if matches!(&msg, IrohMessage::FeedHistoryRequest | IrohMessage::DecisionPoll { .. }) {
+        let pending = match &msg {
+            IrohMessage::DecisionPoll { ids } if ids.is_empty() || ids.len() > 64 => return Ok(()),
+            IrohMessage::DecisionPoll { ids } => Some(ids.as_slice()),
+            _ => None,
+        };
+        let audits = {
+            let state = ctx.state.lock().unwrap();
+            if !state.find_peer(peer_hex).is_some_and(|p| p.capabilities == crate::alpha::PHONE) {
+                return Ok(());
+            }
+            state.history.page(pending)
+        };
+        return sink.send(&IrohMessage::FeedHistory { notifications: vec![], audits, next: None }).await;
     }
 
     match msg {
