@@ -22,6 +22,10 @@ jobs:
       - run: cargo test --locked -p sudoloco-agent --features deadbolt-plugin
       - name: Test direct-only Linux host and PAM helper
         run: cargo test --locked -p sudoloco-daemon -p sudoloco-pam --features alpha
+      - name: Test alpha host pairing and Rune controls
+        run: cargo test --locked -p sudoloco-app --features alpha
+      - name: Render alpha pairing, request and history scenes
+        run: cargo run --locked -p sudoloco-app --features alpha --bin headless_preview -- --iphone setup feed audit
 
   wasm-pwa-build:
     name: PWA WASM build
@@ -32,10 +36,17 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Install wasm-bindgen-cli 0.2.130
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Build PWA WASM
         run: scripts/build-web.sh --opt
+      - name: Build the isolated foreground alpha PWA
+        run: scripts/build-web.sh --alpha --opt
+      - name: Verify alpha app, bridge and cache manifest
+        run: node scripts/check-alpha-web.mjs dist/alpha-web
 
   bridge-and-script-tests:
     name: PWA bridge and script tests
@@ -46,7 +57,7 @@ jobs:
         with:
           node-version: 24
       - name: Node bridge and runtime tests
-        run: node --test scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs
+        run: node --test scripts/alpha-bridge.test.mjs scripts/browser-bridge.test.mjs scripts/notification-runtime.test.mjs scripts/push-frame.test.mjs scripts/sandbox-results.test.mjs
       - name: Mesh script unit tests
         working-directory: scripts/mesh
         run: python3 -m unittest

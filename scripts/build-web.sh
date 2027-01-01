@@ -3,8 +3,9 @@
 # wasm-bindgen (pinned 0.2.130 to match the CLI) into dist/web/, and copy the
 # PWA shell (index.html, manifest, service worker, icons, JS bridge).
 #
-# Usage: scripts/build-web.sh [--dev] [--out DIR] [--opt] [--serve]
+# Usage: scripts/build-web.sh [--alpha] [--dev] [--out DIR] [--opt] [--serve]
 #
+#   --alpha  direct sudo only, writes a fresh dist/alpha-web/ or empty --out
 #   --dev    fast debug-profile build (bigger wasm; never ship it)
 #   --opt    additionally run wasm-opt -Oz when installed
 #   --serve  start a local HTTPS-less dev server afterwards (localhost only)
@@ -18,13 +19,15 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 package=sudoloco-app
-out="$root/dist/web"
+out=""
+alpha=false
 dev=false
 opt=false
 serve=false
 
 while (($#)); do
     case "$1" in
+        --alpha) alpha=true; shift ;;
         --dev) dev=true; shift ;;
         --out) out=${2:?--out needs a directory}; shift 2 ;;
         --opt) opt=true; shift ;;
@@ -33,6 +36,20 @@ while (($#)); do
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+if $alpha; then
+    out=${out:-"$root/dist/alpha-web"}
+    if $serve || [[ ${SUDOLOCO_DESIGN_LAB:-0} == 1 || ${RUSTFLAGS:-} == *site_preview* ]]; then
+        echo "alpha requires standalone HTTPS hosting without --serve, design-lab or site_preview" >&2
+        exit 2
+    fi
+    if [[ -e "$out" ]] && [[ -n $(ls -A "$out") ]]; then
+        echo "use an empty --out directory to keep the alpha bundle isolated" >&2
+        exit 2
+    fi
+else
+    out=${out:-"$root/dist/web"}
+fi
 
 # The toolchain's own cargo: a cargo wrapper on PATH may build elsewhere and
 # leave no local wasm. Set CARGO to choose a cargo binary.
@@ -91,6 +108,7 @@ artifact="${CARGO_TARGET_DIR:-$root/target}/wasm32-unknown-unknown/$profile/sudo
 
 echo "building $package for wasm32-unknown-unknown ($profile)…"
 if [[ ${SUDOLOCO_DESIGN_LAB:-0} == 1 ]]; then build+=(--features design-lab); fi
+if $alpha; then build+=(--features alpha --locked); fi
 "$cargo" build -p "$package" --lib --target wasm32-unknown-unknown "${build[@]}"
 if [[ ! -f $artifact ]]; then
     echo "cargo finished but $artifact is missing. If cargo ran on another machine, set CARGO to a local cargo binary." >&2
@@ -104,6 +122,7 @@ rm -rf "$next"
 mkdir -p "$out" "$next"
 
 bindgen=(--target web --out-dir "$next" --out-name app)
+if $alpha; then bindgen+=(--no-typescript); fi
 $dev || bindgen+=(--remove-name-section)
 wasm-bindgen "${bindgen[@]}" "$artifact"
 
@@ -120,7 +139,6 @@ fi
 # The PWA shell.
 cp "$root/crates/app/web/index.html" \
    "$root/crates/app/web/manifest.webmanifest" \
-   "$root/crates/app/web/sw.js" \
    "$root/crates/app/web/favicon.ico" \
    "$root/crates/app/web/favicon-16x16.png" \
    "$root/crates/app/web/favicon-32x32.png" \
@@ -134,14 +152,22 @@ cp "$root/crates/app/web/index.html" \
    "$root/crates/app/web/apple-touch-icon-167x167.png" \
    "$root/crates/app/web/apple-touch-icon-180x180.png" \
    "$root/crates/app/web/bridge.js" \
-   "$root/crates/app/web/signaling-client.mjs" \
-   "$root/crates/app/web/signaling-presence.mjs" \
    "$root/crates/app/web/jsQR.js" \
    "$root/crates/app/web/jsQR.LICENSE" \
    "$next/"
 
+if $alpha; then
+    cp "$root/crates/app/web/sw-alpha.js" "$next/sw.js"
+    python3 "$root/scripts/stage-alpha-web.py" "$next"
+else
+    cp "$root/crates/app/web/sw.js" \
+       "$root/crates/app/web/signaling-client.mjs" \
+       "$root/crates/app/web/signaling-presence.mjs" \
+       "$next/"
+fi
+
 # Cache the matching wasm-bindgen snippets and rotate the shell as a unit.
-python3 - "$next" <<'PYWEB'
+python3 - "$next" "$alpha" <<'PYWEB'
 from pathlib import Path
 from hashlib import sha256
 import sys
@@ -152,9 +178,12 @@ for path in sorted(root.rglob('*')):
         digest.update(path.relative_to(root).as_posix().encode())
         digest.update(path.read_bytes())
 sw = root / 'sw.js'
-snippets = sorted('./' + path.relative_to(root).as_posix() for path in (root/'snippets').rglob('*.js'))
-sw.write_text(sw.read_text().replace('sudoloco-v0.2.2', 'sudoloco-' + digest.hexdigest()[:16])
-              .replace('const SHELL = [', 'const SHELL = [' + ','.join(map(repr, snippets)) + (',' if snippets else '')))
+if sys.argv[2] == 'true':
+    sw.write_text(sw.read_text().replace('sudoloco-alpha-v0.2.2', 'sudoloco-alpha-' + digest.hexdigest()[:16]))
+else:
+    snippets = sorted('./' + path.relative_to(root).as_posix() for path in (root/'snippets').rglob('*.js'))
+    sw.write_text(sw.read_text().replace('sudoloco-v0.2.2', 'sudoloco-' + digest.hexdigest()[:16])
+                  .replace('const SHELL = [', 'const SHELL = [' + ','.join(map(repr, snippets)) + (',' if snippets else '')))
 PYWEB
 
 for entry in "$next"/*; do

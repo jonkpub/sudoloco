@@ -167,6 +167,21 @@ pub fn parse_pairing_payload(raw: &str) -> Result<ParsedPairing, String> {
     })
 }
 
+/// The label avoids accidentally pairing the wrong build. The host must
+/// independently enforce its profile; the QR is not evidence of authority.
+#[cfg(feature = "alpha")]
+fn parse_alpha_pairing(raw: &str) -> Result<ParsedPairing, String> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| "Scan the alpha host QR")?;
+    let payload = value.get("pairing_json").unwrap_or(&value);
+    if payload["profile"].as_str() != Some(sudoloco_protocol::ALPHA_PROFILE)
+        || payload["worker_url"].as_str() != Some("")
+        || payload["rp_id"].as_str().is_none_or(str::is_empty)
+    {
+        return Err("Use loco pair on an alpha host".into());
+    }
+    parse_pairing_payload(&payload.to_string())
+}
+
 fn b64url_to_b64(s: &str) -> String {
     let mut out = s.replace('-', "+").replace('_', "/");
     while !out.len().is_multiple_of(4) {
@@ -1174,6 +1189,7 @@ impl App {
         s.secret_leases.clear();
         s.feed.clear();
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        #[cfg(not(feature = "alpha"))]
         if let Some(v) = Inbox::storage().and_then(|db| db.get_item("sl.feed.marks.v1").ok().flatten()) {
             s.inbox.marks = serde_json::from_str(&v).unwrap_or_default();
         }
@@ -1198,42 +1214,59 @@ impl App {
     pub fn with_handle(handle: rune::AppHandle<App>) -> Self {
         let mut s = Self::unpaired();
         s.app_handle = Some(handle.clone());
-        use wasm_bindgen::{JsCast, closure::Closure};
-        let wake_app = handle.clone();
-        let wake = Closure::<dyn Fn(String)>::new(move |id: String| {
-            wake_app.update(move |app,tx| {app.review_wake(id); tx.instant();});
-        });
-        crate::bridge::watch_wake(wake.as_ref().unchecked_ref());
-        wake.forget();
-        let push_app = handle.clone();
-        let on_push = Closure::<dyn Fn(bool)>::new(move |enabled: bool| {
-            push_app.update(move |app, tx| {
-                app.push_subscribed = enabled;
-                app.notification_status = crate::bridge::notification_status();
-                tx.instant();
+        #[cfg(not(feature = "alpha"))]
+        {
+            use wasm_bindgen::{JsCast, closure::Closure};
+            let wake_app = handle.clone();
+            let wake = Closure::<dyn Fn(String)>::new(move |id: String| {
+                wake_app.update(move |app,tx| {app.review_wake(id); tx.instant();});
             });
-        });
-        crate::bridge::watch_push(on_push.as_ref().unchecked_ref());
-        on_push.forget(); // The push watcher lives for this app's lifetime.
+            crate::bridge::watch_wake(wake.as_ref().unchecked_ref());
+            wake.forget();
+            let push_app = handle.clone();
+            let on_push = Closure::<dyn Fn(bool)>::new(move |enabled: bool| {
+                push_app.update(move |app, tx| {
+                    app.push_subscribed = enabled;
+                    app.notification_status = crate::bridge::notification_status();
+                    tx.instant();
+                });
+            });
+            crate::bridge::watch_push(on_push.as_ref().unchecked_ref());
+            on_push.forget(); // The push watcher lives for this app's lifetime.
+        }
         s.pwa_installed = crate::bridge::is_standalone_pwa();
-        s.notification_status = crate::bridge::notification_status();
+        if cfg!(feature = "alpha") && !s.pwa_installed { return s; }
+        #[cfg(not(feature = "alpha"))]
+        { s.notification_status = crate::bridge::notification_status(); }
         #[derive(serde::Deserialize)]
         struct Saved { node: String, name: String }
         let hosts = crate::bridge::paired_hosts().ok()
             .and_then(|json| serde_json::from_str::<Vec<Saved>>(&json).ok())
             .unwrap_or_default();
+        if cfg!(feature = "alpha") && hosts.len() > 1 {
+            s.show_toast("Use an isolated alpha installation with a single host.");
+            return s;
+        }
         for h in hosts {
             s.hosts.push(HostSummary { host_id: h.node.clone(), hostname: h.name,
                 node_id: h.node, kind: HostKind::Physical, link: s.link });
         }
+        #[cfg(not(feature = "alpha"))]
         for host in s.hosts.iter().skip(1) {
             crate::net_wasm::watch_host(host.node_id.clone(), handle.clone());
         }
         if let Some((node_id, hostname)) = s.hosts.first().map(|h| (h.node_id.clone(), h.hostname.clone())) {
             s.host = PairedHost { hostname: hostname.clone(), node_id: node_id.clone() };
             s.passkey_enrolled = true;
+            #[cfg(not(feature = "alpha"))]
             s.seed_welcome_feed(&node_id, &hostname);
             s.net = Some(crate::net_wasm::connect(&node_id, handle));
+        }
+        if cfg!(feature = "alpha") {
+            if s.hosts.is_empty() {
+                drop(s.pair_sheet.open_at(rune_kit::SheetDetent::Medium));
+            }
+            return s;
         }
         let _ = s.restore_policy_draft();
         if crate::bridge::resume_setup() {
@@ -1335,6 +1368,7 @@ impl App {
         #[cfg(all(target_arch = "wasm32", site_preview))]
         { changed |= crate::showcase::pump(s); }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        #[cfg(not(feature = "alpha"))]
         { changed |= s.poll_tasks(); }
         let visible_feed = s.tab == Tab::Feed && !s.devices_open && !s.tasks.detail_open() && !s.shell_sheet.is_open()
             && !s.live_peek_sheet.is_open() && !s.pair_sheet.is_open() && !s.host_switcher_sheet.is_open();
@@ -1714,6 +1748,7 @@ impl App {
     /// Push `badge_count()` to `navigator.setAppBadge` and the service worker.
     pub fn sync_app_badge(&self) {
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
+        #[cfg(not(feature = "alpha"))]
         crate::bridge::set_app_badge(self.badge_count());
     }
 
@@ -1960,12 +1995,21 @@ impl App {
                 return;
             }
         }
-        match parse_pairing_payload(&self.pair_input.text) {
+        #[cfg(feature = "alpha")]
+        let parsed = {
+            if !self.pwa_installed || !self.hosts.is_empty() { return; }
+            parse_alpha_pairing(&self.pair_input.text)
+        };
+        #[cfg(not(feature = "alpha"))]
+        let parsed = parse_pairing_payload(&self.pair_input.text);
+        match parsed {
             Ok(info) if info.node_id.parse::<iroh::EndpointId>().is_ok() => {
                 self.pairing = Some(info);
                 self.pair_input.text.clear();
                 drop(self.pair_sheet.open_at(rune_kit::SheetDetent::Large));
             }
+            #[cfg(feature = "alpha")]
+            Err(message) => self.show_toast(message),
             _ => self.show_toast("Invalid pairing code. Scan a new QR code."),
         }
     }
@@ -2463,6 +2507,14 @@ impl App {
     }
 
     pub fn respond(&mut self, key: &RequestKey, action: Response) {
+        #[cfg(all(target_arch = "wasm32", not(site_preview), feature = "alpha"))]
+        if self.view_only || !self.remote_armed || !matches!(key, RequestKey::Sudo(id)
+            if self.pending.iter().any(|p| &p.request.id == id && p.seconds_left > 0
+                && p.request.expires_at > crate::bridge::now_secs()))
+        {
+            self.show_toast("Request unavailable. Check the host before retrying.");
+            return;
+        }
         #[cfg(all(target_arch = "wasm32", not(site_preview)))]
         if !self.link.is_direct() {
             self.show_toast("Reconnect before responding");
@@ -3675,6 +3727,25 @@ mod tests {
             assert_eq!(s.host, host);
             assert_eq!(s.passkey_enrolled, enrolled);
         }
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_accepts_only_direct_profile_pairing_json() {
+        let mut qr = serde_json::json!({
+            "profile": sudoloco_protocol::ALPHA_PROFILE,
+            "worker_url": "", "rp_id": "phone.example.org",
+            "iroh_node_id": "node", "host_pubkey_b64": "key", "pairing_token": "fixture",
+        });
+        assert_eq!(parse_alpha_pairing(&qr.to_string()).unwrap().rp_id, "phone.example.org");
+        let output = serde_json::json!({"pairing_json": qr.clone()});
+        assert!(parse_alpha_pairing(&output.to_string()).is_ok());
+        qr["worker_url"] = "https://example.org".into();
+        assert!(parse_alpha_pairing(&qr.to_string()).is_err());
+        qr["worker_url"] = "".into();
+        qr.as_object_mut().unwrap().remove("profile");
+        assert!(parse_alpha_pairing(&qr.to_string()).is_err());
+        assert!(parse_alpha_pairing("#/pair?node=x&pub=y&token=z").is_err());
     }
 
     #[test]

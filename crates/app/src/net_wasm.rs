@@ -123,26 +123,32 @@ pub fn connect(node_id: &str, app: rune::AppHandle<App>) -> NetHandle {
     let handle = NetHandle { tx };
     // The JS-exported `stream_input_event` forwards remote input through this
     // stashed clone (it cannot reach `App::net` from a free function).
+    #[cfg(not(feature = "alpha"))]
     NET.with(|n| *n.borrow_mut() = Some(handle.clone()));
     wasm_bindgen_futures::spawn_local(async move {
         let mut receiver = rx;
         loop {
             if run(node.clone(), app.clone(), &mut receiver).await.is_ok() { break; }
+            #[cfg(not(feature = "alpha"))]
             bridge::set_phone_token("", &node);
             app.update(move |s, tx| {
                 s.pending.clear();
-                bridge::cancel_release("");
-                s.pending_secrets.clear();
-                s.secret_leases.clear();
-                s.suspend_gates();
-                s.policy_saving = false;
-                s.fail_shells(None);
-                if s.stream.active && s.peek_secondary.is_none() {
-                    s.end_stream(false);
-                    s.stream.blocked_reason = Some("Computer disconnected. Retry once it reconnects.".into());
+                #[cfg(not(feature = "alpha"))]
+                {
+                    bridge::cancel_release("");
+                    s.pending_secrets.clear();
+                    s.secret_leases.clear();
+                    s.suspend_gates();
+                    s.policy_saving = false;
+                    s.fail_shells(None);
+                    if s.stream.active && s.peek_secondary.is_none() {
+                        s.end_stream(false);
+                        s.stream.blocked_reason = Some("Computer disconnected. Retry once it reconnects.".into());
+                    }
                 }
                 s.sync_app_badge();
                 let lost_connection = !matches!(s.link, Link::Offline { .. });
+                #[cfg(not(feature = "alpha"))]
                 s.lock_vault();
                 s.link = Link::Offline { fail_fast: s.rules.fail_fast_offline };
                 if let Some(host) = s.hosts.first_mut() { host.link = s.link; }
@@ -212,6 +218,9 @@ fn history_pages(conn: Connection, app: rune::AppHandle<App>, node: String,
                     if secondary.is_none() && s.host.node_id != source { return; }
                     if has_earlier { s.inbox.earlier.insert(source.clone(), load); }
                     else { s.inbox.earlier.remove(&source); }
+                    #[cfg(feature = "alpha")]
+                    let _ = notifications;
+                    #[cfg(not(feature = "alpha"))]
                     for mut notification in notifications {
                         notification.host_id = source.clone();
                         s.merge_feed(crate::state::FeedRow { notification, request_id: None, kind: crate::state::FeedKind::Notification });
@@ -391,13 +400,15 @@ async fn run(
         .parse()
         .map_err(|e| format!("invalid pinned NodeID {node_id:?}: {e}"))?;
 
-    // The browser endpoint advertises all three ALPN lanes on one UDP/relay identity.
+    // Advertise only the protocols used by this build.
     let seed = bridge::device_seed(&node_id).map_err(|_| "Device identity unavailable")?;
     let endpoint = browser_endpoint()?
         .secret_key(device_key(&seed)?)
         .alpns(vec![
             IROH_ALPN_AUTH.to_vec(),
+            #[cfg(not(feature = "alpha"))]
             IROH_ALPN_STREAM.to_vec(),
+            #[cfg(not(feature = "alpha"))]
             IROH_ALPN_VAULT.to_vec(),
         ])
         .bind()
@@ -432,6 +443,7 @@ async fn run(
     // Keep `/sudoloco/vault/1` open so secret-release prompts arrive even while
     // the vault session itself is sealed. Phone-side Deadbolt reads still
     // require a Face ID vault unlock.
+    #[cfg(not(feature = "alpha"))]
     if let Ok(conn) = endpoint.connect(host_addr(endpoint_id)?, IROH_ALPN_VAULT).await {
         wasm_bindgen_futures::spawn_local(vault_accept_loop(conn.clone(), app.clone()));
         if let Ok(Some(msg)) = request(&conn, &IrohMessage::SecretLeaseListRequest).await {
@@ -449,11 +461,25 @@ async fn run(
                 let now = bridge::now_secs();
                 if now.saturating_sub(last_ping) >= 10 {
                     last_ping = now;
+                    // Refresh arm state even when the connection stays open.
+                    #[cfg(feature = "alpha")]
+                    let ping = hello.clone();
+                    #[cfg(not(feature = "alpha"))]
                     let ping = IrohMessage::Ping { ts: now };
                     tokio::select! {
                         result = request(&auth_conn, &ping) => {
-                            if let Some(IrohMessage::Pong { .. }) = result? {
-                                publish_link(&auth_conn, &app);
+                            match result? {
+                                #[cfg(feature = "alpha")]
+                                Some(status @ IrohMessage::HostStatus { .. }) => {
+                                    publish_link(&auth_conn, &app);
+                                    apply_event(&app, &auth_conn, status);
+                                }
+                                #[cfg(feature = "alpha")]
+                                _ => return Err("Host no longer confirms this pairing".into()),
+                                #[cfg(not(feature = "alpha"))]
+                                Some(IrohMessage::Pong { .. }) => publish_link(&auth_conn, &app),
+                                #[cfg(not(feature = "alpha"))]
+                                _ => {}
                             }
                         }
                         _ = bridge::sleep(6000.0) => return Err("Host timed out".into()),
@@ -463,6 +489,18 @@ async fn run(
             }
             cmd = rx.recv() => match cmd { Some(c) => c, None => break },
         };
+        #[cfg(feature = "alpha")]
+        if !match &cmd {
+            Cmd::Ping | Cmd::Approve { .. } => true,
+            Cmd::Respond(RequestKey::Sudo(id), msg) => matches!(
+                msg.as_ref(),
+                IrohMessage::ReplyRequest { request_id, .. }
+                    | IrohMessage::DenyRequest { request_id, .. } if request_id == id
+            ),
+            _ => false,
+        } {
+            continue;
+        }
         match cmd {
             Cmd::Approve { request_id, challenge_b64, message } => {
                 let key = RequestKey::Sudo(request_id.clone());
@@ -1076,6 +1114,11 @@ async fn vault_accept_loop(conn: Connection, app: rune::AppHandle<App>) {
 
 /// Maps a host message onto the app state on the UI thread.
 fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) {
+    #[cfg(feature = "alpha")]
+    if !matches!(&msg, IrohMessage::HostStatus { .. } | IrohMessage::HostAudit { .. }
+        | IrohMessage::PendingRequests { .. } | IrohMessage::Pong { .. }) {
+        return;
+    }
     let rtt_ms = conn
         .rtt(PathId::ZERO)
         .map(|d| d.as_millis().min(u32::MAX as u128) as u32)
@@ -1093,11 +1136,17 @@ fn apply_event(app: &rune::AppHandle<App>, conn: &Connection, msg: IrohMessage) 
             let lane = conn.clone();
             app.update(move |s, tx| {
                 if node != s.host.node_id || lane.close_reason().is_some() { return; }
+                #[cfg(not(feature = "alpha"))]
                 bridge::set_phone_token(phone_token.as_deref().unwrap_or_default(), &node);
                 s.view_only = view_only;
                 s.remote_armed = armed;
-                s.receive_rules(*rules);
-                s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
+                #[cfg(not(feature = "alpha"))]
+                {
+                    s.receive_rules(*rules);
+                    s.discovered_apps = s.rules.app_rules.keys().cloned().collect();
+                }
+                #[cfg(feature = "alpha")]
+                { let _ = (rules, phone_token); }
                 tx.instant();
             });
         }
@@ -1291,6 +1340,7 @@ pub fn set_remote_input(enabled: bool) {
 /// JS → Rust: one remote-input event captured on the voxl canvas, exported to
 /// `globalThis.locoWasm.stream_input_event(json)` by wasm-bindgen and forwarded
 /// over the direct iroh stream — only while the opt-in is enabled.
+#[cfg(not(feature = "alpha"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn stream_input_event(json: &str) {
     if !remote_input_enabled() {
@@ -1645,6 +1695,7 @@ async fn enroll(app: &rune::AppHandle<App>, info: crate::state::ParsedPairing, s
     });
     bridge::remember_host(&info.node_id, &hostname, &reg.seed, &reg.credential_id, &info.rp_id, &info.host_pubkey_b64).await
         .map_err(|_| "Unable to save pairing. Check browser storage.")?;
+    #[cfg(not(feature = "alpha"))]
     bridge::finish_setup();
     tokio::select! {
         _ = endpoint.close() => {},

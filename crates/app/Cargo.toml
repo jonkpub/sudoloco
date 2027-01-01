@@ -9,6 +9,7 @@ description = "sudoloco PWA: Rune UI (wasm32 + native headless previews), iroh d
 crate-type = ["cdylib", "rlib"]
 
 [features]
+alpha = []
 design-lab = ["rune-knobs/panel"]
 
 [dependencies]

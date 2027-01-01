@@ -9,7 +9,8 @@ Entrypoints and test harnesses used to build, install, verify, package, and prev
 | `setup.sh` | Guided setup: checks Rust/wasm/Node/`cf` prerequisites, builds the PWA, generates P-256 VAPID + relay tokens in untracked `worker/.dev.vars`, optionally runs `cf deploy`, then calls `install.sh`. Flags: `--dry-run`, `--skip-deploy`, `--with-deadbolt`. |
 | `install.sh` | Builds Linux binaries via `casket-build.py`, installs `loco`, `sudoloco-agent`, `sudoloco-pam`, systemd units (`sudoloco.service`, `sudoloco-agent.service`), `/etc/sudoloco/env`, and `/etc/pam.d/sudo` hook. Flags: `--dry-run`, `--with-deadbolt`, `--prefix DIR`, `--user NAME`. |
 | `uninstall.sh` | Reverts `/etc/pam.d/sudo` (with timestamped backup), disables/removes systemd units and binaries. Flags: `--dry-run`, `--purge`, `--prefix DIR`, `--user NAME`. |
-| `build-web.sh` | Compiles `sudoloco-app` (`crates/app`) for `wasm32-unknown-unknown`, runs `wasm-bindgen` (`0.2.130`), copies the PWA shell into `dist/web/`, and injects content-hashed cache names + snippets into `sw.js`. Flags: `--dev`, `--opt`, `--out DIR`, `--serve`. Honors `CARGO_TARGET_DIR` and `SUDOLOCO_DESIGN_LAB=1`. |
+| `build-web.sh` | Compiles `sudoloco-app` (`crates/app`) for `wasm32-unknown-unknown`, runs `wasm-bindgen` (`0.2.130`), copies the PWA shell into `dist/web/`, and injects content-hashed cache names + snippets into `sw.js`. `--alpha` requires an empty output directory (default `dist/alpha-web/`), dedicated HTTPS hosting and no design lab. Other flags: `--dev`, `--opt`, `--out DIR`, `--serve`. Honors `CARGO_TARGET_DIR` and `SUDOLOCO_DESIGN_LAB=1`. |
+| `stage-alpha-web.py` | `build-web.sh --alpha` helper. Marks the single-host shell, rejects unrecognized files and generates its offline list. |
 | `stage-mesh-phone.py` | Stages a `build-web.sh` release plus `worker/mesh/volumes/public/machine` into the mesh Worker's `/app/` assets directory with a separate `mesh-app-*` SW cache namespace. |
 | `get-casket.sh` | Downloads and SHA-256-verifies the pinned `casket` v0.1.0 runner into `target/tools/casket`. |
 | `casket-build.py` | Offline locked desktop build in Casket (`--bundle-only` on macOS); invokes `casket-host.sh` (Rust host binaries) and `macos/bundle.sh` on macOS. |
@@ -23,6 +24,8 @@ Entrypoints and test harnesses used to build, install, verify, package, and prev
 | `verify.sh` | Local end-to-end verification script (Rust tests, `deadbolt-plugin`, clippy, WASM PWA build, `headless_preview`, Node PWA tests, `scripts/mesh` Python tests, gated `check-widget.sh`, `worker/` typecheck/tests/`cf build`, installer `--dry-run` checks). Note: clippy currently fails on active warnings and parity differs from CI — see [HACKING.md](../HACKING.md). |
 | `check-anomaly-pins.py` | Enforces exact single-rev `anomalyco/rune` and `anomalyco/psychoscript` pins plus `wasm-bindgen =0.2.130` in root `Cargo.toml`/`Cargo.lock`. |
 | `browser-bridge.test.mjs` | Node 24+ tests for `crates/app/web/bridge.js` (WebAuthn ES256/WebKit fallback, FQDN dot stripping, App Lock, QR scanner, Live Peek). |
+| `alpha-bridge.test.mjs` | Node 24+ synthetic WebAuthn, origin, profile isolation, and local forget checks. |
+| `check-alpha-web.mjs` | Validates a staged alpha WASM app, bridge surface, manifest and offline service worker. Pass the build directory as the sole argument. |
 | `notification-runtime.test.mjs` | Node 24+ tests for `crates/app/web/sw.js` push wake, persistent badge store, and scoped window focus. |
 | `push-frame.test.mjs` | Node 24+ test verifying RFC 8291 `aes128gcm` Web Push frame encryption/decryption. |
 | `sandbox-results.test.mjs` | Node 24+ tests for Worker sandbox check result handling. |

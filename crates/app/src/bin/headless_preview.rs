@@ -14,7 +14,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use sudoloco_app::state::{App, SCENES};
 #[cfg(not(target_arch = "wasm32"))]
-use sudoloco_app::ui;
+use sudoloco_app::profile_view;
 
 #[cfg(not(target_arch = "wasm32"))]
 const W: f32 = 390.0;
@@ -72,7 +72,9 @@ mod native {
             let mut s = App::default();
             scene(&mut s);
 
-            let mut rt = Runtime::new(s, ui::view, (w, h), Env::new(dark, SCALE as f32));
+            #[cfg(feature = "alpha")]
+            { s.pwa_installed = *name != "install_pwa"; }
+            let mut rt = Runtime::new(s, profile_view, (w, h), Env::new(dark, SCALE as f32));
             if phone {
                 rt.set_safe_area(if landscape {
                     [0., 59., 21., 59.]

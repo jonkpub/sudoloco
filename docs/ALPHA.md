@@ -68,6 +68,33 @@ full-product installer. No live PAM change is part of this check.
   A direct-only phone receives live signed decisions; durable history after
   reconnect and the physical-device drill still need verification.
 
+## Foreground iPhone build
+
+Build the phone app separately in a fresh output directory. Use Node 24+
+for the bundle check. The default web build still produces the complete app.
+
+```sh
+cargo test --locked -p sudoloco-app --features alpha
+scripts/build-web.sh --alpha --opt
+node scripts/check-alpha-web.mjs dist/alpha-web
+```
+
+Use a dedicated, trusted HTTPS origin with no development app, old service
+worker or unrelated scripts. Anyone who can replace the app can change the
+review screen. Open that origin in Safari, add it to the Home Screen, then
+launch the installed app. Use the foreground `loco pair` QR or its pairing
+JSON. Check the entire host NodeID before creating the passkey, then compare
+the entire phone fingerprint before confirming in the host terminal.
+
+The app has **Requests**, **History** and **Host**. It restores only its own
+single pairing. The alpha marker in the QR prevents profile mix-ups; the
+host enforces permissions independently. The client uses the auth lane and
+ignores unrelated events. The service worker caches only the static app.
+Keep the phone app open: no background notification or wake is available.
+History covers signed decisions received by the app; it can contain gaps
+across disconnects. Forgetting the host on the phone clears local pairing.
+Revoke the phone on Linux separately, including after a lost phone.
+
 ## Evidence required before inviting testers
 
 Record the commit, target, command or manual procedure, result and remaining

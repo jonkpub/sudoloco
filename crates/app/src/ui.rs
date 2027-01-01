@@ -50,6 +50,8 @@ fn brand_icon() -> &'static rune::Image {
     img
 }
 
+#[cfg(feature = "alpha")]
+pub mod alpha;
 mod marks;
 mod dashboard;
 mod peek;
@@ -639,7 +641,8 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
             body = body.gap(4.).py(0.);
         }
         body = body.px(16.).pb(if compact { 6. } else { 16. })
-            .child(text(s.pair_target.title()).font(k.ty.body_medium).color(k.c.text_base));
+            .child(text(if cfg!(feature = "alpha") { "Scan or paste the host code" } else { s.pair_target.title() })
+                .font(k.ty.body_medium).color(k.c.text_base));
     }
     if let Some(t) = &s.toast && !t.text.starts_with("Reconnecting") {
         body = body.child(text(t.text.clone()).font(k.ty.small).color(k.c.text_muted).align(rune::Align::Center).wrap());
@@ -652,7 +655,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     } else if s.device_invite.is_some() {
         "Device access"
     } else if !s.passkey_enrolled || s.pairing.is_some() {
-        "Step 3 of 4"
+        if cfg!(feature = "alpha") { "Confirm the host" } else { "Step 3 of 4" }
     } else if !s.push_subscribed && !s.skip_alerts {
         "Step 4 of 4"
     } else {
@@ -755,9 +758,10 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
     // Step 2: Connect to Remote Host (only shown until a host is paired).
     if s.dealing_pair() {
         let mesh = s.pair_target != PairTarget::Host;
-        let placeholder = if mesh { "Or paste the one-time code" } else { "Or paste the pairing link" };
+        let placeholder = if cfg!(feature = "alpha") { "Or paste the pairing JSON" }
+            else if mesh { "Or paste the one-time code" } else { "Or paste the pairing link" };
         let field = TextInput::new(&s.pair_input).placeholder(placeholder).label(placeholder);
-        let field = if s.tasks.available { field.secure().spellcheck(false) } else { field };
+        let field = if s.tasks.available || cfg!(feature = "alpha") { field.secure().spellcheck(false) } else { field };
         let paste = field
             .on_edit_opt(|s: &mut App| (!s.pairing_busy).then_some(&mut s.pair_input))
             .on_submit(|_: &mut App, tx: &mut Tx| tx.blur())
@@ -795,7 +799,8 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .key("pair-network-btn"),
             );
         } else if !mesh || s.toast.is_none() {
-            let hint = if mesh { "Use the invitation from your private pairing page." }
+            let hint = if cfg!(feature = "alpha") { "Run loco pair in a Linux terminal. Leave it open while you compare the fingerprint." }
+                else if mesh { "Use the invitation from your private pairing page." }
                 else { "Run loco qr on your computer.\nFor a system install, use sudo loco qr." };
             step = step.child(text(hint).font(k.ty.small).color(k.c.text_muted)
                 .align(rune::Align::Center).wrap());
@@ -892,7 +897,12 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                 text(if s.device_invite.is_some() {
                     "This passkey lets you review all workflows in Activity and use the terminal and files on a temporary Linux machine. You'll confirm each approval with your passkey.".into()
                 } else if let Some(info) = &s.pairing {
-                    format!("Confirm host {}… with your passkey. Only continue if you requested this pairing.", info.node_id.chars().take(12).collect::<String>())
+                    if cfg!(feature = "alpha") {
+                        let rows = info.node_id.as_bytes().chunks(16).map(String::from_utf8_lossy).collect::<Vec<_>>();
+                        format!("Compare the host NodeID with your terminal:\n{}", rows.join("\n"))
+                    } else {
+                        format!("Confirm host {}… with your passkey. Only continue if you requested this pairing.", info.node_id.chars().take(12).collect::<String>())
+                    }
                 } else { "Use your passkey to approve requests and unlock Deadbolt.".into() })
                     .font(k.ty.small)
                     .color(k.c.text_muted)
@@ -1489,7 +1499,7 @@ fn host_section_row(s: &App, host_id: &str, rows: &[&state::FeedRow], expanded: 
 }
 
 /// The pinned pending-`sudo` approval card.
-fn approval_card(_s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
+fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let r = &p.request;
     let frac = 1.0 - (p.seconds_left as f32 / 60.0);
 
@@ -1565,6 +1575,24 @@ fn approval_card(_s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         }
     }
 
+    col()
+        .key(format!("sudo-card-{}", r.id))
+        .role("alertdialog")
+        .label("sudo approval request")
+        .w_full()
+        .gap(8.0)
+        .px(14.0)
+        .py(14.0)
+        .radius(20.0)
+        .fill(k.c.layer_01)
+        .child(head)
+        .child(as_row)
+        .child(command)
+        .child(chain)
+}
+
+fn approval_card(_s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
+    let r = &p.request;
     // Active window context
     let window_badge = row()
         .key("window-context")
@@ -1623,20 +1651,7 @@ fn approval_card(_s: &App, p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         })
     };
 
-    col()
-        .key(format!("sudo-card-{}", r.id))
-        .role("alertdialog")
-        .label("sudo approval request")
-        .w_full()
-        .gap(8.0)
-        .px(14.0)
-        .py(14.0)
-        .radius(20.0)
-        .fill(k.c.layer_01)
-        .child(head)
-        .child(as_row)
-        .child(command)
-        .child(chain)
+    request_details(p, k)
         .child(row().w_full().gap(8.0).center_y().child(window_badge).child(live_peek))
         .child(screenshot)
         .child(response_controls(state::RequestKey::Sudo(r.id.clone()), &p.draft, k))
@@ -1753,7 +1768,7 @@ fn response_controls(key: state::RequestKey, draft: &state::DecisionDraft, k: &r
     };
     let edit_key = key.clone();
     let input = TextInput::new(&draft.message)
-        .placeholder("Message to agent (optional)")
+        .placeholder(if cfg!(feature = "alpha") { "Optional message" } else { "Message to agent (optional)" })
         .on_edit_opt(move |s: &mut App| {
             let draft = s.draft_mut(&edit_key)?;
             draft.sending.is_none().then_some(&mut draft.message)
@@ -2384,13 +2399,13 @@ fn audit_view(s: &App, k: &rune_kit::Kit) -> El {
         text("No signed history loaded").font(k.ty.small).color(k.c.text_muted)
     } else if s.chain.verified {
         Callout::success()
-            .title("Chain Verified")
+            .title(if cfg!(feature = "alpha") { "Displayed records verified" } else { "Chain Verified" })
             .description(s.chain.detail.clone())
             .build(k)
             .key("chain-verified")
     } else {
         Callout::danger()
-            .title("Tamper Detected")
+            .title(if cfg!(feature = "alpha") { "History could not be verified" } else { "Tamper Detected" })
             .description(s.chain.detail.clone())
             .build(k)
             .key("chain-tampered")
@@ -2453,7 +2468,9 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
             .grow(1.0),
     );
 
-    let shot = if rec.request.screenshot_id.is_some() {
+    let shot = if cfg!(feature = "alpha") {
+        row().child(text(rec.request.hostname.clone()).font(k.ty.small).color(k.c.text_muted).truncate())
+    } else if rec.request.screenshot_id.is_some() {
         row()
             .gap(4.0)
             .center_y()
@@ -2508,22 +2525,30 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
         );
 
     if expanded {
+        card = card.child(hairline(theme::c(theme::palette().hairline)));
+        if cfg!(feature = "alpha") {
+            card = card
+                .child(detail_kv("requested by", &rec.request.ruser, k))
+                .child(detail_kv("as", &rec.request.user, k))
+                .child(text(rec.decision.reason.clone()).font(k.ty.small).color(k.c.text_base)
+                    .wrap().key(format!("alpha-reason-{seq}")))
+                .child(text("Records authentication only. The command may never have run.")
+                    .font(k.ty.small).color(k.c.text_muted).wrap());
+        } else {
+            card = card.child(detail_kv("method", &format!("{:?}", rec.decision.method), k))
+                .child(detail_kv(
+                    "exit code",
+                    &rec.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "—".into()),
+                    k,
+                ));
+        }
         card = card
-            .child(hairline(theme::c(theme::palette().hairline)))
-            .child(detail_kv("method", &format!("{:?}", rec.decision.method), k))
             .child(detail_kv(
                 "decided in",
-                &format!(
-                    "{} ms",
-                    rec.duration_ms.unwrap_or(0)
-                ),
+                &format!("{} ms", rec.duration_ms.unwrap_or(0)),
                 k,
             ))
-            .child(detail_kv(
-                "exit code",
-                &rec.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "—".into()),
-                k,
-            ))
+
             .child(
                 col()
                     .w_full()

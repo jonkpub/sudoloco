@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20261231-230020",
+      "at": "2026-12-31T23:00:20-08:00",
+      "title": "Limit the alpha iPhone app to foreground sudo decisions",
+      "note": "Added a separate browser profile, single-host enrollment, Requests, History and Host views, and an auth-only client. Local Node tests and a synthetic shell staging check passed. CI covers native Rune scenes and the compiled WASM bundle; physical pairing, reconnects and Linux recovery still require evidence.",
+      "refs": [
+        "checks/phone",
+        "checks/device-auth",
+        "checks/iroh"
+      ]
+    },
+    {
       "id": "20261231-223730",
       "at": "2026-12-31T22:37:30-08:00",
       "title": "Limit the alpha host to direct sudo review",
@@ -1103,5 +1114,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-31T22:37:30-08:00"
+  "publishedAt": "2026-12-31T23:00:20-08:00"
 }
