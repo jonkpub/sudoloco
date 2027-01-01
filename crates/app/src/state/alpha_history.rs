@@ -4,6 +4,54 @@ use super::*;
 use sudoloco_protocol::ALPHA_HISTORY_RECORDS;
 
 impl App {
+    /// Replace the full-product demo data in native phone previews. Use the
+    /// same harmless trial command and verification path as a live page.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prepare_alpha_preview(&mut self) {
+        if self.hosts.is_empty() {
+            return;
+        }
+        let key = SigningKey::from_bytes(&SAMPLE_HOST_KEY);
+        let node: String = key.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        self.hosts.truncate(1);
+        self.host.node_id = node.clone();
+        self.host.hostname = "ubuntu-trial".into();
+        self.hosts[0].node_id = node;
+        self.hosts[0].hostname.clone_from(&self.host.hostname);
+        let example = |id: &str, at: u64| {
+            let mut r = req(id, "alice", "sudo -k /usr/bin/id -u", "/home/alice", &["bash", "sudo"], at);
+            r.hostname = "ubuntu-trial".into();
+            r.active_window = None;
+            r.screenshot_id = None;
+            r
+        };
+        if let Some(item) = self.pending.first_mut() {
+            item.request = example("pending-example", SAMPLE_NOW - 8);
+        }
+        self.audit.clear();
+        self.audit_key = Some(key.verifying_key());
+        let examples = [
+            (DecisionMethod::Timeout, "timeout", 60),
+            (DecisionMethod::DeniedByUser, "Please wait.", 6),
+            (DecisionMethod::Replied, "Which terminal?", 4),
+            (DecisionMethod::FaceIdIroh, "approved", 3),
+        ];
+        let mut records = Vec::new();
+        let mut previous = sudoloco_protocol::GENESIS_HASH.to_string();
+        for (i, (method, reason, seconds)) in examples.into_iter().enumerate() {
+            let seq = i as u64 + 1;
+            let at = SAMPLE_NOW - (5 - seq) * 300;
+            let id = format!("example-{seq}");
+            let approved = method == DecisionMethod::FaceIdIroh;
+            let signed = sign_audit_record(&key, seq, &previous, example(&id, at),
+                decision(&id, approved, method, reason, at + seconds), None, Some(seconds * 1000))
+                .expect("sign example decision");
+            previous.clone_from(&signed.hash);
+            records.push(signed);
+        }
+        self.accept_alpha_records(records, true);
+    }
+
     pub fn accept_audit(&mut self, record: AuditRecord) {
         self.accept_alpha_records(vec![record], false);
     }

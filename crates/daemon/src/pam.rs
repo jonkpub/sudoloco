@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use sudoloco_protocol::PamSocketRequest;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tracing::{debug, info, warn};
 
@@ -42,7 +42,7 @@ pub async fn serve(ctx: std::sync::Arc<Ctx>, path: &Path) -> anyhow::Result<()> 
 async fn handle_pam_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + PAM_CONNECTION_TIMEOUT;
     let (read_half, mut write_half) = stream.into_split();
-    let mut reader = BufReader::new(read_half);
+    let mut reader = BufReader::new(read_half.take(MAX_REQUEST_BYTES as u64 + 1));
     let mut line = String::new();
 
     // Read the single request line, bounded.
@@ -53,6 +53,10 @@ async fn handle_pam_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) -> anyhow
     if line.len() > MAX_REQUEST_BYTES {
         return Err(anyhow!("oversized pam request"));
     }
+    #[cfg(feature = "alpha")]
+    if !line.ends_with('\n') {
+        return Err(anyhow!("incomplete pam request"));
+    }
     let request: PamSocketRequest = serde_json::from_str(line.trim())
         .map_err(|e| anyhow!("malformed pam request: {e}"))?;
 
@@ -61,14 +65,27 @@ async fn handle_pam_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) -> anyhow
     #[cfg(feature = "alpha")]
     debug!("sudo request");
 
-    // Decide (bounded internally by ctx.sudo_wait plus small best-effort work).
-    let (response, _record) = crate::decision::decide_sudo(&ctx, &request).await;
+    let response = respond(&ctx, &request).await;
 
     let mut frame = serde_json::to_string(&response)?;
     frame.push('\n');
     write_half.write_all(frame.as_bytes()).await?;
     write_half.flush().await?;
     Ok(())
+}
+
+async fn respond(ctx: &std::sync::Arc<Ctx>, request: &PamSocketRequest) -> sudoloco_protocol::PamSocketResponse {
+    // Reject incomplete input before creating a challenge, recording a
+    // decision or sending any part of this request to the phone.
+    #[cfg(feature = "alpha")]
+    if !request.alpha_reviewable() {
+        return sudoloco_protocol::PamSocketResponse {
+            approved: false,
+            feedback: None,
+            reason: "insufficient request context; use local authentication".into(),
+        };
+    }
+    crate::decision::decide_sudo(ctx, request).await.0
 }
 
 #[cfg(test)]
@@ -123,7 +140,7 @@ mod tests {
             cwd: "/home/jon".into(),
             command: "sudo id".into(),
             pid: 99,
-            process_chain: vec!["bash".into(), "sudo id".into()],
+            process_chain: vec!["bash".into(), "sudo".into()],
         };
         client
             .write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes())
@@ -144,6 +161,50 @@ mod tests {
         // The decision was recorded in the audit chain.
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
         server.abort();
+    }
+
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
+    async fn alpha_incomplete_requests_stay_local() {
+        let ctx = test_ctx("context");
+        let request = PamSocketRequest {
+            user: "alice".into(), ruser: "alice".into(), command: "sudo -k /usr/bin/id -u".into(),
+            pid: 42, tty: String::new(), cwd: String::new(), process_chain: vec![],
+        };
+        assert!(request.alpha_reviewable());
+        for invalid in [
+            PamSocketRequest { user: "".into(), ..request.clone() },
+            PamSocketRequest { ruser: "  ".into(), ..request.clone() },
+            PamSocketRequest { user: "a".repeat(65), ..request.clone() },
+            PamSocketRequest { cwd: "/opt/\nname".into(), ..request.clone() },
+            PamSocketRequest { process_chain: vec!["script --arg".into()], ..request.clone() },
+            PamSocketRequest { process_chain: vec!["sh".into(); 6], ..request.clone() },
+            PamSocketRequest { pid: 0, ..request.clone() },
+            PamSocketRequest { command: "".into(), ..request.clone() },
+            PamSocketRequest { command: "sudo\nid".into(), ..request.clone() },
+            PamSocketRequest { command: "sudo \u{202e}id".into(), ..request.clone() },
+            PamSocketRequest { command: "x".repeat(sudoloco_protocol::ALPHA_COMMAND_BYTES + 1), ..request.clone() },
+        ] {
+            let (client, server) = UnixStream::pair().unwrap();
+            let mut client = BufReader::new(client);
+            let mut line = serde_json::to_string(&invalid).unwrap();
+            line.push('\n');
+            client.get_mut().write_all(line.as_bytes()).await.unwrap();
+            handle_pam_conn(ctx.clone(), server).await.unwrap();
+            line.clear();
+            client.read_line(&mut line).await.unwrap();
+            let response: PamSocketResponse = serde_json::from_str(&line).unwrap();
+            assert!(!response.approved && response.feedback.is_none());
+            assert!(response.reason.contains("local authentication"));
+        }
+        // Even a syntactically valid document needs its final frame delimiter.
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(&serde_json::to_vec(&request).unwrap()).await.unwrap();
+        client.shutdown().await.unwrap();
+        let error = handle_pam_conn(ctx.clone(), server).await.unwrap_err();
+        assert!(error.to_string().contains("incomplete pam request"));
+        assert!(ctx.pending.lock().unwrap().is_empty());
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 0);
     }
 
     #[tokio::test]

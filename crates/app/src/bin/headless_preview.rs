@@ -73,7 +73,10 @@ mod native {
             scene(&mut s);
 
             #[cfg(feature = "alpha")]
-            { s.pwa_installed = *name != "install_pwa"; }
+            {
+                s.pwa_installed = *name != "install_pwa";
+                s.prepare_alpha_preview();
+            }
             let mut rt = Runtime::new(s, profile_view, (w, h), Env::new(dark, SCALE as f32));
             if phone {
                 rt.set_safe_area(if landscape {

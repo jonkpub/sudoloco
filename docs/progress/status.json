@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20270101-004331",
+      "at": "2027-01-01T00:43:31-08:00",
+      "title": "Show the sudo requester and authentication account separately",
+      "note": "Alpha prompts and expanded history label the two PAM fields. The helper limits parent information and the host rejects requests with incomplete context before sending a challenge. Added synthetic Ubuntu examples, socket tests and Rune assertions. Local pins, Node checks and private restoration passed. Physical verification and password recovery remain open.",
+      "refs": [
+        "checks/phone",
+        "checks/device-auth",
+        "checks/headless"
+      ]
+    },
+    {
       "id": "20270101-002324",
       "at": "2027-01-01T00:23:24-08:00",
       "title": "Exercise the alpha passkey exchange with a virtual browser authenticator",
@@ -1158,5 +1169,5 @@
       ]
     }
   ],
-  "publishedAt": "2027-01-01T00:23:24-08:00"
+  "publishedAt": "2027-01-01T00:43:31-08:00"
 }

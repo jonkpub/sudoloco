@@ -202,6 +202,38 @@ mod tests {
     }
 
     #[test]
+    fn alpha_separates_the_requester_and_pam_account() {
+        let mut phone = state::sample();
+        phone.pwa_installed = true;
+        phone.prepare_alpha_preview();
+        assert_eq!(phone.hosts.len(), 1);
+        assert_eq!(phone.host.node_id.len(), 64);
+        assert!(phone.chain.verified && phone.audit.len() == 4);
+        for item in &phone.audit {
+            let r = &item.record;
+            assert!(r.request.screenshot_id.is_none() && r.request.active_window.is_none());
+            assert_eq!(r.request.command, "sudo -k /usr/bin/id -u");
+            assert!(r.exit_code.is_none());
+            assert_eq!(r.decision.approved, r.decision.method == DecisionMethod::FaceIdIroh);
+        }
+        phone.pending[0].request.user = "auth-user".into();
+        let mut rt = render(phone);
+        let has = |rt: &Runtime<App>, label: &str| {
+            rt.elements().iter().any(|e| e.text.as_deref() == Some(label))
+        };
+        assert!(has(&rt, "Requester: alice"));
+        assert!(has(&rt, "PAM account: auth-user"));
+        assert!(rt.find("ruser-row").is_none());
+        rt.click("alpha-history");
+        for _ in 0..30 { rt.frame(1. / 60.); }
+        rt.click("audit-4");
+        for _ in 0..30 { rt.frame(1. / 60.); }
+        assert!(has(&rt, "Requester: alice"));
+        assert!(has(&rt, "PAM account: alice"));
+        assert!(rt.find("alpha-reason-4").is_some());
+    }
+
+    #[test]
     fn alpha_shows_only_sudo_history_and_host_even_with_full_sample_data() {
         let mut phone = state::sample();
         phone.pwa_installed = true;

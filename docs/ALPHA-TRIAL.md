@@ -82,7 +82,7 @@ authenticated. Keep pairing codes and prompts out of recordings.
 | --- | --- | --- |
 | Pairing | One host in the Home Screen app. Compare every character of the host NodeID and phone fingerprint. A mismatch or cancelled enrollment grants no access. Confirm the matching attempt in the host terminal. | Pending |
 | Single phone | A second enrollment is refused. Relaunch the app; the original pairing reconnects. | Pending |
-| Approve | Verify the host, user, command and available process context. Cancel the passkey prompt, then retry before expiry. Only the verified response grants remote approval. | Pending |
+| Approve | Compare the host, requester, PAM account and exact arguments with the terminal. Cancel the passkey prompt, then retry before expiry. Only the verified response grants remote approval. | Pending |
 | Reply | Send “Show me the config test first.” The terminal receives the message without remote approval. Cancel any local password prompt. | Pending |
 | Decline | Decline with a short comment. Check feedback and successful local password fallback separately. | Pending |
 | Timeout | Let the prompt expire. A late or duplicate response cannot authorize the next request. | Pending |
