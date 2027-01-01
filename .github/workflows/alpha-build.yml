@@ -6,6 +6,18 @@ on:
     paths:
       - '.github/workflows/alpha-build.yml'
       - 'scripts/check-alpha-rebuild.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/daemon/**'
+      - 'crates/protocol/**'
+      - 'crates/pam-helper/**'
+      - 'crates/policy/**'
+      - 'crates/app/**'
+      - 'scripts/check-alpha-recovery.py'
+      - 'scripts/build-alpha-mac.sh'
+      - 'scripts/test-mac-alpha.m'
+      - 'macos/pam_sudoloco.m'
+      - 'macos/pam_alpha.h'
       - 'scripts/get-casket.sh'
       - 'scripts/casket-build.py'
       - 'scripts/casket-host.sh'
@@ -62,3 +74,30 @@ jobs:
           cargo fetch --locked --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
       - name: Compare fresh release builds
         run: bash scripts/check-alpha-rebuild.sh "${{ matrix.target }}"
+
+  macos:
+    name: Alpha rebuild (macos)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.101.0"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check native module without installation
+        run: |
+          bash scripts/build-alpha-mac.sh --check-module
+          python3 scripts/check-alpha-recovery.py --files-only
+      - name: Prepare locked macOS dependencies
+        run: |
+          python3 scripts/check-anomaly-pins.py
+          cargo fetch --locked --target aarch64-apple-darwin
+      - name: Check the module request with the Rust host
+        run: bash scripts/build-alpha-mac.sh --test
+      - name: Compare clean native release builds and verify phone pairing
+        run: bash scripts/check-alpha-rebuild.sh macos

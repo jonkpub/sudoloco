@@ -34,7 +34,8 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep local Cargo links fast and debuginfo sma
 | Subsystem / Target | Full Command | Fast Targeted Filter / Smoke Command |
 | :--- | :--- | :--- |
 | **Rust workspace** | `CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace --locked` | `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p <crate> <filter>` |
-| **Alpha host and phone** | `cargo test --locked -p sudoloco-daemon -p sudoloco-pam -p sudoloco-app --features alpha` | See [the alpha build and release gates](docs/ALPHA.md) for isolated offline checks, including real Linux-PAM with fixture programs. |
+| **Apple silicon alpha** | `bash scripts/build-alpha-mac.sh --check-module` | Local unprivileged socket-pair and module checks. After fetching locked dependencies, use `bash scripts/build-alpha-mac.sh --test` and `bash scripts/check-alpha-rebuild.sh macos`. |
+| **Linux alpha and phone** | `cargo test --locked -p sudoloco-daemon -p sudoloco-pam -p sudoloco-app --features alpha` | See [the alpha build and release gates](docs/ALPHA.md) for isolated offline checks, including real Linux-PAM with fixture programs. |
 | **Daemon (`loco` binary)** | `cargo test -p sudoloco-daemon` | `cargo test -p sudoloco-daemon <filter>` · build binary: `cargo build -p sudoloco-daemon --bin loco` |
 | **Agent + Deadbolt feature** | `cargo test -p sudoloco-agent --features deadbolt-plugin` | `cargo test -p sudoloco-agent --features deadbolt-plugin <filter>` |
 | **Protocol / Policy / PAM / App / iOS** | `cargo test -p sudoloco-protocol -p sudoloco-policy -p sudoloco-pam -p sudoloco-app -p sudoloco-ios-preview` | `cargo test -p sudoloco-policy <filter>` (or `-p sudoloco-protocol`, `-p sudoloco-pam`, `-p sudoloco-app`) |
@@ -61,7 +62,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `rust` on `ubuntu-24.04` and fo
 | `cargo test -p sudoloco-agent --features deadbolt-plugin` | Yes (`rust`, `--locked`) | Yes | The ignored live test requires a disposable Deadbolt store. |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **No** | Yes | **Currently fails on active warnings** tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md); fix warnings before relying on green `verify.sh`. |
 | `scripts/build-web.sh` (`dist/web/`) | Yes (`--opt`) | Yes (default + asset check) | Build-only; no `wasm-bindgen-test` execution yet. |
-| `alpha` host and phone | Yes | **No** | Rust tests, the frozen inner Linux build, offline CLI-to-phone QR parsing, a private PAM fixture and the isolated web bundle. A separate [build rehearsal](.github/workflows/alpha-build.yml) compares two Linux builds in Casket and two Rust release builds of the phone app. Independent reproduction, hardware and real system recovery are separate gates. |
+| `alpha` host and phone | Yes | **No** | Rust tests, the frozen inner Linux build, offline CLI-to-phone QR parsing, a private PAM fixture and the isolated web bundle. A separate [build rehearsal](.github/workflows/alpha-build.yml) compares two fresh builds each for the Linux host in Casket, the Apple silicon host and the phone app. Independent reproduction, hardware and real system recovery are separate gates. |
 | `headless_preview` PNG renders | Alpha scenes only | Full app | Uses synthetic data. No physical iPhone claim. |
 | Node PWA bridge/SW/push/sandbox tests | Yes | Full app | CI also includes `scripts/alpha-bridge.test.mjs`. |
 | `scripts/mesh` Python `unittest` | Yes | Yes | Does **not** discover `scripts/mesh/blob/test_*.py` or run `scripts/mesh/blob` `cargo test`. |
@@ -71,7 +72,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `rust` on `ubuntu-24.04` and fo
 | `scripts/check-widget.sh` + `omarchy plugin validate` | **No** | Gated | `verify.sh` currently gates `check-widget.sh` on unused `qrencode` (`scripts/verify.sh:38`). |
 | `setup.sh` / `install.sh` / `uninstall.sh --dry-run` | **No** | Yes | Installer dry-run checks are omitted from CI. |
 | `scripts/publish-handbook.py --check` | Yes (`rust`) | **No** | Also run when updating `docs/progress/status.json`. |
-| macOS (`SudoLoco.app`), iOS, Unkernel real guest, Playwright E2E | **No** | **No** | CI has no `macos-latest`, real-guest, or Playwright jobs. |
+| macOS (`SudoLoco.app`), iOS, Unkernel real guest, Playwright E2E | **No** | **No** | The macOS job covers the terminal alpha and native module only. Browser fixtures use an isolated Chromium instance. |
 
 ## 4. Logging & Diagnostics
 

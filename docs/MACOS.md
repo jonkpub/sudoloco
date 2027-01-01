@@ -1,7 +1,11 @@
 # SudoLoco Desktop for macOS
 
+> **Terminal alpha:** The [macOS and Linux alpha](ALPHA.md#apple-silicon-package)
+> uses the shared `loco` host with a separate macOS PAM build. It excludes the
+> menu-bar app, desktop permissions and system installer described here.
+
 > **Maturity:**
-> - 🟡 **User-Mode Menu-Bar App (`SudoLoco.app`) — In Progress / Preview:** Pure AppKit `NSPopover` host (`macos/Popover.swift`, `macos/Permissions.swift`, `macos/Host.swift`, `macos/main.swift`, `macos/Desktop.swift`). Verified locally via `--self-test` and `scripts/test-mac-host.py` on Apple Silicon; **zero macOS CI coverage**, ad-hoc signed (not Developer ID signed or notarized).
+> - 🟡 **User-Mode Menu-Bar App (`SudoLoco.app`) — In Progress / Preview:** Pure AppKit `NSPopover` host (`macos/Popover.swift`, `macos/Permissions.swift`, `macos/Host.swift`, `macos/main.swift`, `macos/Desktop.swift`). Verified locally via `--self-test` and `scripts/test-mac-host.py` on Apple Silicon; **no AppKit CI coverage**, ad-hoc signed (not Developer ID signed or notarized).
 > - 🔴 **Experimental System PAM Host (`install-system.sh` / `pam_sudoloco.m`) — Incomplete / Unverified Live:** Never verified on a live machine; active path, code-signing, race, and environment-variable bugs are tracked in [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
 Local Apple Silicon desktop host for macOS 14 or later. The companion client is the installed Rune web app (PWA); this build does not deploy a website or require native iOS.

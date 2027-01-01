@@ -2,26 +2,31 @@
 
 **Status: blocked pending an installation and rollback review.** This is an
 acceptance procedure for the [reduced build](ALPHA.md), not permission to
-modify a daily machine. Use only an isolated Ubuntu 24.04 LTS x86-64 VM, one
-test user and one physical iPhone. Do not reuse a workstation pairing, service,
+modify a daily machine. Run the checklist separately on a disposable Apple silicon
+Mac (macOS 26) and an Ubuntu 24.04 LTS x86-64 VM. Use one test user and
+one physical iPhone per trial. Do not reuse a workstation pairing, service,
 socket, real credentials or production data.
 
 ## Before touching authentication
 
-1. Record the exact reviewed revision, Linux image, sudo/PAM versions,
+1. Record the exact reviewed revision, OS image, sudo/PAM versions,
    iPhone model and OS, web build revision and package checksums. Verify
-   both package checks from `ALPHA.md`. Use a fresh, trusted HTTPS origin.
-2. Take a VM snapshot. Open a separate recovery console and prove you can
-   recover the guest without sudo, the phone or the daemon. Confirm a local
+   the relevant host and phone package checks from `ALPHA.md`. Use a fresh,
+   trusted HTTPS origin.
+2. Prepare an independent restore point. Open a recovery console
+   and prove you can recover the test host without sudo, the phone or the
+   daemon. Confirm a local
    password prompt works for a fresh `sudo -k /usr/bin/id -u` request.
-3. Record the original sudo PAM file's checksum, owner, group and mode in
-   the VM. Keep a private backup in the guest and a recovery console open.
+3. Record the original PAM files' checksums, ownership and access controls,
+   including any absent file. Keep a private backup and recovery console.
    Never attach the file, logs or keys to a public issue.
 4. Have a second reviewer verify the proposed alpha installer, exact diff,
    local password path and rollback. Stop here until those exist. Never run
    the full-product installer as a shortcut.
 
-## Installation proposal for review
+## Installation proposals for review
+
+### Ubuntu VM
 
 This is a proposed layout for the **single-user disposable VM**. There is
 no approved installer yet. A reviewer should be able to account for every
@@ -43,6 +48,40 @@ execution identity and its ability to reach the fixed root-only socket. Do
 not loosen permissions, pass passwords to the helper, add a set-ID helper,
 or change shared `common-*`, SSH, login or sudoers configuration.
 
+### Apple silicon Mac
+
+Review this alternative on a separate disposable Mac. Keep the system
+`sudo` file intact. Verify the [Apple service](https://github.com/apple-oss-distributions/sudo/blob/802f972bdc92b5d54dea338bfcc1ac7ad30d1ef6/pam.d/sudo)
+includes `sudo_local` and review the effective policy on this OS build.
+Stop if the include, required factors or local recovery path are uncertain.
+
+- Require independently reviewed signing, provenance and checksums for
+  `loco` and `pam_sudoloco.so`. Use a root-controlled, non-writable
+  installation tree. Confirm that system sudo loads exactly that module
+  with the normal OS protections enabled. A test process loading a local
+  ad hoc build is insufficient.
+- Keep `/var/db/sudoloco-alpha` private to root (`0700`). Reject links,
+  inherited access for other users and pre-existing files. Use `0600` for
+  `owner`, `state.json`, `pam.sock` and `revoke.sock`. The `owner` file is
+  the exact decimal UID of the single test account (501 or greater), with
+  no whitespace or trailing newline. Test a wrong or missing owner; both
+  cases must leave authentication local.
+- Use the same `/etc/sudoloco-alpha/env` origin and foreground `loco pair`
+  procedure as Linux. No GUI, agents, system installer, launch daemon or
+  desktop permissions are required. Confirm enrollment before any PAM edit.
+- Review a change to `sudo_local` alone. Preserve its prior absence or its
+  exact bytes, owner, group, permissions and ACLs. Confirm a reply, refusal,
+  disconnect, expiry, missing module or stopped daemon cannot grant access.
+  Verify local password and any configured Touch ID path remain usable.
+  A missing module can break service loading, so test that case only with
+  independent recovery already proven.
+- Restore the prior `sudo_local` file or its original absence **first**.
+  Verify fresh local authentication before removing anything else, then
+  follow the common recovery order below. Stop on any system protection or
+  signing error. Keep the trial blocked until these checks pass.
+
+### Both hosts
+
 The installer must refuse drift since review, preserve the original bytes
 and metadata, stage a new file on the same filesystem and replace it
 atomically. Review the proposed diff before replacement. Interrupt and
@@ -52,8 +91,8 @@ partial installation or changed backup as a stop condition.
 ## Recovery order for review
 
 1. Keep a separate privileged recovery session open. Use it to restore the
-   verified original sudo service **before** stopping the host or removing
-   any helper. If restoration is uncertain, revert the clean VM snapshot.
+   original policy **before** stopping the host or removing a helper or
+   module. If restoration is uncertain, return to the clean restore point.
 2. Compare the original checksum, owner, group, mode and any access controls.
    In a new test shell confirm a fresh local prompt and successful login
    without a phone. A cached sudo timestamp does not count.
@@ -61,12 +100,12 @@ partial installation or changed backup as a stop condition.
    session loses access and forget the pairing on the phone. Remove the
    trial passkey separately if one was created. Stop the foreground daemon.
 4. Remove only the reviewed trial files, verify the original service again
-   and repeat fresh local authentication. Destroy the disposable guest and
+   and repeat fresh local authentication. Erase the disposable test environment and
    any snapshot containing test credentials after collecting sanitized results.
 
 ## Acceptance after installation review
 
-Use the reviewed alpha install procedure in the guest. Keep the phone app in
+Use the reviewed alpha install procedure on one host. Keep the phone app in
 the foreground. Exercise separate networks with VPNs disabled. Force a fresh
 sudo prompt for every attempt; a cached credential invalidates the test.
 Use only the harmless `id` command above and synthetic feedback. Check the
@@ -94,10 +133,10 @@ authenticated. Keep pairing codes and prompts out of recordings.
 
 Stop on any identity mismatch, certificate warning, unexpected grant, unrelated
 prompt or loss of fallback. Use the independent console and the reviewed
-recovery procedure. Revert to the clean VM snapshot if anything is unclear.
+recovery procedure. Return to the clean restore point if anything is unclear.
 Record failures even after recovery.
 
-Record a dated pass, failure or blocker for each row, with the revision and
-environment. Use sanitized observations only. Keep simulated checks separate.
+For each OS, date each result and record a pass, failure or blocker with the
+revision and environment. Use sanitized observations only. Keep simulated checks separate.
 The [full-product phone checklist](DEVICE-CHECK.md) tracks background push,
 desktop control, multiple hosts and Vault independently.

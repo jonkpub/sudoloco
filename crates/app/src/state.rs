@@ -3735,8 +3735,8 @@ mod tests {
 
     #[cfg(feature = "alpha")]
     #[test]
-    #[ignore = "scripts/check-alpha-host.py --build-for-ci supplies a disposable CLI pairing"]
-    fn alpha_reads_the_linux_cli_pairing() {
+    #[ignore = "scripts/check-alpha-host.py supplies a disposable host pairing"]
+    fn alpha_reads_the_host_cli_pairing() {
         use base64::Engine as _;
         let path = std::env::var_os("SUDOLOCO_ALPHA_QR_FIXTURE").expect("missing CLI fixture");
         let json = std::fs::read_to_string(path).expect("reading CLI fixture");

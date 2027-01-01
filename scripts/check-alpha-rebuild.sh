@@ -3,12 +3,14 @@
 # command never installs a helper, writes PAM files or publishes artifacts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# != 1 || ( $1 != linux && $1 != web ) ]]; then
-    echo "usage: $0 {linux|web}" >&2
+if [[ $# != 1 || ( $1 != linux && $1 != web && $1 != macos ) ]]; then
+    echo "usage: $0 {linux|web|macos}" >&2
     exit 2
 fi
-if [[ $EUID == 0 || $(uname -sm) != 'Linux x86_64' ]]; then
-    echo 'Use an unprivileged account on Linux x86-64.' >&2
+platform='Linux x86_64'
+if [[ $1 == macos ]]; then platform='Darwin arm64'; fi
+if [[ $EUID == 0 || $(uname -sm) != "$platform" ]]; then
+    echo "Use an unprivileged account on $platform." >&2
     exit 2
 fi
 case "$1" in
@@ -18,6 +20,10 @@ case "$1" in
         echo '6eba43b51f9a4672dccaeafed743cdc5896b88e4f38ea476d62749dfcb6f9953  target/tools/casket' | sha256sum --check -
         export CASKET="$PWD/target/tools/casket" PROFILE=release DEADBOLT=0
         ;;
+    macos)
+        sw_vers -productVersion
+        clang --version
+        ;;
     web)
         wasm-bindgen --version
         node --version
@@ -25,9 +31,9 @@ case "$1" in
 esac
 export CARGO_NET_OFFLINE=true CARGO_INCREMENTAL=0 TZ=UTC
 git diff --quiet --exit-code HEAD -- || { echo "Start from a clean revision." >&2; exit 1; }
-untracked=$(git ls-files --others -- crates)
+untracked=$(git ls-files --others -- crates macos)
 if [[ -n $untracked ]]; then
-    echo 'Use a fresh checkout without extra or ignored crate inputs.' >&2
+    echo 'Use a fresh checkout without extra or ignored crate or Mac inputs.' >&2
     exit 1
 fi
 git rev-parse --verify HEAD
@@ -66,6 +72,12 @@ for n in a b; do
         python3 scripts/casket-build.py "$tmp/$n" --alpha
         root="$tmp/$n/host"
         python3 scripts/check-alpha-host.py "$root"
+    elif [[ $1 == macos ]]; then
+        root="$tmp/$n"
+        CARGO_TARGET_DIR="$tmp/target-$n" bash scripts/build-alpha-mac.sh "$root"
+        if [[ $n == a ]]; then
+            CARGO_PROFILE_DEV_DEBUG=0 python3 scripts/check-alpha-host.py "$root" --check-phone
+        fi
     else
         root="$tmp/$n"
         CARGO_TARGET_DIR="$tmp/target-$n" RUSTFLAGS="--remap-path-prefix=$tmp/target-$n=/build" \
@@ -104,6 +116,6 @@ if ! cmp -s "$tmp/a.sha256" "$tmp/b.sha256"; then
     exit 1
 fi
 cat "$tmp/a.sha256"
-manifest=$(sha256sum "$tmp/a.sha256")
-echo "alpha $1: tree $(git rev-parse --verify 'HEAD^{tree}'), manifest ${manifest%% *}"
+manifest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$tmp/a.sha256")
+echo "alpha $1: tree $(git rev-parse --verify 'HEAD^{tree}'), manifest $manifest"
 echo "alpha $1: two fresh builds have matching files and SHA-256 digests"

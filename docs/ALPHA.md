@@ -1,7 +1,7 @@
 # SudoLoco 0.2.0 alpha
 
 **Target: `v0.2.0-alpha.1` · development builds only.** No installer or host is
-approved for production use. Use disposable Linux test machines with an
+approved for production use. Use disposable Macs and Linux VMs with an
 independent recovery login. Keep the current sign-in and sudo setup on your
 daily machine intact.
 
@@ -13,12 +13,20 @@ can make a fresh request.
 
 ## Scope
 
+One installation covers a single developer and one host. Test the same phone
+build against each platform separately. Revoke the old pairing before switching.
+
+| First test target | Files under review | Local recovery |
+| --- | --- | --- |
+| Apple silicon Mac, macOS 26 | `loco` and `pam_sudoloco.so` | Original `sudo_local`, password and any existing Touch ID path |
+| Ubuntu 24.04 LTS, x86-64 | `loco` and `sudoloco-pam` | Original sudo service and password path |
+
 | Area | Initial private test | Deferred |
 | --- | --- | --- |
-| Host | One documented Linux configuration, `loco`, PAM helper and local recovery | Privileged macOS install, desktop control and fingerprint helper |
+| Host | One terminal host, platform PAM integration and local recovery | Menu-bar app, desktop control and fingerprint helper |
 | Phone | One paired iPhone, installed web app, foreground review | Native iOS app, additional hosts and background push |
 | Authority | Host-confirmed pairing, passkey verification, manual decisions, expiry, disarm and revocation | Automatic approval, VM gates, credentials, Vault and Deadbolt |
-| Context | Host, user, command, process ancestry and decision history | Screenshots, Live Peek, Quick Shell, transfers and desktop alerts |
+| Context | Host, requester, PAM account, command, available process context and decision history | Screenshots, Live Peek, Quick Shell, transfers and desktop alerts |
 | Connectivity | Direct authenticated peer communication, existing transport | Required hosted accounts, Mesh execution and remote orchestration |
 
 The table describes the target. A check below stays open until the corresponding
@@ -26,7 +34,7 @@ behavior has been verified. Keep optional capabilities in development. Omit
 unneeded services from the alpha distribution, close their host entry points
 and remove the corresponding controls. A hidden button is insufficient.
 
-A decision describes **authentication**. Linux sudo policy still applies,
+A decision describes **authentication**. Local sudo policy still applies,
 cached credentials may avoid a prompt, and local authentication can still
 succeed after a remote refusal. The log records the decision. It does not
 establish that a command ran or identify which biometric sensor was used.
@@ -38,21 +46,72 @@ sudo usually authenticates the caller. **Requester** is `PAM_RUSER` and
 **PAM account** is `PAM_USER`. They can be identical. Neither field tells
 you which account will run a command. Compare both with the terminal.
 
-The helper reads the parent process's arguments from `/proc`, preserves
-argument boundaries and quotes empty or complex arguments as JSON strings.
-Treat this as observed context, never as a command to copy and execute.
-The helper sends up to five short process names for ancestry. These names may
-be incomplete or user-controlled. Directory and process names are advisory.
+The Linux helper reads the parent process's arguments from `/proc`. It
+sends up to five short process names for ancestry. On macOS the module
+reads the current sudo process's argument vector, without reading the
+environment, and reports only `sudo` in the process chain. It requires
+the requester and authentication account to match the configured owner.
+See [Apple's sudo PAM integration](https://github.com/apple-oss-distributions/sudo/blob/802f972bdc92b5d54dea338bfcc1ac7ad30d1ef6/sudo/plugins/sudoers/auth/pam.c#L216-L240).
+
+Both preserve argument boundaries and quote empty or complex arguments
+as JSON strings. Treat this display as observed context. Do not copy and
+execute it. Directory and process names can be incomplete or user-controlled.
 Only approve a request you recognize and initiated yourself.
 
 Only the `sudo` authentication phase is eligible. The alpha requires a
-parent process, two printable ASCII account names (up to 64 bytes each)
+process ID, two printable ASCII account names (up to 64 bytes each)
 and a printable ASCII command (up to 1,024 bytes after quoting). Missing,
-partial or unsupported context leaves authentication on Linux. Rejected
+partial or unsupported context leaves authentication local. Rejected
 input creates no phone request and no signed phone decision. The host and
 helper bound each socket message while reading and require a complete line.
 
 ## Opt-in host build
+
+### Apple silicon package
+
+Use a disposable Mac and an unprivileged account. The module check needs
+the Apple command line tools. It builds both variants, opens the alpha
+bundle in a test process and checks synthetic requests and replies over a
+socket pair. It never starts a live authentication session.
+
+```sh
+bash scripts/build-alpha-mac.sh --check-module
+```
+
+For the complete host check use a clean checkout with Python 3.11+ and
+Rust 1.101.0. Fetch the locked dependencies before going offline. The
+test sends the native fixture through the Rust socket handler and checks
+that an unpaired host refuses it. The live `sudo` service remains untouched.
+
+```sh
+cargo fetch --locked --target aarch64-apple-darwin
+bash scripts/build-alpha-mac.sh --test
+mkdir -p dist
+bash scripts/build-alpha-mac.sh dist/alpha-macos
+python3 scripts/check-alpha-host.py dist/alpha-macos --check-phone
+```
+
+The output is a terminal host and native PAM bundle. The package check
+verifies the arm64 Mach-O roles, local code signatures, fixed module
+socket and offline CLI controls. `--check-phone` also passes the QR
+payload to the same parser used on the iPhone. For two fresh release
+builds, run `bash scripts/check-alpha-rebuild.sh macos`. The macOS
+job uses frozen Cargo and Clang on a disposable runner. The deployment
+target is 14.0; only macOS 26 is in the initial acceptance matrix.
+
+Apple's linker adds an ad hoc signature. It establishes neither the
+publisher's identity nor whether system sudo can load the module. Verify
+the final signing and distribution requirements, live loading, local
+fallback and restoration independently before trials. Never use the
+development app's system installer or change platform protections.
+
+For the [proposed trial](ALPHA-TRIAL.md), the root host requires
+`/var/db/sudoloco-alpha` (`0700`) and its fixed `pam.sock` (`0600`).
+The module checks the directory, socket, root peer and a root-only
+`owner` file naming the enrolled local UID. Test both platforms with
+the same pairing rules, expiry, disarm and revocation checks below.
+
+### Linux package
 
 Development builds keep the existing features. For an isolated **Linux**
 test build, enable `alpha` on **both** the daemon and the PAM helper. These
@@ -68,7 +127,9 @@ target/alpha/debug/loco --help
 Only `loco` and `sudoloco-pam` belong in the Linux bundle. Do not use the
 full-product installer. No live PAM change is part of this check.
 
-- Use a clean host. The profile defaults to `/var/lib/sudoloco-alpha`,
+### Shared pairing rules
+
+- Use a clean host. On Linux the profile defaults to `/var/lib/sudoloco-alpha`,
   `/etc/sudoloco-alpha/env` and `/run/sudoloco-alpha/pam.sock`. Keep data,
   sockets, and browser storage separate from every other build. Never point a
   test at existing keys, a development state file or a real service socket.
@@ -102,9 +163,9 @@ full-product installer. No live PAM change is part of this check.
   The host can replay recent signed decisions to the same pairing. Verify
   reconnects and revocation on physical hardware before inviting testers.
 
-### Isolated host package
+### Isolated Linux package checks
 
-The first verification target is **Ubuntu 24.04 LTS, x86-64**, on a clean
+The Linux verification target is **Ubuntu 24.04 LTS, x86-64**, on a clean
 disposable VM. This is a test target. Hardware and recovery sign-off are
 still open. Start from a reviewed revision and record the commit, OS,
 `rustc -Vv`, `cargo -V`, Casket version and binary checksums. Use a regular
@@ -151,12 +212,14 @@ for the acceptance procedure and evidence to collect.
 ### Repeatable build check
 
 The [alpha build rehearsal](../.github/workflows/alpha-build.yml) runs
-on the release line and on pull requests that change the build scripts.
+on the release line and on pull requests that change host or phone
+sources, Cargo dependencies or the build scripts.
 It records the commit, Git tree, toolchain and SHA-256 file list for two
 fresh builds of each target. Compare both the tree and the manifest digest
 for the same target across runners. It retains no executables and publishes no release.
 
-Use separate clean, disposable x86-64 build runners. The Linux host check
+Use the Apple silicon commands above for the Mac. Use separate clean,
+disposable x86-64 build runners for Linux and the phone. The Linux host check
 uses Ubuntu 22.04 with unprivileged namespaces. The Ubuntu 24.04 hosted
 runner refused Casket's user mapping. The target for the login and recovery
 trial remains Ubuntu 24.04. The phone build runs on Ubuntu 24.04 and needs
@@ -221,7 +284,7 @@ ignores unrelated events. The service worker caches only the static app.
 Keep the phone app open: no background notification or wake is available.
 History covers recent signed decisions and may be incomplete.
 Forgetting the host on the phone clears local pairing.
-Revoke the phone on Linux separately, including after a lost phone.
+Revoke the phone on the host separately, including after a lost phone.
 
 ### Virtual WebAuthn check
 
@@ -247,8 +310,11 @@ intercepted HTTPS requests, a simulated Home Screen launch and a virtual
 authenticator. They exercise normal registration and a simulated
 attestation-only response. No daemon connection, real user credential,
 physical device, public TLS certificate or live camera is involved.
-Service workers are blocked in this browser fixture; the separate bundle
-check exercises the worker with simulated events.
+The passkey tests block service workers to isolate each new profile.
+A separate `--web` profile lets the app register its real worker. Chromium
+then goes offline and must reopen the compiled pairing screen from the
+worker cache without an existing host. This checks the shell only. Live
+requests and approvals require a connection to the paired host.
 
 On the Ubuntu runner, `python3 scripts/check-alpha-host.py --build-for-ci --scan`
 also routes the offline CLI's private QR PNG through a simulated camera.
@@ -292,14 +358,14 @@ secrets, credentials and identifying host details out of evidence.
 - [ ] **Trust:** verify full identity comparison, passkey enrollment, cancellation,
   approval, reply and denial. Test expiry, duplicate responses, disarm, revoked
   devices and reconnects. Never grant access because a response is missing.
-- [ ] **Recovery:** on a clean disposable host verify setup, password fallback
+- [ ] **Recovery:** on each disposable host verify setup, password fallback
   while offline, uninstall and restoration of the original configuration. Keep
   a separate recovery session open throughout.
 - [ ] **Hardware:** complete the [alpha trial](ALPHA-TRIAL.md) on
-  a physical iPhone and a Linux test host across separate networks. Check
+  a physical iPhone with each host across separate networks. Check
   host identity, command display, delivery of feedback and the signed decision
   record. Record simulator results separately. Verify push before enabling it.
-- [ ] **Distribution:** document the supported platform, exact artifacts,
+- [ ] **Distribution:** document the supported platforms, exact artifacts,
   reproducible build, rollback and known limitations. Inspect release files
   for private data. Stop rollout on any unexpected grant or lockout.
 
@@ -307,7 +373,8 @@ secrets, credentials and identifying host details out of evidence.
 
 1. **Interactive preview:** label the simulated phone and disposable Linux
    guest. Keep the existing forwarding exercise distinct from a live PAM test.
-2. **Private trial:** after the gates above, start with five volunteers. Observe
+2. **Private trial:** after the gates above, start with five volunteers across
+   both platforms. Observe
    installation, a harmless request, disarming and removal. Track where testers
    need help and whether anyone comes back.
 3. **Public alpha:** after reviewing trial evidence, publish a numbered GitHub
