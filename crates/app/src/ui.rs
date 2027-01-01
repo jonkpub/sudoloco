@@ -1502,8 +1502,8 @@ fn host_section_row(s: &App, host_id: &str, rows: &[&state::FeedRow], expanded: 
 // does not report the effective account of the eventual command here.
 fn pam_identities(r: &sudoloco_protocol::SudoRequestPayload, k: &rune_kit::Kit) -> El {
     col().key(format!("alpha-identities-{}", r.id)).gap(4.).w_full()
-        .child(text(format!("Requester: {}", r.ruser)).font(k.ty.mono).color(k.c.text_base).wrap())
-        .child(text(format!("PAM account: {}", r.user)).font(k.ty.mono).color(k.c.text_base).wrap())
+        .child(text(format!("Requester: {}", r.ruser)).font(k.ty.mono).color(k.c.text_base).wrap_anywhere())
+        .child(text(format!("PAM account: {}", r.user)).font(k.ty.mono).color(k.c.text_base).wrap_anywhere())
         .child(text("The PAM account is the user sudo authenticates.").font(k.ty.small)
             .color(k.c.text_muted).wrap())
 }
@@ -1528,6 +1528,8 @@ fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .center_y()
         .child(
             text(format!("Approval · {}", r.hostname))
+                .wrap_anywhere()
+                .shrink()
                 .font(k.ty.small_medium)
                 .color(k.c.warning.fg),
         )
@@ -1558,7 +1560,7 @@ fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
             text(r.command.clone())
                 .font(k.ty.mono)
                 .color(k.c.text_base)
-                .wrap()
+                .wrap_anywhere()
                 .key("command"),
         )
         .child(
@@ -1568,29 +1570,13 @@ fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
                 .child(icon(&ic::FOLDER, 11.0).color(k.c.icon_faint))
                 .child(if cfg!(feature = "alpha") {
                     let dir = if r.cwd.is_empty() { "Directory unavailable" } else { &r.cwd };
-                    text(dir.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.)
+                    text(dir.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().grow(1.).shrink()
                 } else {
                     text(r.cwd.clone()).font(k.ty.small).color(k.c.text_faint)
                 }),
         );
 
-    // Process ancestry chips
-    let mut chain = row().key("process-chain").w_full().wrap().gap(5.0).center_y();
-    let last = r.process_chain.len().saturating_sub(1);
-    for (i, proc) in r.process_chain.iter().enumerate() {
-        chain = chain.child(
-            el()
-                .px(8.0)
-                .py(3.0)
-                .radius(9.0)
-                .fill(k.c.layer_02)
-                .border(1.0, theme::c(theme::palette().hairline))
-                .child(text(proc.clone()).font(k.ty.small).color(k.c.text_muted)),
-        );
-        if i != last {
-            chain = chain.child(icon(&ic::CHEVRON_RIGHT, 9.0).color(k.c.icon_faint));
-        }
-    }
+    let chain = process_chain(&r.process_chain, k).key("process-chain");
 
     col()
         .key(format!("sudo-card-{}", r.id))
@@ -2481,12 +2467,13 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
         text(rec.request.command.clone())
             .font(k.ty.mono)
             .color(if approved { k.c.text_base } else { k.c.text_muted })
-            .wrap()
+            .wrap_anywhere()
+            .shrink()
             .grow(1.0),
     );
 
     let shot = if cfg!(feature = "alpha") {
-        row().child(text(rec.request.hostname.clone()).font(k.ty.small).color(k.c.text_muted).truncate())
+        row().shrink().child(text(rec.request.hostname.clone()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().shrink())
     } else if rec.request.screenshot_id.is_some() {
         row()
             .gap(4.0)
@@ -2547,7 +2534,7 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
             card = card
                 .child(pam_identities(&rec.request, k))
                 .child(text(rec.decision.reason.clone()).font(k.ty.small).color(k.c.text_base)
-                    .wrap().key(format!("alpha-reason-{seq}")))
+                    .wrap_anywhere().key(format!("alpha-reason-{seq}")))
                 .child(text("Records authentication only. The command may never have run.")
                     .font(k.ty.small).color(k.c.text_muted).wrap());
         } else {
@@ -2590,7 +2577,7 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
 }
 
 fn process_chain(chain: &[String], k: &rune_kit::Kit) -> El {
-    let mut row = row().w_full().gap(5.0).center_y();
+    let mut row = row().w_full().flex_wrap().gap(5.0).center_y();
     let last = chain.len().saturating_sub(1);
     for (i, proc) in chain.iter().enumerate() {
         row = row.child(
@@ -2599,7 +2586,9 @@ fn process_chain(chain: &[String], k: &rune_kit::Kit) -> El {
                 .py(3.0)
                 .radius(9.0)
                 .fill(k.c.layer_02)
-                .child(text(proc.clone()).font(k.ty.small).color(k.c.text_muted)),
+                .border(1.0, theme::c(theme::palette().hairline))
+                .shrink()
+                .child(text(proc.clone()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().shrink()),
         );
         if i != last {
             row = row.child(icon(&ic::CHEVRON_RIGHT, 9.0).color(k.c.icon_faint));

@@ -24,6 +24,17 @@ socket, real credentials or production data.
    local password path and rollback. Stop here until those exist. Never run
    the full-product installer as a shortcut.
 
+Check the narrow phone layout with synthetic data before installation:
+
+```sh
+cargo test --locked -p sudoloco-app --features alpha --lib ui::alpha::tests
+```
+
+These tests check long unbroken arguments, the countdown, account names,
+and expanded history. A new request must start at the top even when a tap
+is in progress. This is a simulated layout check. Keep the live tests below
+limited to the harmless `id` command.
+
 ## Installation proposals for review
 
 ### Ubuntu VM
