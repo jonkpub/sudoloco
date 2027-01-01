@@ -95,6 +95,7 @@ mod tests {
             hostname_override: None,
             disarmed: false,
         };
+        state.save(&cfg.state_path()).unwrap();
         crate::Ctx::new(&cfg, state).unwrap()
     }
 
