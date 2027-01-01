@@ -137,6 +137,10 @@ scripts/build-web.sh --alpha --opt
 node scripts/check-alpha-web.mjs dist/alpha-web
 ```
 
+The release profile enables Rust size optimization. `--opt` also runs
+Binaryen's `wasm-opt` if installed. Check the build log and record its
+version or the skipped pass when comparing builds.
+
 Use a dedicated, trusted HTTPS origin with no development app, old service
 worker or unrelated scripts. Anyone who can replace the app can change the
 review screen. Open that origin in Safari, add it to the Home Screen, then
@@ -152,6 +156,39 @@ Keep the phone app open: no background notification or wake is available.
 History covers recent signed decisions and may be incomplete.
 Forgetting the host on the phone clears local pairing.
 Revoke the phone on Linux separately, including after a lost phone.
+
+### Virtual WebAuthn check
+
+On a development machine with Node 24+, a current Chromium binary and the
+locked Rust dependencies, run the checks in a clean checkout. Set
+`CHROMIUM_PATH` to the local browser executable or use the full Chromium
+build installed for Playwright. The test dependency stays under
+`scripts/alpha-browser/`; it is excluded from both packages.
+
+```sh
+npm ci --prefix scripts/alpha-browser --ignore-scripts
+node scripts/alpha-browser/check.cjs --bridge
+node scripts/alpha-browser/check.cjs --host
+node scripts/alpha-browser/check.cjs --web
+```
+
+`--bridge` tests the browser code alone. `--host` checks two fresh Chromium
+assertions against the Rust verifier. `--web` requires the compiled alpha
+bundle. It pastes synthetic pairing JSON from a simulated clipboard, checks
+that the full host NodeID is visible and returns to setup without creating
+a passkey. It then exercises the bridge directly. The tests use
+intercepted HTTPS requests, a simulated Home Screen launch and a virtual
+authenticator. They exercise normal registration and a simulated
+attestation-only response. No daemon connection, real user credential,
+physical device, public TLS certificate or live camera is involved.
+Service workers are blocked in this browser fixture; the separate bundle
+check exercises the worker with simulated events.
+
+On the Ubuntu runner, `python3 scripts/check-alpha-host.py --build-for-ci --scan`
+also routes the offline CLI's private QR PNG through a simulated camera.
+The browser uses the shipped `jsQR` fallback, compares the decoded text
+with the CLI payload and checks that the track stops. The fixture never
+opens a physical camera or starts pairing.
 
 ## Decision history and privacy
 

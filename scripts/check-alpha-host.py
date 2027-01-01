@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inspect a trusted local alpha build and run unprivileged CLI checks in a temporary directory."""
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -83,7 +84,7 @@ def smoke(host, tmp):
     call("pair", deny=True)  # no interactive terminal in a package check
     call("toggle", "--forward", "true", deny=True)
     require(not (state / "state.json").exists(), "rejected operation wrote state")
-    qr = json.loads(call("qr", "--json"))
+    qr = json.loads(call("qr", "--json", "--png", str(tmp / "qr.png")))
     payload = json.loads(qr["qr_payload"])
     require(payload == qr["pairing_json"] and qr["pairing_url"] is None
             and payload["worker_url"] == "" and payload["profile"] == "sudo-alpha-1"
@@ -114,11 +115,23 @@ def check_phone_pairing(tmp, qr):
     print("The phone parser accepted the Linux CLI output and the QR payload.")
 
 
+def scan_cli_image(tmp, qr):
+    # Give the isolated browser the same image and payload as the parser
+    # test. Never use the operating system camera or a real pairing.
+    png = tmp / "qr.png"
+    require(stat.S_IMODE(png.stat().st_mode) == 0o600, "QR should be private")
+    fixture = {"expected": qr["qr_payload"], "png": base64.b64encode(png.read_bytes()).decode("ascii")}
+    subprocess.run(["node", "scripts/alpha-browser/check.cjs", "--scan"], cwd=ROOT,
+                   input=json.dumps(fixture).encode(), check=True, timeout=60)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("host", nargs="?", type=Path, help="trusted host directory from Casket")
     parser.add_argument("--build-for-ci", action="store_true", help="test the inner build without Casket")
+    parser.add_argument("--scan", action="store_true", help="use the virtual browser camera in CI")
     args = parser.parse_args()
+    if args.scan and not args.build_for_ci:
+        parser.error("--scan is confined to the CI fixture")
     if args.build_for_ci == bool(args.host):
         parser.error("choose either a trusted host directory or --build-for-ci")
     require(sys.platform == "linux" and platform.machine() == "x86_64", "requires Linux x86_64")
@@ -130,6 +143,8 @@ def main():
         qr = smoke(host, tmp)
         if args.build_for_ci:
             check_phone_pairing(tmp, qr)
+            if args.scan:
+                scan_cli_image(tmp, qr)
     print("Alpha host file list, helper socket, offline pairing and controls verified.")
 
 

@@ -417,6 +417,66 @@ mod tests {
     const RP_ID: &str = "sudoloco.example.workers.dev";
     const ORIGIN: &str = "https://sudoloco.example.workers.dev";
 
+    #[cfg(feature = "alpha")]
+    #[test]
+    #[ignore = "scripts/alpha-browser/check.cjs supplies disposable virtual authenticator outputs"]
+    fn alpha_verifies_browser_assertions() -> anyhow::Result<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Sample {
+            challenge: String,
+            public_key_b64: String,
+            credential_id: String,
+            proof: Proof,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Proof {
+            credential_id: String,
+            authenticator_data: String,
+            #[serde(rename = "clientDataJSON")]
+            client_data_json: String,
+            signature: String,
+        }
+        let file = std::env::var_os("SUDOLOCO_ALPHA_ASSERTIONS").expect("missing browser fixture");
+        let samples: [Sample; 2] = serde_json::from_slice(&std::fs::read(file)?)?;
+        for sample in samples {
+            let proof = sample.proof;
+            let msg = IrohMessage::ApproveWebAuthn {
+                request_id: "fixture".into(),
+                message: None,
+                credential_id: proof.credential_id,
+                authenticator_data_b64: proof.authenticator_data,
+                client_data_json_b64: proof.client_data_json,
+                signature_b64: proof.signature,
+            };
+            let (credential_id, auth, client, sig) = decode_assertion_fields(&msg)?;
+            let challenge = B64.decode(sample.challenge)?;
+            assert_eq!(challenge.len(), 32);
+            let key = parse_passkey_pubkey(&sample.public_key_b64)?;
+            let mut checks = AssertionChecks {
+                pubkey: &key,
+                rp_id: "phone.example.org",
+                expected_challenge: &challenge,
+                expected_origin: Some("https://phone.example.org"),
+                expected_cred_id: Some(&sample.credential_id),
+                credential_id,
+                authenticator_data: &auth,
+                client_data_json: &client,
+                signature: &sig,
+            };
+            verify_assertion(&checks)?;
+            // A valid assertion belongs only to this prompt and origin.
+            let another = [0u8; 32];
+            checks.expected_challenge = &another;
+            assert!(verify_assertion(&checks).is_err());
+            checks.expected_challenge = &challenge;
+            checks.expected_origin = Some("https://another.example.org");
+            assert!(verify_assertion(&checks).is_err());
+        }
+        Ok(())
+    }
+
     fn b64url_encode_nopad(bytes: &[u8]) -> String {
         let s = B64.encode(bytes);
         s.trim_end_matches('=')

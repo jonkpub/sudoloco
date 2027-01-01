@@ -22,8 +22,16 @@ jobs:
       - run: cargo test --locked -p sudoloco-agent --features deadbolt-plugin
       - name: Test direct-only Linux host and PAM helper
         run: cargo test --locked -p sudoloco-daemon -p sudoloco-pam --features alpha
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify virtual browser assertions with the alpha host
+        timeout-minutes: 5
+        run: |
+          npm ci --prefix scripts/alpha-browser --ignore-scripts --no-audit --no-fund
+          CHROMIUM_PATH="$(command -v google-chrome)" node scripts/alpha-browser/check.cjs --host
       - name: Check alpha Linux package and isolated CLI
-        run: python3 scripts/check-alpha-host.py --build-for-ci
+        run: CHROMIUM_PATH="$(command -v google-chrome)" python3 scripts/check-alpha-host.py --build-for-ci --scan
       - name: Exercise private Linux-PAM fallback and restoration
         run: python3 scripts/check-alpha-recovery.py
       - name: Test alpha host pairing and Rune controls
@@ -71,6 +79,11 @@ jobs:
         run: scripts/build-web.sh --alpha --opt
       - name: Verify alpha app, bridge and cache manifest
         run: node scripts/check-alpha-web.mjs dist/alpha-web
+      - name: Boot the optimized alpha app with a virtual browser authenticator
+        timeout-minutes: 4
+        run: |
+          npm ci --prefix scripts/alpha-browser --ignore-scripts --no-audit --no-fund
+          CHROMIUM_PATH="$(command -v google-chrome)" node scripts/alpha-browser/check.cjs --web
 
   bridge-and-script-tests:
     name: PWA bridge and script tests

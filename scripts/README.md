@@ -27,6 +27,7 @@ Entrypoints and test harnesses used to build, install, verify, package, and prev
 | `alpha-bridge.test.mjs` | Node 24+ synthetic WebAuthn, origin, profile isolation, and local forget checks. |
 | `check-alpha-recovery.py` | Runs a private Linux-PAM test with synthetic programs. `--files-only` checks the disposable backup and restoration on Unix. |
 | `check-alpha-host.py` | Inspects the isolated Linux package, then checks the offline CLI with fresh temporary state. Never runs the PAM helper. |
+| `alpha-browser/check.cjs` | Virtual Chromium registration and assertion tests. `--host` runs the Rust verifier, `--web` loads the optimized alpha app and `--bridge` runs just the browser fixture. The package check can supply an offline PNG to `--scan` on stdin. See [alpha checks](../docs/ALPHA.md). |
 | `check-alpha-web.mjs` | Validates a staged alpha WASM app, bridge surface, manifest and offline service worker. Pass the build directory as the sole argument. |
 | `notification-runtime.test.mjs` | Node 24+ tests for `crates/app/web/sw.js` push wake, persistent badge store, and scoped window focus. |
 | `push-frame.test.mjs` | Node 24+ test verifying RFC 8291 `aes128gcm` Web Push frame encryption/decryption. |
