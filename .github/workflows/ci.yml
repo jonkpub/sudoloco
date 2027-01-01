@@ -25,7 +25,27 @@ jobs:
       - name: Test alpha host pairing and Rune controls
         run: cargo test --locked -p sudoloco-app --features alpha
       - name: Render alpha pairing, request and history scenes
-        run: cargo run --locked -p sudoloco-app --features alpha --bin headless_preview -- --iphone setup feed audit
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${drivers[0]}"
+          export VK_DRIVER_FILES="${drivers[0]}"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          cargo run --locked -p sudoloco-app --features alpha --bin headless_preview -- --iphone install_pwa setup feed audit settings
+      - name: Save synthetic alpha screen previews for review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: alpha-rune-previews
+          path: |
+            target/preview/iphone-*/install_pwa.png
+            target/preview/iphone-*/setup.png
+            target/preview/iphone-*/feed.png
+            target/preview/iphone-*/audit.png
+            target/preview/iphone-*/settings.png
+          if-no-files-found: error
+          retention-days: 1
 
   wasm-pwa-build:
     name: PWA WASM build
