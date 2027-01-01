@@ -799,7 +799,7 @@ fn pair_sheet_body(s: &App, k: &rune_kit::Kit, deal: f32, bottom: f32, available
                     .key("pair-network-btn"),
             );
         } else if !mesh || s.toast.is_none() {
-            let hint = if cfg!(feature = "alpha") { "Run loco pair in a Linux terminal. Leave it open while you compare the fingerprint." }
+            let hint = if cfg!(feature = "alpha") { "Run loco pair in your Mac or Linux terminal. Keep it open to compare the fingerprint." }
                 else if mesh { "Use the invitation from your private pairing page." }
                 else { "Run loco qr on your computer.\nFor a system install, use sudo loco qr." };
             step = step.child(text(hint).font(k.ty.small).color(k.c.text_muted)

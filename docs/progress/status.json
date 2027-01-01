@@ -76,19 +76,27 @@
       "accept": "Obtain an independent review of the installation diff and rollback. Follow docs/ALPHA-TRIAL.md in a fresh VM with a separate recovery console. Verify real local authentication, offline fallback, disarm, removal and restoration."
     },
     {
+      "id": "alpha-macos",
+      "title": "0.2.0 alpha · Apple silicon request and local recovery",
+      "scope": "One disposable Apple silicon Mac · macOS 26 · one developer",
+      "state": "partial",
+      "evidence": "The unprivileged native module and socket-pair fixture passed on Apple silicon, including sanitizer checks. It covered owner and requester matching, argument boundaries, explicit approval, reply without approval, local refusal and malformed input. The local package fixture rejected an unexpected module, altered signature, unsafe modes and links. System sudo was untouched.",
+      "accept": "Verify both Mac release builds, the shared Rust host and offline phone pairing. Independently review signing, the sudo_local change and rollback on a disposable Mac. Verify loading under normal system protections, phone approval, local password and existing Touch ID fallback, disarm, revocation and complete restoration."
+    },
+    {
       "id": "alpha-phone",
       "title": "0.2.0 alpha · One foreground iPhone",
       "scope": "Dedicated HTTPS origin · paired Home Screen app · authenticated iroh",
       "state": "partial",
       "evidence": "The optimized app booted in Chromium and showed the complete test host identity. The shipped scanner decoded the CLI PNG from a simulated video track. The Rust verifier accepted virtual WebAuthn assertions and rejected a different origin or challenge. Synthetic Rune previews and the offline phone parser are separate from the hardware trial.",
-      "accept": "Pair a physical iPhone with the test VM across separate networks. Compare the full NodeID and fingerprint. Exercise camera and passkey prompts, approval, cancellation, reply, denial, expiry, disarm, reconnect, signed decisions and revocation. The development profile's hardware results do not cover this build."
+      "accept": "Pair a physical iPhone with each test host separately across separate networks. Compare the full NodeID and fingerprint. Exercise camera and passkey prompts, approval, cancellation, reply, denial, expiry, disarm, reconnect, signed decisions and revocation. The development profile's hardware results do not cover this build."
     },
     {
       "id": "alpha-distribution",
       "title": "0.2.0 alpha · Release review",
-      "scope": "Linux executables and foreground web bundle · release/0.2.0",
+      "scope": "Linux and Apple silicon hosts and one foreground web bundle · release/0.2.0",
       "state": "blocked",
-      "evidence": "The build rehearsal compares fresh release builds for each target and records file digests without publishing packages. The required physical trial, independent installation review and private testing are open.",
+      "evidence": "The build rehearsal compares fresh Linux, Mac and web release files. Mac linker signatures do not establish distribution trust. Verify the exact revision and manifests independently. Both real host trials, physical phone tests and private testing remain open.",
       "accept": "Match the Git tree and file digests across clean builds. Review the exact packages, instructions, privacy and recovery evidence. Complete five private trials and resolve unexpected grants, fallback failures or lockouts before tagging v0.2.0-alpha.1."
     },
     {
@@ -831,6 +839,18 @@
   ],
   "changes": [
     {
+      "id": "20270101-020737",
+      "at": "2027-01-01T02:07:37-08:00",
+      "title": "Target Apple silicon and Linux with one foreground phone app",
+      "note": "Added a terminal-only Apple silicon profile with a native PAM module and separate root-owned paths. The unprivileged module, simulated socket decisions, local sanitizer checks and release-script fixtures passed. The local Apple silicon release passed offline CLI pairing, the shared phone parser, virtual passkey and simulated camera checks. Both local builds matched. The compiled phone app reopened offline in Chromium. System loading, signing, recovery and physical approval still require independent trials on both hosts.",
+      "refs": [
+        "checks/alpha-macos",
+        "checks/alpha-linux",
+        "checks/alpha-phone",
+        "checks/alpha-distribution"
+      ]
+    },
+    {
       "id": "20270101-010511",
       "at": "2027-01-01T01:05:11-08:00",
       "title": "Check repeatability of Linux and phone release builds",
@@ -1204,5 +1224,5 @@
       ]
     }
   ],
-  "publishedAt": "2027-01-01T01:05:11-08:00"
+  "publishedAt": "2027-01-01T02:07:37-08:00"
 }

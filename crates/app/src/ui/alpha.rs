@@ -13,7 +13,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let label = if !installed {
         "Add to Home Screen"
     } else if !paired {
-        "Pair a Linux host"
+        "Pair a Mac or Linux host"
     } else if s.tab == Tab::Audit {
         "Decision history"
     } else if s.tab == Tab::Settings {
@@ -89,7 +89,7 @@ fn requests(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().key("alpha-inbox").w_full().gap(12.)
         .child(text(s.host.hostname.clone()).font(k.ty.mono).color(k.c.text_muted).wrap());
     let idle = if !s.link.is_direct() {
-        Some(("Waiting for the host", "Keep this app open. Use local authentication on Linux if the connection is unavailable."))
+        Some(("Waiting for the host", "Keep this app open. Use local authentication on the computer if it is offline."))
     } else if !s.remote_armed || s.view_only {
         Some(("Remote approval paused", "Use local authentication on the host."))
     } else if s.pending.is_empty() {
@@ -129,9 +129,9 @@ fn host(s: &App, k: &rune_kit::Kit) -> El {
         body = body.child(text(String::from_utf8_lossy(line).into_owned()).font(k.ty.mono).color(k.c.text_base));
     }
     body = body
-        .child(text("Run loco toggle --armed false on Linux to pause approval. Use loco revoke with the phone’s full NodeID to revoke access.")
+        .child(text("Run loco toggle --armed false on the host to pause approval. Use loco revoke with the phone’s full NodeID to revoke access.")
             .font(k.ty.small).color(k.c.text_muted).wrap())
-        .child(text("Forgetting the host removes the pairing from this app. It does not revoke access on Linux.")
+        .child(text("Forgetting the host removes the pairing from this app. It does not revoke host access.")
             .font(k.ty.small).color(k.c.text_muted).wrap())
         .child(Button::new("Forget this host").variant(ButtonVariant::Danger)
             .expanded(true).on_press(|_s: &mut App, _tx: &mut Tx| {

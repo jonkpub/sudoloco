@@ -16,7 +16,7 @@ use sudoloco_daemon::{Config, Ctx};
 
 #[derive(Debug, Parser)]
 #[command(name = "loco", version)]
-#[cfg_attr(feature = "alpha", command(about = "SudoLoco alpha: direct Linux sudo approvals"))]
+#[cfg_attr(feature = "alpha", command(about = "SudoLoco alpha: sudo approvals on macOS and Linux"))]
 #[cfg_attr(not(feature = "alpha"), command(about = "sudoloco host daemon: two-plane sudo approvals, notifications, audit"))]
 struct Cli {
     #[command(subcommand)]
@@ -142,6 +142,20 @@ async fn main() -> anyhow::Result<()> {
     let cfg = Config::from_env();
     #[cfg(feature = "alpha")]
     {
+        #[cfg(target_os = "macos")]
+        if sudoloco_daemon::current_uid() == 0 {
+            use std::os::unix::fs::MetadataExt;
+            anyhow::ensure!(
+                cfg.data_dir == std::path::Path::new(sudoloco_daemon::DEFAULT_DATA_DIR)
+                    && cfg.pam_socket == std::path::Path::new(sudoloco_daemon::DEFAULT_PAM_SOCKET),
+                "the macOS system alpha requires its fixed data directory and PAM socket"
+            );
+            let dir = std::fs::symlink_metadata(&cfg.data_dir)?;
+            anyhow::ensure!(
+                dir.is_dir() && dir.uid() == 0 && dir.mode() & 0o7777 == 0o700,
+                "the macOS alpha directory must be private to root (0700)"
+            );
+        }
         if matches!(&cli.command, Command::Serve | Command::Pair | Command::Qr { .. }) {
             sudoloco_daemon::alpha::origin(&cfg)?;
             anyhow::ensure!(

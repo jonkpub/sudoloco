@@ -147,6 +147,14 @@ async function reviewIdentity(page) {
   }));
 }
 
+async function waitForPairing(page) {
+  await page.waitForFunction(() => window.locoWasm && !document.querySelector('#status'));
+  await page.locator('canvas[data-rune-canvas]').first().waitFor({state: 'visible'});
+  await page.locator('[data-rune-a11y]').getByRole('button', {name: 'Pair via QR Code', exact: true})
+    .first().waitFor({state: 'attached'});
+  assert(await page.evaluate(() => window.locoBridge.pairedHosts() === '[]'));
+}
+
 async function probe(browser, files, fallback) {
   const context = await browser.newContext({viewport: {width: 393, height: 852},
     hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block'});
@@ -178,10 +186,7 @@ async function probe(browser, files, fallback) {
       return;
     }
     if (web) {
-      await page.waitForFunction(() => window.locoWasm && !document.querySelector('#status'));
-      await page.locator('canvas[data-rune-canvas]').first().waitFor({state: 'visible'});
-      await page.locator('[data-rune-a11y]').getByRole('button', {name: 'Pair via QR Code', exact: true}).first()
-        .waitFor({state: 'attached'});
+      await waitForPairing(page);
       if (!fallback) await reviewIdentity(page);
     }
     const challenge = randomBytes(32).toString('base64');
@@ -218,6 +223,44 @@ async function probe(browser, files, fallback) {
   }
 }
 
+// Use a fresh, unpaired profile. Let the compiled app register its real
+// worker, then take away the fixture origin before opening it again.
+async function offlineStart(browser, files) {
+  const context = await browser.newContext({
+    viewport: {width: 393, height: 852}, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'allow',
+  });
+  try {
+    let offline = false;
+    let unexpected = false;
+    await context.route('**/*', route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const file = files.get(url.pathname);
+      if (!offline && url.origin === origin && !url.search && req.method() === 'GET' && file) {
+        return route.fulfill({...file, headers: {'cache-control': 'no-store'}});
+      }
+      unexpected = true;
+      return route.abort();
+    });
+    await context.addInitScript(() => Object.defineProperty(navigator, 'standalone', {value: true}));
+    const page = await context.newPage();
+    page.setDefaultTimeout(60000);
+    page.on('pageerror', () => { unexpected = true; });
+    await page.goto(origin + '/');
+    await waitForPairing(page);
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+    offline = true;
+    await context.setOffline(true);
+    const navigation = await page.reload({waitUntil: 'domcontentloaded'});
+    assert(navigation?.fromServiceWorker(), 'offline navigation missed the alpha worker');
+    await waitForPairing(page);
+    assert(!unexpected, 'unexpected request or error during offline startup');
+    console.log('Offline startup: the compiled alpha returned to pairing from the worker cache.');
+  } finally {
+    await context.close();
+  }
+}
+
 function verifyOnHost(samples) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-assertion-'));
   try {
@@ -246,6 +289,7 @@ function verifyOnHost(samples) {
       console.log('Simulated camera: jsQR decoded the PNG and released the video track.');
       return;
     }
+    if (web) await offlineStart(browser, files);
     samples = [await probe(browser, files, false), await probe(browser, files, true)];
   } finally {
     await browser.close();

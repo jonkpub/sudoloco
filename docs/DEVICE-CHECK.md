@@ -1,7 +1,7 @@
 # Phone Acceptance Checklist
 
-This checklist covers the full development build. Track the Linux and foreground
-iPhone alpha separately in the [disposable-host trial](ALPHA-TRIAL.md).
+This checklist covers the full development build. Track the macOS, Linux and
+foreground iPhone alpha separately in the [disposable-host trial](ALPHA-TRIAL.md).
 
 > **Maturity: 🟡 In Progress — Physical Hardware Gate**
 > **1 of 14 checks fully verified**, **2 partially verified** (Pairing and Push), and **11 pending** on physical iOS hardware. Virtual-authenticator browser smoke tests do not satisfy this checklist.

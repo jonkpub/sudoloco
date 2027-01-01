@@ -207,6 +207,34 @@ mod tests {
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 0);
     }
 
+    #[cfg(all(feature = "alpha", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "scripts/build-alpha-mac.sh --test supplies the unprivileged module fixture"]
+    async fn alpha_accepts_the_mac_module_request() {
+        assert_eq!(crate::DEFAULT_PAM_SOCKET, "/var/db/sudoloco-alpha/pam.sock");
+        assert_eq!(crate::DEFAULT_DATA_DIR, "/var/db/sudoloco-alpha");
+        let file = std::env::var_os("SUDOLOCO_MAC_PAM_FIXTURE").expect("missing test request");
+        let frame = std::fs::read(file).unwrap();
+        let input: PamSocketRequest = serde_json::from_slice(&frame).unwrap();
+        assert!(input.alpha_reviewable());
+        assert_eq!(input.command, "/usr/bin/sudo -k /usr/bin/id -u");
+        assert_eq!(input.user, "fixture");
+        assert_eq!(input.ruser, input.user);
+        assert_eq!(input.process_chain, ["sudo"]);
+        let ctx = test_ctx("mac-bridge");
+        let (client, server) = UnixStream::pair().unwrap();
+        let mut client = BufReader::new(client);
+        client.get_mut().write_all(&frame).await.unwrap();
+        client.get_mut().shutdown().await.unwrap();
+        handle_pam_conn(ctx.clone(), server).await.unwrap();
+        let mut reply = String::new();
+        client.read_line(&mut reply).await.unwrap();
+        let result: PamSocketResponse = serde_json::from_str(&reply).unwrap();
+        assert!(!result.approved);
+        assert_eq!(result.reason, "no_passkey");
+        assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
+    }
+
     #[tokio::test]
     async fn pam_socket_has_mode_0600() {
         use std::os::unix::fs::PermissionsExt;

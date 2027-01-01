@@ -16,6 +16,9 @@ static NSString *item(pam_handle_t *p, int key) {
   return [NSString stringWithUTF8String:s] ?: @"";
 }
 
+#ifdef SUDOLOCO_ALPHA
+#import "pam_alpha.h"
+#else
 // KERN_PROCARGS2 also contains the environment. Read exactly argc arguments.
 static NSString *command(void) {
   int mib[] = {CTL_KERN, KERN_PROCARGS2, getpid()};
@@ -52,9 +55,17 @@ static NSString *command(void) {
   return [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
 }
 
-static BOOL request(int fd, NSDictionary *doc) {
+#endif
+
+static NSDictionary *exchangeFrame(int fd, NSDictionary *doc);
+
+static BOOL request(int fd, NSDictionary *doc, int flags) {
+#ifdef SUDOLOCO_ALPHA
+  struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = ALPHA_SOCKET};
+#else
   struct sockaddr_un addr = {.sun_family = AF_UNIX,
                              .sun_path = "/private/var/db/sudoloco/pam.sock"};
+#endif
   struct timeval limit = {65, 0};
   int one = 1;
   if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one)) ||
@@ -66,35 +77,62 @@ static BOOL request(int fd, NSDictionary *doc) {
   gid_t gid;
   if (getpeereid(fd, &uid, &gid) || uid != 0)
     return NO;
+  NSDictionary *reply = exchangeFrame(fd, doc);
+#ifdef SUDOLOCO_ALPHA
+  NSString *line = nil;
+  BOOL approved = alphaDecision(reply, &line);
+  if (!(flags & PAM_SILENT))
+    alphaNotice(line);
+  return approved;
+#else
+  return reply[@"approved"] == (__bridge id)kCFBooleanTrue;
+#endif
+}
+
+static NSDictionary *exchangeFrame(int fd, NSDictionary *doc) {
   NSMutableData *line =
       [[NSJSONSerialization dataWithJSONObject:doc options:0
                                          error:nil] mutableCopy];
   [line appendBytes:"\n" length:1];
   if (!line || line.length > 131072 ||
       write(fd, line.bytes, line.length) != (ssize_t)line.length)
-    return NO;
+    return nil;
   char buf[16384];
   size_t n = 0;
   while (n < sizeof(buf)) {
     ssize_t got = read(fd, buf + n, sizeof(buf) - n);
     if (got <= 0)
-      return NO;
+      return nil;
     n += got;
     if (buf[n - 1] == '\n') {
       id reply = [NSJSONSerialization
           JSONObjectWithData:[NSData dataWithBytes:buf length:n]
                      options:0
                        error:nil];
-      return [reply isKindOfClass:NSDictionary.class] &&
-             reply[@"approved"] == (__bridge id)kCFBooleanTrue;
+      return [reply isKindOfClass:NSDictionary.class] ? reply : nil;
     }
   }
-  return NO;
+  return nil;
 }
 
 int pam_sm_authenticate(pam_handle_t *p, int flags, int argc,
                         const char **argv) {
   @autoreleasepool {
+#ifdef SUDOLOCO_ALPHA
+    if (geteuid() != 0 || !p || ![item(p, PAM_SERVICE) isEqual:@"sudo"])
+      return PAM_IGNORE;
+    NSString *user = item(p, PAM_USER);
+    NSString *ruser = item(p, PAM_RUSER);
+    if (!alphaAccount(user, ruser))
+      return PAM_IGNORE;
+    struct passwd *pw = getpwnam(user.UTF8String);
+    if (!pw || !alphaOwner(pw->pw_uid))
+      return PAM_IGNORE;
+    NSString *cmd = alphaCommand(*_NSGetArgc(), (const char *const *)*_NSGetArgv());
+    NSDictionary *doc = alphaDocument(user, ruser, cmd, alphaDirectory(), getpid());
+    if (!doc)
+      return PAM_IGNORE;
+#else
     NSString *user = item(p, PAM_USER);
     struct passwd *pw = getpwnam(user.UTF8String);
     if (!pw || pw->pw_uid < 501 || ![item(p, PAM_SERVICE) isEqual:@"sudo"])
@@ -111,9 +149,15 @@ int pam_sm_authenticate(pam_handle_t *p, int flags, int argc,
     NSString *cmd = command();
     if (!cmd.length)
       return PAM_IGNORE;
+#endif
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
       return PAM_IGNORE;
+#ifdef SUDOLOCO_ALPHA
+    if (!(flags & PAM_SILENT))
+      alphaNotice(@"SudoLoco · Check the open app on your phone.");
+    BOOL approved = request(fd, doc, flags);
+#else
     BOOL approved = request(
         fd, @{
           @"user" : user,
@@ -123,7 +167,8 @@ int pam_sm_authenticate(pam_handle_t *p, int flags, int argc,
           @"cwd" : NSFileManager.defaultManager.currentDirectoryPath ?: @"",
           @"pid" : @(getpid()),
           @"process_chain" : @[ cmd ]
-        });
+        }, flags);
+#endif
     close(fd);
     return approved ? PAM_SUCCESS : PAM_IGNORE;
   }

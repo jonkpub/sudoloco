@@ -11,7 +11,7 @@ def finalize(root):
     html = index.read_text()
     if html.count('<html lang="en">') != 1:
         raise ValueError("could not mark the alpha shell")
-    summary = "Review Linux sudo requests on your phone. Approve with a passkey, reply or decline."
+    summary = "Review sudo requests from macOS or Linux on your phone. Approve with a passkey, reply or decline."
     html = html.replace('<html lang="en">', '<html lang="en" data-profile="alpha">')
     html = html.replace("<title>sudoloco</title>", "<title>SudoLoco Alpha</title>")
     html = html.replace('name="apple-mobile-web-app-title" content="sudoloco"',

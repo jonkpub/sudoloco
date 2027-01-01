@@ -6,7 +6,7 @@
 
 > **0.2.0 alpha:** Approve `sudo` requests from your phone. Review the
 > command on one paired iPhone, approve with a passkey, reply or decline.
-> [Build and test the Linux alpha](docs/ALPHA.md) in isolation. Hardware
+> [Test the macOS or Linux alpha](docs/ALPHA.md) in isolation. Hardware
 > and recovery checks are pending. The setup scripts below target the full
 > development build.
 
@@ -41,7 +41,7 @@
 
 ## Project Status & Roadmap
 
-For the initial Linux and iPhone test, see the [0.2.0 alpha scope and release gates](docs/ALPHA.md).
+For the initial macOS or Linux test with an iPhone, see the [0.2.0 alpha scope and release gates](docs/ALPHA.md).
 The table below covers the full development build, including deferred features.
 
 SudoLoco is an active pre-launch system (`0.2.0`). The core cryptographic and
@@ -52,7 +52,7 @@ multi-cloud mesh surfaces are labeled candidly below.
 | :---: | :--- | :---: | :--- |
 | 1 | **Biometric `sudo` Core, 3-Lane `iroh` P2P & `sudoloco-hub` E2EE Relay** | ✅ | Working end-to-end: hardcoded `0600` Linux PAM helper (`sudoloco-pam`), local WebAuthn ES256 verification, SHA-256 + Ed25519 audit chain, offline fail-fast, PsychoScript `ForbiddenAutoAllow` policy, and zero-knowledge Cloudflare `UserHubDO` + blind RFC 8291/8292 Web Push. |
 | 2 | **Phone Rune WASM PWA (`crates/app`)** | 🟡 | Installable PWA with pairing fingerprint comparison, QR scanning, Activity, Live Peek, Quick Shell, Vault and PRF App Lock. [Physical iOS sign-off](docs/DEVICE-CHECK.md) is pending. |
-| 3 | **Desktop Clients — macOS Menu-Bar App & Linux Omarchy Widget** | 🟡 | macOS user-mode `SudoLoco.app` popover + inline QR/permissions work locally (ad-hoc signed, zero macOS CI). The Linux widget needs verification under the installed service account. |
+| 3 | **Desktop Clients — macOS Menu-Bar App & Linux Omarchy Widget** | 🟡 | macOS user-mode `SudoLoco.app` popover + inline QR/permissions work locally (ad-hoc signed, no AppKit CI). The Linux widget needs verification under the installed service account. |
 | 4 | **Live Peek Remote Screen & Quick Shell PTY** | 🟡 | Working over `/sudoloco/stream/1` with visible-window secret-manager blocklists and double-gated opt-in remote input. Active 30s idle `agent.sock` disconnect bug and `ContextRequest` visible-window blocklist gap are tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md). |
 | 5 | **Experimental Mesh Coordinator, Unkernel Linux DOs & Native Blobs** | 🟡 | Proven feasibility previews: `workerd`-tested SHA-256 DAGs & passkey gates (`worker/mesh/`), 64 MiB no-network BusyBox guests in DOs (`worker/mesh/volumes/`), Oracle/Azure one-shot SHA-256 adapters (`scripts/mesh/`), and loopback 4 GiB `iroh-blobs` (`scripts/mesh/blob/`). Open P0 Mesh attestation bypass and non-CI gaps — do not expose as production compute. |
 | 6 | **macOS System PAM, Local Linux Fingerprint PAM & Native iOS App** | ❌ | `macos/pam_sudoloco.m` is unverified live (installer path/signing bugs); `crates/pam-helper/fingerprint.c` is an untested prototype missing its PAM config; `ios/` is a sample-data Rune UI preview harness with zero live `iroh`/WebAuthn/APNs. |

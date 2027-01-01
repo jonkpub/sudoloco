@@ -18,7 +18,10 @@ use thiserror::Error;
 pub const ALPHA_PROFILE: &str = "sudo-alpha-1";
 /// Maximum count in the alpha host replay window and on the phone.
 pub const ALPHA_HISTORY_RECORDS: usize = 32;
-/// Fixed local channel shared only by the reduced Linux helper and host.
+/// Keep alpha authorization separate from the full product and desktop profiles.
+#[cfg(target_os = "macos")]
+pub const ALPHA_PAM_SOCKET: &str = "/var/db/sudoloco-alpha/pam.sock";
+#[cfg(not(target_os = "macos"))]
 pub const ALPHA_PAM_SOCKET: &str = "/run/sudoloco-alpha/pam.sock";
 
 pub const IROH_ALPN_AUTH: &[u8] = b"/sudoloco/auth/1";

@@ -45,7 +45,9 @@ pub const DEFAULT_PAM_SOCKET: &str = sudoloco_protocol::ALPHA_PAM_SOCKET;
 #[cfg(not(feature = "alpha"))]
 pub const DEFAULT_PAM_SOCKET: &str = "/run/sudoloco/pam.sock";
 pub const DEFAULT_AGENT_SOCKET: &str = "/run/sudoloco/agent.sock";
-#[cfg(feature = "alpha")]
+#[cfg(all(feature = "alpha", target_os = "macos"))]
+pub const DEFAULT_DATA_DIR: &str = "/var/db/sudoloco-alpha";
+#[cfg(all(feature = "alpha", not(target_os = "macos")))]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco-alpha";
 #[cfg(not(feature = "alpha"))]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco";
@@ -137,6 +139,20 @@ impl Config {
 
 /// Read the machine hostname without pulling a crate for it.
 pub fn system_hostname() -> String {
+    #[cfg(all(feature = "alpha", target_os = "macos"))]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is writable for the length passed. Do not assume
+        // a successful call returned a NUL when the hostname was truncated.
+        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0
+            && let Some(end) = name.iter().position(|b| *b == 0)
+            && end > 0 && name[..end].iter().all(u8::is_ascii_graphic)
+        {
+            return String::from_utf8_lossy(&name[..end]).into_owned();
+        }
+        "mac".to_string()
+    }
+    #[cfg(not(all(feature = "alpha", target_os = "macos")))]
     std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_string())

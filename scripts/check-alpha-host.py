@@ -13,7 +13,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXPECTED = {"loco", "sudoloco-pam"}
+MAC = sys.platform == "darwin"
+EXPECTED = {"loco", "pam_sudoloco.so" if MAC else "sudoloco-pam"}
 RP = "phone.example.org"
 
 
@@ -48,11 +49,36 @@ def inspect(host):
                 "unsafe binary permissions")
         with path.open("rb") as f:
             header = f.read(64)
+            if MAC:
+                # Thin 64-bit little-endian Mach-O, CPU_TYPE_ARM64,
+                # MH_EXECUTE for the CLI and MH_BUNDLE for OpenPAM.
+                kind = 2 if name == "loco" else 8
+                require(len(header) == 64 and header[:8] == bytes.fromhex("cffaedfe0c000001")
+                        and int.from_bytes(header[12:16], "little") == kind,
+                        "expected a native Apple silicon executable and PAM bundle")
+                subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(path)], check=True)
+                # A custom Cargo cache can live outside HOME. Check both
+                # lexical and resolved paths before the CLI smoke test.
+                paths = [Path.home(), ROOT]
+                paths.extend(Path(os.environ[k]) for k in ("CARGO_HOME", "CARGO_TARGET_DIR")
+                             if os.environ.get(k))
+                data = path.read_bytes()
+                for raw in paths:
+                    for prefix in (raw.absolute(), raw.resolve()):
+                        require(prefix.parent == prefix or os.fsencode(prefix) + b"/" not in data,
+                                "unexpected macOS builder path")
+                continue
             # ELF64, little-endian, executable or PIE, EM_X86_64.
             require(len(header) == 64 and header[:7] == b"\x7fELF\x02\x01\x01"
                     and int.from_bytes(header[16:18], "little") in (2, 3)
                     and int.from_bytes(header[18:20], "little") == 62,
                     "expected an x86-64 Linux executable")
+    if MAC:
+        helper = (host / "pam_sudoloco.so").read_bytes()
+        require(b"/var/db/sudoloco-alpha/pam.sock" in helper
+                and b"/var/db/sudoloco/pam.sock" not in helper
+                and b"/run/sudoloco" not in helper, "unexpected module socket profile")
+        return
     helper = (host / "sudoloco-pam").read_bytes()
     require(b"/run/sudoloco-alpha/pam.sock" in helper and b"/run/sudoloco/pam.sock" not in helper,
             "unexpected helper socket profile")
@@ -109,10 +135,11 @@ def check_phone_pairing(tmp, qr):
     sample.write_text(json.dumps(qr))
     env = dict(os.environ, SUDOLOCO_ALPHA_QR_FIXTURE=str(sample))
     cmd = ["cargo", "test", "--locked", "-p", "sudoloco-app", "--features", "alpha",
-           "--lib", "state::tests::alpha_reads_the_linux_cli_pairing", "--", "--ignored", "--exact"]
+           "--lib", "state::tests::alpha_reads_the_host_cli_pairing", "--", "--ignored", "--exact"]
     result = subprocess.run(cmd, env=env, cwd=ROOT, stdout=subprocess.PIPE, check=True)
     require(b"1 passed;" in result.stdout, "the CLI pairing test did not run")
-    print("The phone parser accepted the Linux CLI output and the QR payload.")
+    system = "macOS" if MAC else "Linux"
+    print(f"The phone parser accepted the {system} CLI output and the QR payload.")
 
 
 def scan_cli_image(tmp, qr):
@@ -126,22 +153,27 @@ def scan_cli_image(tmp, qr):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host", nargs="?", type=Path, help="trusted host directory from Casket")
+    parser.add_argument("host", nargs="?", type=Path, help="trusted local host directory")
     parser.add_argument("--build-for-ci", action="store_true", help="test the inner build without Casket")
     parser.add_argument("--scan", action="store_true", help="use the virtual browser camera in CI")
+    parser.add_argument("--check-phone", action="store_true", help="check pairing with the Rust phone parser")
     args = parser.parse_args()
     if args.scan and not args.build_for_ci:
         parser.error("--scan is confined to the CI fixture")
     if args.build_for_ci == bool(args.host):
         parser.error("choose either a trusted host directory or --build-for-ci")
-    require(sys.platform == "linux" and platform.machine() == "x86_64", "requires Linux x86_64")
+    if args.check_phone and not args.host:
+        parser.error("--check-phone requires the trusted host directory")
+    require((MAC and platform.machine() == "arm64" and not args.build_for_ci)
+            or (sys.platform == "linux" and platform.machine() == "x86_64"),
+            "requires Apple silicon macOS or Linux x86_64; --build-for-ci requires Linux")
     require(os.geteuid() != 0, "run as a regular user")
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         host = build_for_ci(tmp) if args.build_for_ci else args.host.absolute()
         inspect(host)
         qr = smoke(host, tmp)
-        if args.build_for_ci:
+        if args.build_for_ci or args.check_phone:
             check_phone_pairing(tmp, qr)
             if args.scan:
                 scan_cli_image(tmp, qr)
