@@ -419,9 +419,23 @@ async fn daemon_already_serving(cfg: &Config) -> bool {
 }
 
 async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
-    // `pair` is the single memorable entrypoint: if the daemon is already
-    // serving, rotate/print a pairing code for it instead of trying to bind a
-    // second daemon. Without a live socket keep the foreground serve behavior.
+    // The alpha needs a foreground session for trusted confirmation. Full
+    // builds can also mint a new code for a daemon already serving.
+    #[cfg(feature = "alpha")]
+    {
+        use std::io::IsTerminal;
+        anyhow::ensure!(
+            !daemon_already_serving(&cfg).await,
+            "stop the running alpha host before starting a new foreground session"
+        );
+        if matches!(mode, Mode::Pair) {
+            anyhow::ensure!(
+                std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
+                "use loco pair directly in a foreground terminal"
+            );
+        }
+    }
+    #[cfg(not(feature = "alpha"))]
     if matches!(mode, Mode::Pair) && daemon_already_serving(&cfg).await {
         let info = sudoloco_daemon::generate_qr(&cfg, None)?;
         println!(
@@ -432,6 +446,13 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Keep the session lock until shutdown. Acquire filesystem locks on a
+    // blocking worker, without occupying the router or holding them over I/O.
+    #[cfg(feature = "alpha")]
+    let (_owner, transaction) = {
+        let config = cfg.clone();
+        tokio::task::spawn_blocking(move || sudoloco_daemon::alpha::lock_start(&config)).await??
+    };
     // ---- state ----
     let hostname = cfg
         .hostname_override
@@ -467,6 +488,8 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         let _ = token; // printed after the endpoint is up, with the live NodeID
     }
 
+    #[cfg(feature = "alpha")]
+    drop(transaction);
     let ctx = Ctx::new(&cfg, state)?;
 
     // ---- iroh direct plane ----
@@ -663,7 +686,7 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     println!("disarmed         : {}", state.disarmed);
     println!("audit_seq        : {}", state.audit_seq);
     println!("last_audit_hash  : {}", &state.last_audit_hash[..16.min(state.last_audit_hash.len())]);
-    println!("active_pairing   : {}", state.active_pairing_token.is_some());
+    println!("active_pairing   : {}", state.pairing_active());
     println!("worker_url       : {}", cfg.worker_url.clone().unwrap_or_else(|| "(none)".into()));
     println!("webauthn_rp_id   : {}", cfg.webauthn_rp_id);
     println!("paired peers     : {}", state.paired_peers.len());
@@ -716,7 +739,11 @@ fn toggle(
 async fn reset(cfg: &Config) -> anyhow::Result<()> {
     let path = cfg.state_path();
     #[cfg(feature = "alpha")]
-    anyhow::ensure!(!daemon_already_serving(cfg).await, "stop loco before resetting the alpha host");
+    let _locks = {
+        anyhow::ensure!(!daemon_already_serving(cfg).await, "stop loco before resetting the alpha host");
+        let config = cfg.clone();
+        tokio::task::spawn_blocking(move || sudoloco_daemon::alpha::lock_start(&config)).await??
+    };
     if path.exists() {
         std::fs::remove_file(&path)
             .with_context(|| format!("removing {}", path.display()))?;
@@ -758,10 +785,42 @@ mod tests {
         assert!(!daemon_already_serving(&cfg).await);
         let listener = tokio::net::UnixListener::bind(&cfg.pam_socket).unwrap();
         assert!(daemon_already_serving(&cfg).await);
+        #[cfg(feature = "alpha")]
+        {
+            assert!(run(cfg.clone(), Mode::Pair).await.is_err());
+            assert!(!cfg.state_path().exists());
+        }
         drop(listener);
         let _ = std::fs::remove_file(&cfg.pam_socket);
         assert!(!daemon_already_serving(&cfg).await);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
+    async fn alpha_startup_and_reset_cannot_overlap_a_running_session() -> anyhow::Result<()> {
+        let dir = std::env::temp_dir().join(format!("sl-owner-{}", rand::random::<u64>()));
+        let cfg = Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: None,
+            webauthn_rp_id: "phone.example.org".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let (owner, transaction) = sudoloco_daemon::alpha::lock_start(&cfg)?;
+        let state = State::load_or_init(&cfg.state_path(), "test")?;
+        drop(transaction);
+        assert!(sudoloco_daemon::alpha::lock_start(&cfg).is_err());
+        assert!(reset(&cfg).await.is_err());
+        let saved = State::load(&cfg.state_path())?;
+        assert_eq!(saved.host_id, state.host_id);
+        drop(owner);
+        let session = sudoloco_daemon::alpha::lock_start(&cfg)?;
+        drop(session);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[cfg(feature = "alpha")]

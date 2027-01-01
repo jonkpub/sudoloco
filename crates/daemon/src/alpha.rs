@@ -57,6 +57,19 @@ pub fn check_enrollment(state: &State) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Serialize startup and reset with each other, including the interval before
+/// a daemon has bound its sockets. The process keeps the first file open.
+/// The second guards only the short state transaction, like CLI toggles.
+pub fn lock_start(cfg: &Config) -> anyhow::Result<(std::fs::File, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = cfg.state_path();
+    let state = crate::state_lock(&path)?;
+    let owner = std::fs::OpenOptions::new().create(true).append(true).mode(0o600)
+        .open(path.with_file_name("daemon.lock"))?;
+    owner.try_lock().map_err(|_| anyhow::anyhow!("alpha host session already in use"))?;
+    Ok((owner, state))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

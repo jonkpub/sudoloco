@@ -785,6 +785,15 @@ enum ReplySink<'a> {
 }
 
 impl ReplySink<'_> {
+    #[cfg(feature = "alpha")]
+    async fn abandoned(&mut self) {
+        match self {
+            ReplySink::Stream(stream) => { let _ = stream.stopped().await; }
+            #[cfg(test)]
+            ReplySink::Buffer(_) => std::future::pending::<()>().await,
+        }
+    }
+
     async fn send(&mut self, msg: &IrohMessage) -> anyhow::Result<()> {
         match self {
             ReplySink::Stream(s) => write_msg(s, msg).await,
@@ -938,25 +947,47 @@ async fn handle_lane_message(
                 warn!(?lane, peer = %peer_hex, "pairing rejected outside auth lane");
                 return Ok(());
             }
-            match complete_pairing(
-                ctx,
-                peer_hex,
+            let host = ctx.clone();
+            let peer = peer_hex.to_owned();
+            #[cfg(feature = "alpha")]
+            let (prompt, waiting) = tokio::sync::oneshot::channel::<()>();
+            let confirm = move || complete_pairing(
+                &host,
+                &peer,
                 pairing_token,
                 device_name,
                 peer_node_id,
                 webauthn_cred_id,
                 webauthn_pubkey_b64,
-                |candidate| match crate::pairing::confirm_pairing_on_tty(candidate) {
-                    Ok(confirmed) => confirmed,
-                    Err(e) => {
-                        warn!(
-                            peer = %peer_hex,
-                            "pairing denied because trusted host confirmation was unavailable: {e:#}"
-                        );
-                        false
+                |candidate| {
+                    #[cfg(feature = "alpha")]
+                    let result = crate::pairing::confirm_while_waiting(candidate, || !prompt.is_closed());
+                    #[cfg(not(feature = "alpha"))]
+                    let result = crate::pairing::confirm_pairing_on_tty(candidate);
+                    match result {
+                        Ok(confirmed) => confirmed,
+                        Err(e) => {
+                            warn!(peer = %peer, "pairing confirmation unavailable: {e:#}");
+                            false
+                        }
                     }
                 },
-            ) {
+            );
+            // Terminal confirmation can take human time. Never block the
+            // async router, and stop a pending alpha prompt on disconnect.
+            #[cfg(feature = "alpha")]
+            let ack = {
+                let result = tokio::select! {
+                    biased;
+                    _ = sink.abandoned() => return Ok(()),
+                    result = tokio::task::spawn_blocking(confirm) => result?,
+                };
+                drop(waiting);
+                result
+            };
+            #[cfg(not(feature = "alpha"))]
+            let ack = tokio::task::spawn_blocking(confirm).await?;
+            match ack {
                 Some(ack) => sink.send(&ack).await,
                 None => {
                     warn!("pairing rejected for {peer_hex}");
@@ -1873,6 +1904,29 @@ mod tests {
         .is_none());
         assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
 
+        // Expiry while the owner compares fingerprints invalidates this
+        // attempt even after the initial lookup passed.
+        #[cfg(feature = "alpha")]
+        {
+            let before = std::fs::read(&path).unwrap();
+            let called = std::cell::Cell::new(false);
+            let ack = complete_pairing(
+                &ctx, &peer_hex, token.clone(), "phone".into(), peer_hex.clone(),
+                Some("cred-9".into()), Some(public_key_b64.clone()), |_| {
+                    called.set(true);
+                    let _lock = crate::state_lock(&path).unwrap();
+                    let mut disk = State::load(&path).unwrap();
+                    disk.pairing_expires_at = 0;
+                    disk.save(&path).unwrap();
+                    true
+                },
+            );
+            assert!(called.get() && ack.is_none());
+            assert!(ctx.state.lock().unwrap().paired_peers.is_empty());
+            let _lock = crate::state_lock(&path).unwrap();
+            let saved: State = serde_json::from_slice(&before).unwrap();
+            saved.save(&path).unwrap();
+        }
         // Exact host confirmation -> PairAck carries host identity + E2EE key.
         let ack = complete_pairing(
             &ctx,

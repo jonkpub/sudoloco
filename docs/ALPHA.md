@@ -55,9 +55,19 @@ full-product installer. No live PAM change is part of this check.
   phone app at `https://<hostname>` (default port). Leave
   `SUDOLOCO_WORKER_URL` unset. The host pins that origin even without a
   Worker. iroh still uses its configured discovery and relay infrastructure.
-- Run `loco pair` in a foreground terminal. Compare the full fingerprint on
-  both devices. Background GUI confirmation and enrollment of a second phone
-  are disabled. Revoke the old phone before enrolling another.
+- Stop any existing alpha daemon before starting `loco pair` in a foreground
+  terminal. Keep the session open. An alpha QR is private, single-use, and
+  expires five minutes after issue. A new QR invalidates the previous one.
+  `loco qr` alone does not start the host or give a service a terminal. If
+  saving a QR, use a new file in a private directory. Never share it, send
+  it to the log or include it in a screenshot.
+- Compare the full host NodeID before creating a passkey. Compare the entire
+  fingerprint on both devices, then type all 64 lowercase hex characters
+  at the terminal and press Enter within 50 seconds. A mismatch, timeout or
+  missing terminal stops enrollment. There is no background GUI confirmation.
+- If the phone stops waiting after sending the enrollment, check `loco status`
+  on the host. A lost acknowledgement can leave a confirmed phone paired.
+  Revoke the old phone before trying a new pairing, even on the same device.
 - Only the auth protocol is registered. The allowlist covers pairing, status,
   liveness, decisions and requests for activity. It rejects delivery changes,
   screenshots, transfers, shell, stream and credential operations even from a
