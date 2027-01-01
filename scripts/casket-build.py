@@ -58,6 +58,15 @@ def run(stage, inputs, command, target):
         env['PATH'] = toolchain + '/bin:' + env['PATH']
         for name in ['registry','git']:
             env[name.upper()] = read(name, cache/name)
+        if args.alpha:
+            # Ubuntu's cc can point into /etc/alternatives. Resolve on the
+            # host and use only binaries already visible in the /usr input.
+            for key, tool in [('CC', 'cc'), ('CXX', 'c++')]:
+                binary = (Path('/usr/bin') / tool).resolve(strict=True)
+                if not binary.is_relative_to('/usr') or not os.access(binary, os.X_OK):
+                    sys.exit('Expected a compiler under /usr for the alpha build')
+                env[key] = str(binary)
+            env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'] = env['CC']
         env['ALPHA'] = '1' if args.alpha else '0'
         env['PROFILE'] = os.getenv('PROFILE','release')
         env['DEADBOLT'] = os.getenv('DEADBOLT', '1' if sys.platform == 'darwin' else '0')
