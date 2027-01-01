@@ -288,32 +288,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn fixture_catalog_and_field_are_separate() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("loco-fixture-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let bin = dir.join("deadbolt");
-        let script=r#"#!/bin/sh
-if [ "$1" = mcp ]; then
-    read -r frame
-    case "$frame" in
-      *deadbolt_status*) body='{"state":"unlocked"}';;
-      *deadbolt_list_vaults*) body='{"vaults":[{"id":"VAULT_ID","name":"Personal","member":true,"default":true}]}';;
-      *deadbolt_list_items*) body='{"items":[{"id":"ITEM_ID","title":"Test","kind":"login","favorite":true,"tags":[],"password":"discard-me"}],"truncated":true}';;
-      *deadbolt_health_summary*) body='{"counts":{"weak":1,"risk_items":1,"reused":0},"items":["discard-me"]}';;
-      *) exit 1;;
-    esac
-    printf '{"id":1,"result":{"structuredContent":%s}}\n' "$body"
-elif [ "$1 $2 $3 $4 $5 $6" = "--vault VAULT_ID get ITEM_ID --field username" ]; then
-    echo fixture-user
-elif [ "$1 $2 $3 $4" = "--vault VAULT_ID code ITEM_ID" ]; then
-    echo 123456
-else
-    exit 1
-fi
-"#.replace("VAULT_ID",&"a".repeat(64)).replace("ITEM_ID",&"b".repeat(32));
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let bin = bin.to_str().unwrap();
+        // Run a checked-in fixture. Writing an executable immediately before
+        // spawning it can race concurrent child processes on Linux.
+        let bin = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/deadbolt.sh");
+
         let result = run(bin, "catalog", "{}").await.unwrap();
         assert!(result["items"][0]["favorite"] == true && result["truncated"] == true);
         assert!(!result.to_string().contains("discard-me"));
@@ -323,8 +301,6 @@ fi
             let value = run(bin, "field", &request.to_string()).await.unwrap();
             assert!(value["stdout"].as_str().unwrap().trim() == expected);
         }
-        std::fs::remove_file(bin).unwrap();
-        std::fs::remove_dir(dir).unwrap();
     }
 
     // Explicit opt-in only. Soft-delete exactly the test login by full ID even
