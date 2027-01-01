@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20270101-002324",
+      "at": "2027-01-01T00:23:24-08:00",
+      "title": "Exercise the alpha passkey exchange with a virtual browser authenticator",
+      "note": "Tested normal and attestation-only Chromium registration and assertion locally. Added Linux CI checks for signature verification through the Rust host and for loading the optimized alpha app in a simulated Home Screen context. This does not establish physical iPhone behavior, network delivery or local recovery.",
+      "refs": [
+        "checks/phone",
+        "checks/device-auth",
+        "checks/headless"
+      ]
+    },
+    {
       "id": "20270101-000712",
       "at": "2027-01-01T00:07:12-08:00",
       "title": "Check the isolated Linux package, QR compatibility and recovery fixtures",
@@ -1147,5 +1158,5 @@
       ]
     }
   ],
-  "publishedAt": "2027-01-01T00:07:12-08:00"
+  "publishedAt": "2027-01-01T00:23:24-08:00"
 }
