@@ -161,7 +161,7 @@ impl VaultSessions {
         inner.writes.remove(&key);
     }
 
-    #[cfg(not(feature = "alpha"))]
+    #[cfg(any(test, not(feature = "alpha")))]
     pub(crate) fn grant_changed(&self, peer_hex: &str) {
         self.lock(peer_hex);
         // The host deadline may already be gone while another open page
