@@ -19,6 +19,8 @@
 
 #[cfg(all(target_arch = "wasm32", site_preview))]
 mod showcase;
+#[cfg(all(feature = "alpha", any(site_preview, feature = "design-lab")))]
+compile_error!("the alpha app must be built separately from previews and design-lab");
 pub mod state;
 pub mod theme;
 mod tasks;
@@ -32,6 +34,11 @@ pub mod net_wasm;
 
 pub use state::{App, SCENES};
 
+#[cfg(feature = "alpha")]
+pub use ui::alpha::view as profile_view;
+#[cfg(not(feature = "alpha"))]
+pub use ui::view as profile_view;
+
 pub fn spec() -> rune::AppSpec<App> {
     rune::AppSpec {
         #[cfg(not(target_arch = "wasm32"))]
@@ -39,7 +46,7 @@ pub fn spec() -> rune::AppSpec<App> {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         poll: Some(state::App::poll),
-        ..rune::AppSpec::new("sudoloco", (390.0, 844.0), App::default, ui::view)
+        ..rune::AppSpec::new("sudoloco", (390.0, 844.0), App::default, profile_view)
     }
 }
 

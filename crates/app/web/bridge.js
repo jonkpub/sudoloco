@@ -60,7 +60,8 @@
   };
 
   // Per-origin browser identity. Never persist the QR bearer token.
-  const PROFILE = 'sudoloco.devices.v1';
+  const alpha = globalThis.document?.documentElement?.dataset?.profile === 'alpha';
+  const PROFILE = alpha ? 'sudoloco.alpha.devices.v1' : 'sudoloco.devices.v1';
   const appearance = () => localStorage.getItem('sl.appearance') || 'system';
   const darkMode = () => appearance() === 'dark' ||
     (appearance() === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -268,7 +269,15 @@
     return `https://sudoloco-rainroom.${preview[1]}.workers.dev/`;
   }
   function startProtected(launch) {
-    const website = developmentWebsite(location, navigator,
+    if (alpha) {
+      // Never route invitation fragments to enrollment or another website.
+      if (location.hash) history.replaceState(null, '', location.pathname);
+      if (location.protocol !== 'https:' || location.port || window.top !== window) {
+        document.getElementById('status').textContent = 'Open this app over HTTPS on its own host.';
+        return;
+      }
+    }
+    const website = !alpha && developmentWebsite(location, navigator,
       navigator.standalone || matchMedia('(display-mode: standalone)').matches);
     if (website) { location.replace(website); return; }
     paintShell();
@@ -315,7 +324,9 @@
       const lock = lockEnabled()
         ? (others.length ? ' Keep your App Lock passkey for the other profiles.' : ' This also turns off App Lock.')
         : '';
-      if (!confirm('Forget ' + active.name + ' on this phone? This deletes its local pairing and draft. You will need to pair again. Host access, notification subscriptions and stored passkeys are unchanged.' + lock)) return;
+      if (alpha) {
+        if (!confirm('Forget ' + active.name + ' on this phone? Revoke the phone with loco revoke on the host. The stored passkey will remain.')) return;
+      } else if (!confirm('Forget ' + active.name + ' on this phone? This deletes its local pairing and draft. You will need to pair again. Host access, notification subscriptions and stored passkeys are unchanged.' + lock)) return;
       if (before !== stored() || profiles()[0]?.node !== node) throw new Error('Profile changed');
       // An encrypted record must always hold at least one profile. Rotate the
       // IV and keep the existing lock key for every remaining device.
@@ -325,6 +336,7 @@
       alert('Could not forget this computer. Unlock the current profile and try again.');
       return;
     }
+    if (alpha) { shut(); return; }
     try { sessionStorage.removeItem('sl.policy.' + node); } catch {}
     try {
       const key = 'sl.feed.marks.v1';
@@ -336,6 +348,8 @@
     shut();
   }
   async function rememberHost(node, name, seed, credential, rp, auditKey) {
+    checkAlphaOrigin(rp);
+    if (alpha && profiles().length) throw new Error('A host is already paired');
     const hosts = profiles().filter(h => h.node !== node);
     return saveProfiles([{node, name, seed, credential, rp, auditKey}, ...hosts]);
   }
@@ -344,9 +358,15 @@
     if (!host) throw new Error('Pair this device first');
     return host.seed;
   }
+  function checkAlphaOrigin(rp) {
+    if (alpha && (location.origin !== 'https://' + rp || !isStandalonePwa())) {
+      throw new Error('Open the Home Screen app on the exact host configured in SUDOLOCO_RP_ID.');
+    }
+  }
   async function webauthnAssert(challengeB64, node) {
     const host = profiles().find(h => h.node === node);
     if (!host) throw new Error('Pair this device first');
+    checkAlphaOrigin(host.rp);
     return assertCredential(challengeB64, host.rp, host.credential);
   }
   let releasePrompt;
@@ -892,6 +912,8 @@
 
   async function enrollPasskey(rpId) {
     const host = rpId;
+    checkAlphaOrigin(host);
+    if (alpha && profiles().length) throw new Error('Forget the paired host before pairing again.');
     if (host !== location.hostname && !location.hostname.endsWith('.' + host)) {
       throw new Error('The host RP ID must match the PWA domain');
     }
@@ -1318,7 +1340,7 @@
       if (!document.hidden) noteReviewActivity();
     });
   }
-  const meshEntry = () => typeof document !== 'undefined' && typeof document.querySelector === 'function' &&
+  const meshEntry = () => !alpha && typeof document !== 'undefined' && typeof document.querySelector === 'function' &&
     typeof window !== 'undefined' && typeof location !== 'undefined' &&
     !!document.querySelector('meta[name="sudoloco-mesh"]') &&
     window.isSecureContext && window.top === window && location.pathname.startsWith('/app/');
@@ -1495,7 +1517,7 @@
     return JSON.stringify(result);
   }
 
-  globalThis.locoBridge = {
+  const bridge = {
     startSignaling, stopSignaling, signalingStatus: () => signalingStatus,
     reviewTasks, forgetReview,
     reviewHistory: reviewWorkflowHistory,
@@ -1619,4 +1641,21 @@
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     nowSecs: () => Date.now() / 1000,
   };
+
+  // The alpha app shares the WebKit/WebAuthn implementation. Publish only
+  // operations needed by the single-host, foreground Rust client.
+  if (alpha) {
+    const allowed = [
+      'startProtected', 'selectionTick', 'appearance', 'darkMode',
+      'isStandalonePwa', 'readPairClipboard', 'scanQrCode',
+      'pairedHosts', 'rememberHost', 'activateHost', 'forgetHost',
+      'deviceSeed', 'auditKey', 'enrollPasskey', 'webauthnAssert',
+      'sleep', 'nowSecs',
+    ];
+    globalThis.locoBridge = Object.freeze(Object.fromEntries(
+      allowed.map(key => [key, bridge[key]]),
+    ));
+  } else {
+    globalThis.locoBridge = bridge;
+  }
 })();
