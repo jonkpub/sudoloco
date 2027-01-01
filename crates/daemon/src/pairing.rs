@@ -774,9 +774,11 @@ mod tests {
         let fp = c.fingerprint.clone();
         let t = std::thread::spawn(move || {
             for _ in 0..100 {
-                if dd.join("pending_pair.json").exists() {
-                    let raw = std::fs::read_to_string(dd.join("pending_pair.json")).unwrap();
-                    if raw.contains(&fp) {
+                // The daemon unlinks the stale request and creates a fresh
+                // file under its lock. A missing file or a partially written
+                // request is normal until the expected fingerprint appears.
+                match std::fs::read_to_string(dd.join("pending_pair.json")) {
+                    Ok(raw) if raw.contains(&fp) => {
                         std::fs::write(
                             dd.join("pending_pair_decision.json"),
                             format!(r#"{{"fingerprint":"{fp}","approved":true}}"#),
@@ -784,6 +786,9 @@ mod tests {
                         .unwrap();
                         return;
                     }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => panic!("reading the pending test request: {error}"),
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
