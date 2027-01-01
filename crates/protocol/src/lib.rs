@@ -16,6 +16,8 @@ use thiserror::Error;
 
 /// Pairing hint to avoid mixing test profiles. Authorization is enforced by the host.
 pub const ALPHA_PROFILE: &str = "sudo-alpha-1";
+/// Maximum count in the alpha host replay window and on the phone.
+pub const ALPHA_HISTORY_RECORDS: usize = 32;
 /// Fixed local channel shared only by the reduced Linux helper and host.
 pub const ALPHA_PAM_SOCKET: &str = "/run/sudoloco-alpha/pam.sock";
 

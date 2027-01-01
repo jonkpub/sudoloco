@@ -63,10 +63,13 @@ full-product installer. No live PAM change is part of this check.
   screenshots, transfers, shell, stream and credential operations even from a
   paired client. The local admin socket only revokes. No desktop agent,
   secrets broker, policy evaluation or fingerprint helper starts.
-- Use `loco toggle --armed false` to pause remote approval. Use
+- Use `loco toggle --armed false` to pause remote approval. Re-arming with
+  `loco toggle --armed true` requires a fresh request. The host tracks each
+  pause even when the two commands occur between status checks. Pausing
+  with pending requests disconnects the phone to clear its prompts. Use
   `loco status` and `loco revoke <full-node-id>` with the running daemon.
-  A direct-only phone receives live signed decisions; durable history after
-  reconnect and the physical-device drill still need verification.
+  The host can replay recent signed decisions to the same pairing. Verify
+  reconnects and revocation on physical hardware before inviting testers.
 
 ## Foreground iPhone build
 
@@ -91,9 +94,33 @@ single pairing. The alpha marker in the QR prevents profile mix-ups; the
 host enforces permissions independently. The client uses the auth lane and
 ignores unrelated events. The service worker caches only the static app.
 Keep the phone app open: no background notification or wake is available.
-History covers signed decisions received by the app; it can contain gaps
-across disconnects. Forgetting the host on the phone clears local pairing.
+History covers recent signed decisions and may be incomplete.
+Forgetting the host on the phone clears local pairing.
 Revoke the phone on Linux separately, including after a lost phone.
+
+## Decision history and privacy
+
+The alpha host keeps a contiguous window of signed decisions **in memory**:
+up to 32 records and 512 KiB of serialized records, whichever limit comes
+first. A new pairing, revocation or daemon restart clears that window.
+The durable state file retains the sequence, last hash and pause count.
+This feature does not write commands, reply text or records to disk. Running
+commands may still leave traces in shell, system and sudo logs.
+
+On connection or when opening **History**, the phone asks the paired host
+for that window over the authenticated channel. It verifies the full response
+against the pinned signing key before displaying it. A missed live decision
+can be recovered while it remains in the window. A gap between verified
+windows, including a pause or an eviction, means earlier decisions may be
+missing. History cannot reopen a prompt or grant access. The phone keeps
+already verified records in the current view
+until the app closes or they are replaced. Host revocation cannot erase
+information already delivered to a phone.
+
+Only use harmless commands and synthetic data for the trial. The phone can
+see the command, working directory, process context and any feedback. Do not
+put secrets in a command or in a message. Requests made while the host is
+disarmed do not enter the phone's replay window.
 
 ## Evidence required before inviting testers
 

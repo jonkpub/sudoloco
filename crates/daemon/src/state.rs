@@ -70,6 +70,9 @@ pub struct State {
     pub audit_seq: u64,
     #[serde(default = "default_last_audit_hash")]
     pub last_audit_hash: String,
+    #[cfg(feature = "alpha")]
+    #[serde(skip)]
+    pub(crate) history: crate::alpha::history::History,
     #[serde(default)]
     pub rules: NotificationRules,
     /// Highest host-signed rules version accepted from the Worker relay.
@@ -79,6 +82,10 @@ pub struct State {
     pub active_pairing_token: Option<String>,
     #[serde(default)]
     pub disarmed: bool,
+    /// Counts CLI pauses even if the daemon only observes the subsequent rearm.
+    #[cfg(feature = "alpha")]
+    #[serde(default)]
+    pub(crate) pause_count: u64,
 }
 
 fn default_last_audit_hash() -> String {
@@ -109,10 +116,14 @@ impl State {
             paired_peers: Vec::new(),
             audit_seq: 0,
             last_audit_hash: GENESIS_HASH.to_string(),
+            #[cfg(feature = "alpha")]
+            history: Default::default(),
             rules: initial_rules(),
             rules_version: 0,
             active_pairing_token: None,
             disarmed: false,
+            #[cfg(feature = "alpha")]
+            pause_count: 0,
         })
     }
 
@@ -222,13 +233,18 @@ impl State {
         };
         self.paired_peers.retain(|p| p.peer_node_id != normalized.peer_node_id);
         self.paired_peers.push(normalized);
+        #[cfg(feature = "alpha")]
+        { self.history = Default::default(); }
     }
 
     pub fn remove_peer(&mut self, node_id_hex: &str) -> bool {
         let needle = node_id_hex.trim().to_ascii_lowercase();
         let before = self.paired_peers.len();
         self.paired_peers.retain(|p| p.peer_node_id != needle);
-        before != self.paired_peers.len()
+        let removed = before != self.paired_peers.len();
+        #[cfg(feature = "alpha")]
+        if removed { self.history = Default::default(); }
+        removed
     }
 
     /// Generate a fresh pairing token and activate it.

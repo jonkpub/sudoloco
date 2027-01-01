@@ -690,8 +690,12 @@ mod tests {
     fn rules_response_blob_decodes_and_applies() {
         let ctx = test_ctx("rulesresp");
         let active = Some("function evaluateSudo(c) { return 'deny'; }".to_string());
-        ctx.state.lock().unwrap().rules.policy_script = active.clone();
-        ctx.persist_state().unwrap();
+        {
+            let mut state = ctx.state.lock().unwrap();
+            let _guard = crate::state_lock(&ctx.state_path).unwrap();
+            state.rules.policy_script = active.clone();
+            state.save(&ctx.state_path).unwrap();
+        }
 
         let rules = NotificationRules {
             forward_enabled: false,

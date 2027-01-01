@@ -3,6 +3,8 @@ use crate::{Config, state::State};
 use anyhow::ensure;
 use sudoloco_protocol::{NotificationRules, PeerCapabilities, ScreenshotMode};
 
+pub(crate) mod history;
+
 pub const PHONE: PeerCapabilities = PeerCapabilities {
     can_sudo: true,
     can_stream: false,

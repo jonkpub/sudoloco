@@ -181,8 +181,8 @@ mod tests {
                 capabilities: Default::default(),
             });
         }
+        state.save(&cfg.state_path()).unwrap();
         let ctx = Ctx::new(&cfg, state).unwrap();
-        ctx.persist_state().unwrap();
         (cfg, ctx)
     }
 

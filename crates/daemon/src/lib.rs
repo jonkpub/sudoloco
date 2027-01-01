@@ -231,11 +231,35 @@ impl Ctx {
         self.state.lock().unwrap().hostname.clone()
     }
 
+    fn sync_armed(&self, st: &mut state::State, disk: &state::State) {
+        #[cfg(feature = "alpha")]
+        if st.pause_count != disk.pause_count || (disk.disarmed && !st.disarmed) {
+            // A pause must still cancel outstanding prompts if the CLI already
+            // re-armed the host by the time we refresh the controls.
+            let mut pending = self.pending.lock().unwrap();
+            if !pending.is_empty() {
+                pending.clear();
+                // The phone clears its pending UI on disconnect. A fast
+                // pause/rearm can otherwise be invisible to its status poll.
+                for phone in &st.paired_peers {
+                    if let Some(conn) = self.peers.find_by_hex(&phone.peer_node_id) {
+                        conn.close(0u32.into(), b"approval paused");
+                    }
+                }
+            }
+            st.history.interrupt_requests();
+            st.pause_count = disk.pause_count;
+        }
+        st.disarmed = disk.disarmed;
+    }
+
     pub fn disarmed(&self) -> bool {
         let mut st = self.state.lock().unwrap();
-        if let Ok(disk) = state::State::load(&self.state_path) {
-            if disk.host_id != st.host_id { return true; }
-            st.disarmed = disk.disarmed;
+        match state::State::load(&self.state_path) {
+            Ok(disk) if disk.host_id != st.host_id => return true,
+            Ok(disk) => self.sync_armed(&mut st, &disk),
+            Err(_) if cfg!(feature = "alpha") => return true,
+            Err(_) => {}
         }
         st.disarmed
     }
@@ -290,11 +314,14 @@ impl Ctx {
     fn persist_fields(&self) -> anyhow::Result<()> {
         let mut st = self.state.lock().unwrap();
         let _guard = state_lock(&self.state_path)?;
-        if self.state_path.try_exists()? {
+        let exists = self.state_path.try_exists()?;
+        #[cfg(feature = "alpha")]
+        anyhow::ensure!(exists, "cannot restore missing host state from memory");
+        if exists {
             let current = state::State::load(&self.state_path)?;
             anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
+            self.sync_armed(&mut st, &current);
             st.active_pairing_token = current.active_pairing_token;
-            st.disarmed = current.disarmed;
             st.rules = current.rules;
         }
         st.save(&self.state_path)
@@ -305,7 +332,7 @@ impl Ctx {
         let mut st = self.state.lock().unwrap();
         let current = state::State::load(&self.state_path)?;
         anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
-        st.disarmed = current.disarmed;
+        self.sync_armed(&mut st, &current);
         if st.rules.forward_enabled != current.rules.forward_enabled
             || st.rules.screenshot_mode != current.rules.screenshot_mode
         {
@@ -599,6 +626,11 @@ pub fn toggle_state(
     let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
     if let Some(armed) = armed {
+        #[cfg(feature = "alpha")]
+        if !armed && !state.disarmed {
+            state.pause_count = state.pause_count.checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("pause counter exhausted"))?;
+        }
         state.disarmed = !armed;
     }
     if let Some(forward) = forward {
