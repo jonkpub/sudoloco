@@ -29,7 +29,11 @@ def run(stage, inputs, command, target):
     roots = []
     def read(name, source):
         source = str(source.resolve(strict=True))
-        roots.append(dict(name=name,kind='read',source=source, **({} if mac else dict(at=source))))
+        # Give the Linux alpha stable source and toolchain paths. Do not
+        # embed a builder's temp directory or home in the executable.
+        fixed = args.alpha and name in {'src', 'rust', 'registry', 'git'}
+        roots.append(dict(name=name,kind='read',source=source, **({} if mac or fixed else dict(at=source))))
+        return '/casket/' + name if fixed else source
     read('src', inputs)
     read('usr', Path('/usr'))
     if mac:
@@ -50,12 +54,10 @@ def run(stage, inputs, command, target):
         env.update(SDKROOT=sdk,DEVELOPER_DIR=str(tools),PATH=tools_bin+':/usr/bin:/bin',
                    MACOSX_DEPLOYMENT_TARGET='14.0')
     if stage == 'host':
-        if not rust.is_relative_to('/usr'):
-            read('rust',rust)
-        env['PATH'] = str(rust/'bin')+':'+env['PATH']
+        toolchain = str(rust) if rust.is_relative_to('/usr') else read('rust',rust)
+        env['PATH'] = toolchain + '/bin:' + env['PATH']
         for name in ['registry','git']:
-            read(name, cache/name)
-            env[name.upper()] = str(cache/name)
+            env[name.upper()] = read(name, cache/name)
         env['ALPHA'] = '1' if args.alpha else '0'
         env['PROFILE'] = os.getenv('PROFILE','release')
         env['DEADBOLT'] = os.getenv('DEADBOLT', '1' if sys.platform == 'darwin' else '0')

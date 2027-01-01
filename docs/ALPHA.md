@@ -124,7 +124,7 @@ temporary state directory. It validates the file list, helper socket, CLI,
 QR profile, disarm and rearm. It never runs `sudoloco-pam`, starts iroh,
 installs a service or changes system authentication. CI runs the same inner
 Cargo build in debug mode and checks the output; the Casket sandbox and
-release-mode reproduction require separate verification. The CI check also
+release builds have a separate check below. The CI check also
 passes the newly generated, offline QR and command output directly to the
 phone parser. No enrollment or network connection occurs.
 
@@ -147,6 +147,38 @@ on other Unix systems. Neither check proves real password recovery.
 scripts manage a different service and PAM configuration. An alpha installer
 and tested rollback are still required. See the [disposable-host trial](ALPHA-TRIAL.md)
 for the acceptance procedure and evidence to collect.
+
+### Repeatable build check
+
+The [alpha build rehearsal](../.github/workflows/alpha-build.yml) runs
+on the release line and on pull requests that change the build scripts.
+It records the commit, Git tree, toolchain and SHA-256 file list for two
+fresh builds of each target. Compare both the tree and the manifest digest
+for the same target across runners. It retains no executables and publishes no release.
+
+To repeat it, use a clean, disposable Ubuntu 24.04 x86-64 checkout with
+Python 3.11+, Rust 1.101.0, the `wasm32-unknown-unknown` target, Node 24,
+`wasm-bindgen-cli` 0.2.130 and the verified Casket 0.1.0 runner. Follow
+the [Casket host contract](https://github.com/anomalyco/casket/tree/v0.1.0#host-contract).
+Stop if the runner cannot create its isolated workspace. Leave the host's
+sandbox settings in place.
+
+```sh
+cargo fetch --locked --target x86_64-unknown-linux-gnu
+cargo fetch --locked --target wasm32-unknown-unknown
+bash scripts/check-alpha-rebuild.sh linux
+bash scripts/check-alpha-rebuild.sh web
+```
+
+The check verifies the unpacked Linux x64 runner against the digest from
+the pinned archive and rejects extra crate inputs. Linux uses two offline
+Casket release builds at fixed paths. The phone check uses fresh
+target directories and the Rust release profile without the optional
+Binaryen pass. Both check the resulting packages before comparing files.
+A literal home, checkout or temporary build path stops the check.
+Matching bytes on one runner show local repeatability. Before inviting
+testers, compare an independent rebuild of the same revision and review
+the exact proposed installation and recovery steps.
 
 ## Foreground iPhone build
 

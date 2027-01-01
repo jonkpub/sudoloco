@@ -61,7 +61,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `rust` on `ubuntu-24.04` and fo
 | `cargo test -p sudoloco-agent --features deadbolt-plugin` | Yes (`rust`, `--locked`) | Yes | The ignored live test requires a disposable Deadbolt store. |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **No** | Yes | **Currently fails on active warnings** tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md); fix warnings before relying on green `verify.sh`. |
 | `scripts/build-web.sh` (`dist/web/`) | Yes (`--opt`) | Yes (default + asset check) | Build-only; no `wasm-bindgen-test` execution yet. |
-| `alpha` host and phone | Yes | **No** | Rust tests, the frozen inner Linux build, offline CLI-to-phone QR parsing, a private PAM fixture and the isolated web bundle. The Casket release build, hardware and real system recovery are separate gates. |
+| `alpha` host and phone | Yes | **No** | Rust tests, the frozen inner Linux build, offline CLI-to-phone QR parsing, a private PAM fixture and the isolated web bundle. A separate [build rehearsal](.github/workflows/alpha-build.yml) compares two Linux builds in Casket and two Rust release builds of the phone app. Independent reproduction, hardware and real system recovery are separate gates. |
 | `headless_preview` PNG renders | Alpha scenes only | Full app | Uses synthetic data. No physical iPhone claim. |
 | Node PWA bridge/SW/push/sandbox tests | Yes | Full app | CI also includes `scripts/alpha-bridge.test.mjs`. |
 | `scripts/mesh` Python `unittest` | Yes | Yes | Does **not** discover `scripts/mesh/blob/test_*.py` or run `scripts/mesh/blob` `cargo test`. |
