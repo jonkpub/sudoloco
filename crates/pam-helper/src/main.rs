@@ -69,6 +69,9 @@ fn main() {
 fn run() -> i32 {
     let socket = DEFAULT_SOCKET_PATH;
     if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
+        #[cfg(feature = "alpha")]
+        let _ = writeln!(tty, "SudoLoco · Check the open app on your phone.");
+        #[cfg(not(feature = "alpha"))]
         let _ = writeln!(tty, "sudoLoco · Check your phone or use the local fingerprint reader if enabled.");
     }
 

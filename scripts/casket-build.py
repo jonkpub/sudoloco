@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
 """Build desktop binaries offline in Casket. Pre-fetch the locked Cargo graph."""
-import json, os, shutil, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 src = Path(__file__).resolve().parents[1]
 mac = sys.platform == 'darwin'
-if len(sys.argv) < 2:
-    sys.exit('usage: scripts/casket-build.py ABSENT_DESTINATION [--bundle-only]')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('destination', type=Path, help='path that does not yet exist')
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--bundle-only', action='store_true', help='reuse an existing macOS build')
+mode.add_argument('--alpha', action='store_true', help='build just the Linux alpha host and PAM helper')
+args = parser.parse_args()
+if args.alpha and (sys.platform != 'linux' or os.getenv('DEADBOLT', '0') != '0'):
+    parser.error('--alpha requires Linux with DEADBOLT unset or 0')
+if args.alpha and (args.destination.exists() or args.destination.is_symlink()):
+    parser.error('--alpha needs a new destination to keep the package isolated')
 if not mac and sys.platform != 'linux':
     sys.exit('Requires macOS or Linux')
 local_runner = src/'target'/'tools'/'casket'
 runner = os.getenv('CASKET') or (str(local_runner) if local_runner.is_file() else shutil.which('casket'))
 if not runner:
     sys.exit('Run scripts/get-casket.sh or set CASKET to the installed binary')
-dest = Path(sys.argv[1]).resolve()
+dest = args.destination.resolve()
 rust = Path(subprocess.check_output(['rustc','--print','sysroot'], text=True).strip()).resolve()
 cache = Path(os.getenv('CARGO_HOME', Path.home()/'.cargo')).resolve()
 
@@ -48,6 +56,7 @@ def run(stage, inputs, command, target):
         for name in ['registry','git']:
             read(name, cache/name)
             env[name.upper()] = str(cache/name)
+        env['ALPHA'] = '1' if args.alpha else '0'
         env['PROFILE'] = os.getenv('PROFILE','release')
         env['DEADBOLT'] = os.getenv('DEADBOLT', '1' if sys.platform == 'darwin' else '0')
     else:
@@ -70,7 +79,7 @@ def run(stage, inputs, command, target):
             if proc.wait():
                 sys.exit(proc.returncode)
 
-if "--bundle-only" not in sys.argv:
+if not args.bundle_only:
     with tempfile.TemporaryDirectory() as folder:
         tree = Path(folder).resolve()
         for name in ['Cargo.toml','Cargo.lock','ios/Cargo.toml','ios/src/lib.rs','scripts/casket-host.sh']:

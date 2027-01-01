@@ -4,8 +4,14 @@
 
 <h1 align="center">SudoLoco</h1>
 
+> **0.2.0 alpha:** Approve `sudo` requests from your phone. Review the
+> command on one paired iPhone, approve with a passkey, reply or decline.
+> [Build and test the Linux alpha](docs/ALPHA.md) in isolation. Hardware
+> and recovery checks are pending. The setup scripts below target the full
+> development build.
+
 <p align="center">
-  Biometric <code>sudo</code> approvals, live desktop context, Quick Shell, and tamper-evident audit for Linux and macOS — driven from your phone over direct <code>iroh</code> P2P with an optional zero-knowledge Cloudflare relay.
+  The full development build also includes live desktop context, Quick Shell and signed history for Linux and macOS over <code>iroh</code>, with an optional Cloudflare relay.
 </p>
 
 <p align="center">
