@@ -179,13 +179,16 @@ mod tests {
             assert!(setup.find(key).is_some(), "{key}");
         }
         only_alpha(&setup);
-        setup.state.pairing = Some(state::ParsedPairing {
-            node_id: "ab".repeat(32),
-            host_pubkey_b64: String::new(),
-            pairing_token: String::new(),
-            rp_id: "phone.example.org".into(),
-            hostname: None,
-            worker_url: None,
+        setup.update(|s, tx| {
+            s.pairing = Some(state::ParsedPairing {
+                node_id: "ab".repeat(32),
+                host_pubkey_b64: String::new(),
+                pairing_token: String::new(),
+                rp_id: "phone.example.org".into(),
+                hostname: None,
+                worker_url: None,
+            });
+            tx.instant();
         });
         for _ in 0..30 { setup.frame(1. / 60.); }
         for key in ["enroll-passkey-btn", "pair-different-qr-btn"] {
@@ -220,13 +223,21 @@ mod tests {
         assert!(rt.find(&format!("alpha-reason-{seq}")).is_some());
         rt.click("alpha-requests");
         for _ in 0..30 { rt.frame(1. / 60.); }
-        rt.state.view_only = true;
-        rt.frame(1. / 60.);
-        assert!(rt.find(&format!("sudo-{id}-approve")).is_none());
-        rt.state.view_only = false;
-        rt.state.remote_armed = false;
-        rt.frame(1. / 60.);
-        assert!(rt.find("alpha-idle").is_some());
-        assert!(rt.find(&format!("sudo-{id}-approve")).is_none());
+        for (view_only, armed, link) in [
+            (true, true, Link::Direct { rtt_ms: 25 }),
+            (false, false, Link::Direct { rtt_ms: 25 }),
+            (false, true, Link::Offline { fail_fast: true }),
+        ] {
+            rt.update(|s, tx| {
+                s.view_only = view_only;
+                s.remote_armed = armed;
+                s.link = link;
+                tx.instant();
+            });
+            rt.frame(1. / 60.);
+            assert!(rt.find("alpha-idle").is_some());
+            assert!(rt.find(&format!("sudo-{id}-approve")).is_none());
+            only_alpha(&rt);
+        }
     }
 }
