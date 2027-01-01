@@ -13,7 +13,7 @@ Entrypoints and test harnesses used to build, install, verify, package, and prev
 | `stage-alpha-web.py` | `build-web.sh --alpha` helper. Marks the single-host shell, rejects unrecognized files and generates its offline list. |
 | `stage-mesh-phone.py` | Stages a `build-web.sh` release plus `worker/mesh/volumes/public/machine` into the mesh Worker's `/app/` assets directory with a separate `mesh-app-*` SW cache namespace. |
 | `get-casket.sh` | Downloads and SHA-256-verifies the pinned `casket` v0.1.0 runner into `target/tools/casket`. |
-| `casket-build.py` | Offline locked desktop build in Casket (`--bundle-only` on macOS); invokes `casket-host.sh` (Rust host binaries) and `macos/bundle.sh` on macOS. |
+| `casket-build.py` | Offline locked desktop build in Casket (`--bundle-only` on macOS, `--alpha` for the isolated Linux pair); invokes `casket-host.sh` (Rust host binaries) and `macos/bundle.sh` on macOS. |
 | `casket-host.sh` | Inner offline Cargo build invoked inside Casket by `casket-build.py`. |
 | `package-mac.sh` | Signs the macOS bundle (ad-hoc by default; override with `SIGN_IDENTITY`), runs `SudoLoco --self-test`, and writes `SudoLoco.pkg`, `SudoLoco.zip`, and `SHA256SUMS`. |
 
@@ -25,6 +25,8 @@ Entrypoints and test harnesses used to build, install, verify, package, and prev
 | `check-anomaly-pins.py` | Enforces exact single-rev `anomalyco/rune` and `anomalyco/psychoscript` pins plus `wasm-bindgen =0.2.130` in root `Cargo.toml`/`Cargo.lock`. |
 | `browser-bridge.test.mjs` | Node 24+ tests for `crates/app/web/bridge.js` (WebAuthn ES256/WebKit fallback, FQDN dot stripping, App Lock, QR scanner, Live Peek). |
 | `alpha-bridge.test.mjs` | Node 24+ synthetic WebAuthn, origin, profile isolation, and local forget checks. |
+| `check-alpha-recovery.py` | Runs a private Linux-PAM test with synthetic programs. `--files-only` checks the disposable backup and restoration on Unix. |
+| `check-alpha-host.py` | Inspects the isolated Linux package, then checks the offline CLI with fresh temporary state. Never runs the PAM helper. |
 | `check-alpha-web.mjs` | Validates a staged alpha WASM app, bridge surface, manifest and offline service worker. Pass the build directory as the sole argument. |
 | `notification-runtime.test.mjs` | Node 24+ tests for `crates/app/web/sw.js` push wake, persistent badge store, and scoped window focus. |
 | `push-frame.test.mjs` | Node 24+ test verifying RFC 8291 `aes128gcm` Web Push frame encryption/decryption. |

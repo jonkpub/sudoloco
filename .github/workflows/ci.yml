@@ -9,7 +9,7 @@ on:
 jobs:
   rust:
     name: Rust workspace tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,6 +22,10 @@ jobs:
       - run: cargo test --locked -p sudoloco-agent --features deadbolt-plugin
       - name: Test direct-only Linux host and PAM helper
         run: cargo test --locked -p sudoloco-daemon -p sudoloco-pam --features alpha
+      - name: Check alpha Linux package and isolated CLI
+        run: python3 scripts/check-alpha-host.py --build-for-ci
+      - name: Exercise private Linux-PAM fallback and restoration
+        run: python3 scripts/check-alpha-recovery.py
       - name: Test alpha host pairing and Rune controls
         run: cargo test --locked -p sudoloco-app --features alpha
       - name: Render alpha pairing, request and history scenes

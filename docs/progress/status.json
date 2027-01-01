@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-31",
+  "updated": "2027-01-01",
   "milestones": [
     {
       "id": "identity",
@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20270101-000712",
+      "at": "2027-01-01T00:07:12-08:00",
+      "title": "Check the isolated Linux package, QR compatibility and recovery fixtures",
+      "note": "Added a two-file Linux build, an offline CLI and phone-parser check, and a private Linux-PAM fixture. Local mock build, file permissions, file restoration, Node and pin checks passed. CI exercises the frozen inner debug build. A release-mode Casket build, real password fallback, independent installation review and the physical trial are open.",
+      "refs": [
+        "checks/phone",
+        "checks/device-auth",
+        "checks/interactive"
+      ]
+    },
+    {
       "id": "20261231-235732",
       "at": "2026-12-31T23:57:32-08:00",
       "title": "Limit foreground pairing and expire alpha invitations",
@@ -1136,5 +1147,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-31T23:57:32-08:00"
+  "publishedAt": "2027-01-01T00:07:12-08:00"
 }

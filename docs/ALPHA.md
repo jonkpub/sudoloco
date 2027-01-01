@@ -1,6 +1,6 @@
 # SudoLoco 0.2.0 alpha
 
-**Target: `v0.2.0-alpha.1` · pre-release planning.** No installer or host is
+**Target: `v0.2.0-alpha.1` · development builds only.** No installer or host is
 approved for production use. Use disposable Linux test machines with an
 independent recovery login. Keep the current sign-in and sudo setup on your
 daily machine intact.
@@ -81,6 +81,51 @@ full-product installer. No live PAM change is part of this check.
   The host can replay recent signed decisions to the same pairing. Verify
   reconnects and revocation on physical hardware before inviting testers.
 
+### Isolated host package
+
+The first verification target is **Ubuntu 24.04 LTS, x86-64**, on a clean
+disposable VM. This is a test target. Hardware and recovery sign-off are
+still open. Start from a reviewed revision and record the commit, OS,
+`rustc -Vv`, `cargo -V`, Casket version and binary checksums. Use a regular
+user, a clean checkout, the locked Cargo dependency cache, and the project's
+pinned Casket runner. With those prerequisites already in place:
+
+```sh
+python3 scripts/casket-build.py dist/alpha-linux --alpha
+python3 scripts/check-alpha-host.py dist/alpha-linux/host
+sha256sum dist/alpha-linux/host/{loco,sudoloco-pam}
+```
+
+Use a new destination for each build. Inspect only binaries you just built
+from trusted source. The checker runs `loco` with synthetic settings and a
+temporary state directory. It validates the file list, helper socket, CLI,
+QR profile, disarm and rearm. It never runs `sudoloco-pam`, starts iroh,
+installs a service or changes system authentication. CI runs the same inner
+Cargo build in debug mode and checks the output; the Casket sandbox and
+release-mode reproduction require separate verification. The CI check also
+passes the newly generated, offline QR and command output directly to the
+phone parser. No enrollment or network connection occurs.
+
+To check fallback without installing anything, run this as a regular user
+on the Linux target:
+
+```sh
+python3 scripts/check-alpha-recovery.py
+```
+
+The check asks Linux-PAM to load a private test service using
+`pam_start_confdir`. Two temporary programs model the phone and local
+authentication. It checks call order, refusal, missing helper, fallback
+and restoration of the fixture's bytes, permissions, owner and group. It
+never invokes the real helper, asks for a password, calls sudo, or edits
+a system service. `--files-only` checks just the backup and restoration
+on other Unix systems. Neither check proves real password recovery.
+
+**Stop after these checks.** The full-product setup, install and uninstall
+scripts manage a different service and PAM configuration. An alpha installer
+and tested rollback are still required. See the [disposable-host trial](ALPHA-TRIAL.md)
+for the acceptance procedure and evidence to collect.
+
 ## Foreground iPhone build
 
 Build the phone app separately in a fresh output directory. Use Node 24+
@@ -147,7 +192,7 @@ secrets, credentials and identifying host details out of evidence.
 - [ ] **Recovery:** on a clean disposable host verify setup, password fallback
   while offline, uninstall and restoration of the original configuration. Keep
   a separate recovery session open throughout.
-- [ ] **Hardware:** complete the applicable [phone checks](DEVICE-CHECK.md) on
+- [ ] **Hardware:** complete the [alpha trial](ALPHA-TRIAL.md) on
   a physical iPhone and a Linux test host across separate networks. Check
   host identity, command display, delivery of feedback and the signed decision
   record. Record simulator results separately. Verify push before enabling it.

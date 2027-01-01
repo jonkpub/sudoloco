@@ -49,10 +49,14 @@ pub const DEFAULT_AGENT_SOCKET: &str = "/run/sudoloco/agent.sock";
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco-alpha";
 #[cfg(not(feature = "alpha"))]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco";
-/// WebAuthn Relyying-Party id used for rp_id_hash checks. Override with
-/// `SUDOLOCO_RP_ID` (usually the PWA's registrable domain when a Worker URL
-/// is configured).
+/// A phone cannot reach the host's loopback address. Require an explicit
+/// relying party for alpha startup and enrollment; management stays available.
+#[cfg(feature = "alpha")]
+pub const DEFAULT_WEBAUTHN_RP_ID: &str = "";
+/// Development relying party. Override with `SUDOLOCO_RP_ID`.
+#[cfg(not(feature = "alpha"))]
 pub const DEFAULT_WEBAUTHN_RP_ID: &str = "localhost";
+
 /// How long a sudo challenge stays open for device approval.
 pub const DEFAULT_SUDO_WAIT: Duration = Duration::from_secs(60);
 /// Advisory context must never delay a sudo decision beyond this.

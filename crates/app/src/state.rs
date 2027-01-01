@@ -3735,6 +3735,29 @@ mod tests {
 
     #[cfg(feature = "alpha")]
     #[test]
+    #[ignore = "scripts/check-alpha-host.py --build-for-ci supplies a disposable CLI pairing"]
+    fn alpha_reads_the_linux_cli_pairing() {
+        use base64::Engine as _;
+        let path = std::env::var_os("SUDOLOCO_ALPHA_QR_FIXTURE").expect("missing CLI fixture");
+        let json = std::fs::read_to_string(path).expect("reading CLI fixture");
+        let output: serde_json::Value = serde_json::from_str(&json).expect("CLI JSON");
+        let payload = output["qr_payload"].as_str().expect("QR missing");
+        for raw in [&*json, payload] {
+            let pairing = parse_alpha_pairing(raw).expect("phone rejected the CLI pairing");
+            // Avoid printing an invitation in failure output.
+            assert!(pairing.node_id.len() == 64 && pairing.node_id.bytes().all(|c| c.is_ascii_hexdigit()));
+            assert!(pairing.node_id == output["iroh_node_id"].as_str().unwrap());
+            assert!(pairing.pairing_token == output["pairing_token"].as_str().unwrap());
+            assert!(pairing.rp_id == "phone.example.org" && pairing.worker_url.is_none());
+            let key = base64::engine::general_purpose::STANDARD.decode(&pairing.host_pubkey_b64)
+                .expect("host key encoding");
+            let key: [u8; 32] = key.try_into().ok().expect("host key size");
+            assert!(VerifyingKey::from_bytes(&key).is_ok());
+        }
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
     fn alpha_accepts_only_direct_profile_pairing_json() {
         let mut qr = serde_json::json!({
             "profile": sudoloco_protocol::ALPHA_PROFILE,

@@ -9,10 +9,10 @@ Technical developer manual for building, testing, debugging, linting, and releas
 | **Rust / Cargo** | Stable toolchain, edition `2024` | `rustc --version && cargo --version` |
 | **WASM target** | `wasm32-unknown-unknown` | `rustup target add wasm32-unknown-unknown` |
 | **`wasm-bindgen-cli`** | Exact `0.2.130` (matches `Cargo.toml` `=0.2.130` & `Cargo.lock`) | `cargo install wasm-bindgen-cli --version 0.2.130 --locked` |
-| **Anomaly git pins** | `anomalyco/rune` (`27dc9cad7d3b3ec0ea54505e199dad75983a7374`), `anomalyco/psychoscript` (`7d682a3275adadeb48cf32629fc6f0649ac9a8bc`) | `python3 scripts/check-anomaly-pins.py` |
+| **Anomaly git pins** | Exact `anomalyco/rune` and `anomalyco/psychoscript` revisions in `Cargo.toml` and `Cargo.lock`; the check prints both | `python3 scripts/check-anomaly-pins.py` |
 | **Node.js & npm** | Node **24+** (CI uses Node 24; `node:sqlite` required by Worker/Mesh tests) | `node --version && npm --version` |
 | **Cloudflare `cf` CLI** | Project-local `cf` (`^1.1.0`) in `worker/` | `cd worker && npm ci && npx cf --version` |
-| **Python 3** | Python **3.10+** (`tomllib`, `unittest`) | `python3 --version` |
+| **Python 3** | Python **3.11+** (`tomllib`, `unittest`) | `python3 --version` |
 
 ### Platform-Specific Extras
 
@@ -20,6 +20,7 @@ Technical developer manual for building, testing, debugging, linting, and releas
   - Full Xcode + Command Line Tools (`swiftc`, `clang`, `iconutil`, `codesign`, `pkgbuild`).
   - Homebrew LLVM (`brew install llvm`) for `wasm32-unknown-unknown` builds of `ring`: Apple `ar`/`ranlib` can silently drop wasm archive members. `scripts/build-web.sh` auto-detects `llvm-ar` (or honors `AR_wasm32_unknown_unknown` and `CC_wasm32_unknown_unknown`).
 - **Linux:**
+  - The alpha CI job uses Ubuntu 24.04, Linux-PAM with `pam_start_confdir` and `pam_exec.so`, and Mesa software Vulkan for synthetic Rune previews. See [the isolated checks](docs/ALPHA.md).
   - Native C compiler (`cc`), `systemd`, `libpam` + `libsystemd` headers (for `scripts/build-fingerprint.sh`), and `jq` (for `scripts/check-widget.sh`). Runtime desktop capture uses `hyprctl` and `grim`.
 - **Optional tooling:**
   - `wasm-opt` (from `binaryen`) for `scripts/build-web.sh --opt`.
@@ -33,6 +34,7 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep local Cargo links fast and debuginfo sma
 | Subsystem / Target | Full Command | Fast Targeted Filter / Smoke Command |
 | :--- | :--- | :--- |
 | **Rust workspace** | `CARGO_PROFILE_DEV_DEBUG=0 cargo test --workspace --locked` | `CARGO_PROFILE_DEV_DEBUG=0 cargo test -p <crate> <filter>` |
+| **Alpha host and phone** | `cargo test --locked -p sudoloco-daemon -p sudoloco-pam -p sudoloco-app --features alpha` | See [the alpha build and release gates](docs/ALPHA.md) for isolated offline checks, including real Linux-PAM with fixture programs. |
 | **Daemon (`loco` binary)** | `cargo test -p sudoloco-daemon` | `cargo test -p sudoloco-daemon <filter>` · build binary: `cargo build -p sudoloco-daemon --bin loco` |
 | **Agent + Deadbolt feature** | `cargo test -p sudoloco-agent --features deadbolt-plugin` | `cargo test -p sudoloco-agent --features deadbolt-plugin <filter>` |
 | **Protocol / Policy / PAM / App / iOS** | `cargo test -p sudoloco-protocol -p sudoloco-policy -p sudoloco-pam -p sudoloco-app -p sudoloco-ios-preview` | `cargo test -p sudoloco-policy <filter>` (or `-p sudoloco-protocol`, `-p sudoloco-pam`, `-p sudoloco-app`) |
@@ -50,24 +52,25 @@ Set `CARGO_PROFILE_DEV_DEBUG=0` to keep local Cargo links fast and debuginfo sma
 
 ## 3. CI vs. Local Verification Parity
 
-GitHub Actions (`.github/workflows/ci.yml`) runs five `ubuntu-latest` jobs (`rust`, `wasm-pwa-build`, `bridge-and-script-tests`, `mesh-worker`, `worker`). Local `./scripts/verify.sh` does not match CI 1-to-1; know what each covers before merging:
+GitHub Actions (`.github/workflows/ci.yml`) runs `rust` on `ubuntu-24.04` and four `ubuntu-latest` jobs (`wasm-pwa-build`, `bridge-and-script-tests`, `mesh-worker`, `worker`). Local `./scripts/verify.sh` does not match CI 1-to-1; know what each covers before merging:
 
 | Check | `.github/workflows/ci.yml` | `scripts/verify.sh` | Notes / Active Gaps |
 | :--- | :---: | :---: | :--- |
-| `python3 scripts/check-anomaly-pins.py` | Yes (`rust`) | **No** | Checks root `Cargo.toml`/`Cargo.lock` only; does not inspect `scripts/mesh/blob` or `worker/mesh/volumes`. |
+| `python3 scripts/check-anomaly-pins.py` | Yes (`rust`) | **No** | Checks the root manifests and compares the PsychoScript pin in `scripts/mesh/blob`. |
 | `cargo test --workspace` | Yes (`--locked`) | Yes (unlocked) | Skips optional features (`deadbolt-plugin`, `design-lab`) and standalone `scripts/mesh/blob`. |
 | `cargo test -p sudoloco-agent --features deadbolt-plugin` | Yes (`rust`, `--locked`) | Yes | The ignored live test requires a disposable Deadbolt store. |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **No** | Yes | **Currently fails on active warnings** tracked in [docs/IMPROVEMENTS.md](docs/IMPROVEMENTS.md); fix warnings before relying on green `verify.sh`. |
 | `scripts/build-web.sh` (`dist/web/`) | Yes (`--opt`) | Yes (default + asset check) | Build-only; no `wasm-bindgen-test` execution yet. |
-| `headless_preview` PNG renders | **No** | Yes | Verifies non-empty output PNGs locally only. |
-| 4 Node PWA bridge/SW/push/sandbox tests | Yes | Yes | Runs `scripts/{browser-bridge,notification-runtime,push-frame,sandbox-results}.test.mjs`. |
+| `alpha` host and phone | Yes | **No** | Rust tests, the frozen inner Linux build, offline CLI-to-phone QR parsing, a private PAM fixture and the isolated web bundle. The Casket release build, hardware and real system recovery are separate gates. |
+| `headless_preview` PNG renders | Alpha scenes only | Full app | Uses synthetic data. No physical iPhone claim. |
+| Node PWA bridge/SW/push/sandbox tests | Yes | Full app | CI also includes `scripts/alpha-bridge.test.mjs`. |
 | `scripts/mesh` Python `unittest` | Yes | Yes | Does **not** discover `scripts/mesh/blob/test_*.py` or run `scripts/mesh/blob` `cargo test`. |
 | `worker/mesh` `npm test` | Yes (`mesh-worker`) | **No** | Most Wave 1–7 route tests use synchronous pure-Node DO mocks rather than real `workerd` (see [worker/AGENTS.md](worker/AGENTS.md)). |
 | `worker/` `vitest run` (`hub.test.ts`) | Yes (`worker`) | Yes | Runs in Miniflare/`workerd`; skips `worker/test/environment-check.mjs` in both CI and `verify.sh`. |
 | `worker/` `npm run typecheck` + `npx cf build` | **No** | Yes | Typecheck and Cloudflare bundle build are omitted from CI. |
 | `scripts/check-widget.sh` + `omarchy plugin validate` | **No** | Gated | `verify.sh` currently gates `check-widget.sh` on unused `qrencode` (`scripts/verify.sh:38`). |
 | `setup.sh` / `install.sh` / `uninstall.sh --dry-run` | **No** | Yes | Installer dry-run checks are omitted from CI. |
-| `scripts/publish-handbook.py --check` | **No** | **No** | Run manually when updating `docs/progress/status.json`. |
+| `scripts/publish-handbook.py --check` | Yes (`rust`) | **No** | Also run when updating `docs/progress/status.json`. |
 | macOS (`SudoLoco.app`), iOS, Unkernel real guest, Playwright E2E | **No** | **No** | CI has no `macos-latest`, real-guest, or Playwright jobs. |
 
 ## 4. Logging & Diagnostics
