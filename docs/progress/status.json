@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-27",
+  "updated": "2026-12-31",
   "milestones": [
     {
       "id": "identity",
@@ -807,6 +807,16 @@
   ],
   "changes": [
     {
+      "id": "20261231-221216",
+      "at": "2026-12-31T22:12:16-08:00",
+      "title": "Separate the 0.2.0 trial from full-product testing",
+      "note": "Defined the single Linux host and iPhone test in docs/ALPHA.md. Validated the release branch CI filters and handbook schema locally. Host restrictions, rollback, and physical pairing need evidence before the trial.",
+      "refs": [
+        "checks/phone",
+        "plan/identity"
+      ]
+    },
+    {
       "id": "20261227-163049",
       "at": "2026-12-27T16:30:49-08:00",
       "title": "Add the paired Deadbolt browser and desktop Touch ID approval",
@@ -1082,5 +1092,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-27T16:30:59-08:00"
+  "publishedAt": "2026-12-31T22:12:16-08:00"
 }

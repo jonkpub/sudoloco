@@ -1,5 +1,8 @@
 # SudoLoco Launch Checklist (TODO)
 
+Use [the alpha checklist](ALPHA.md) for the reduced Linux and phone trial.
+This page tracks the broader launch, including desktop and Mesh work.
+
 Living launch checklist tracking desktop/phone UX readiness, hardware sign-off, and release gates.  
 For all verified P0/P1/P2 code, security, CI, and architecture items with exact `file:line` proofs, see the canonical register in **[docs/IMPROVEMENTS.md](IMPROVEMENTS.md)** (zero duplicated details here).
 

@@ -35,6 +35,9 @@
 
 ## Project Status & Roadmap
 
+For the initial Linux and iPhone test, see the [0.2.0 alpha scope and release gates](docs/ALPHA.md).
+The table below covers the full development build, including deferred features.
+
 SudoLoco is an active pre-launch system (`0.2.0`). The core cryptographic and
 zero-knowledge split works end-to-end; experimental desktop, vault, and
 multi-cloud mesh surfaces are labeled candidly below.
