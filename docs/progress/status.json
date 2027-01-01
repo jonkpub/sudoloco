@@ -88,7 +88,7 @@
       "title": "0.2.0 alpha · One foreground iPhone",
       "scope": "Dedicated HTTPS origin · paired Home Screen app · authenticated iroh",
       "state": "partial",
-      "evidence": "The optimized app booted in Chromium and showed the complete test host identity. The shipped scanner decoded the CLI PNG from a simulated video track. The Rust verifier accepted virtual WebAuthn assertions and rejected a different origin or challenge. Synthetic Rune previews and the offline phone parser are separate from the hardware trial.",
+      "evidence": "The optimized app booted in Chromium and showed the complete test host identity. The shipped scanner decoded the CLI PNG from a simulated video track. The Rust verifier accepted virtual WebAuthn assertions and rejected a different origin or challenge. Rune tests cover long arguments and account names at narrow widths. A replacement request starts at the top even during a tap. These checks and the offline phone parser use synthetic data.",
       "accept": "Pair a physical iPhone with each test host separately across separate networks. Compare the full NodeID and fingerprint. Exercise camera and passkey prompts, approval, cancellation, reply, denial, expiry, disarm, reconnect, signed decisions and revocation. The development profile's hardware results do not cover this build."
     },
     {
@@ -839,6 +839,15 @@
   ],
   "changes": [
     {
+      "id": "20270101-023902",
+      "at": "2027-01-01T02:39:02-08:00",
+      "title": "Keep long sudo requests readable on narrow screens",
+      "note": "Rune tests exercised a full-length argument display, separate accounts, the countdown, process names and expanded history. Scrolling reached the response controls. Changing the request during a tap returned to the top and left the replacement pending. Physical iPhone review remains open.",
+      "refs": [
+        "checks/alpha-phone"
+      ]
+    },
+    {
       "id": "20270101-020737",
       "at": "2027-01-01T02:07:37-08:00",
       "title": "Target Apple silicon and Linux with one foreground phone app",
@@ -1224,5 +1233,5 @@
       ]
     }
   ],
-  "publishedAt": "2027-01-01T02:07:37-08:00"
+  "publishedAt": "2027-01-01T02:39:02-08:00"
 }

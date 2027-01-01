@@ -87,7 +87,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 fn requests(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().key("alpha-inbox").w_full().gap(12.)
-        .child(text(s.host.hostname.clone()).font(k.ty.mono).color(k.c.text_muted).wrap());
+        .child(text(s.host.hostname.clone()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere());
     let idle = if !s.link.is_direct() {
         Some(("Waiting for the host", "Keep this app open. Use local authentication on the computer if it is offline."))
     } else if !s.remote_armed || s.view_only {
@@ -98,17 +98,22 @@ fn requests(s: &App, k: &rune_kit::Kit) -> El {
         None
     };
     if let Some((title, detail)) = idle {
-        body = body.child(card(col().key("alpha-idle").w_full().gap(8.)
+        return scroll_panel(body.child(card(col().key("alpha-idle").w_full().gap(8.)
             .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
-            .child(text(detail).font(k.ty.small).color(k.c.text_muted).wrap()), k));
-    } else {
-        for pending in &s.pending {
-            body = body.child(request_details(pending, k).child(response_controls(
-                state::RequestKey::Sudo(pending.request.id.clone()), &pending.draft, k,
-            )));
-        }
+            .child(text(detail).font(k.ty.small).color(k.c.text_muted).wrap()), k)));
     }
-    scroll_panel(body)
+
+    // Keep the scroll offset across countdown ticks, but start at the top
+    // if a different set or order of requests replaces the cards under a tap.
+    let mut scope = String::from("alpha-review");
+    for pending in &s.pending {
+        scope.push('-');
+        scope.push_str(&pending.request.id);
+        body = body.child(request_details(pending, k).child(response_controls(
+            state::RequestKey::Sudo(pending.request.id.clone()), &pending.draft, k,
+        )));
+    }
+    col().key(scope).w_full().grow(1.).shrink().child(scroll_panel(body))
 }
 
 fn history(s: &App, k: &rune_kit::Kit) -> El {
@@ -123,7 +128,7 @@ fn history(s: &App, k: &rune_kit::Kit) -> El {
 
 fn host(s: &App, k: &rune_kit::Kit) -> El {
     let mut body = col().w_full().gap(10.)
-        .child(text(s.host.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+        .child(text(s.host.hostname.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap_anywhere())
         .child(text("Host NodeID · compare with loco status").font(k.ty.small).color(k.c.text_muted));
     for line in s.host.node_id.as_bytes().chunks(16) {
         body = body.child(text(String::from_utf8_lossy(line).into_owned()).font(k.ty.mono).color(k.c.text_base));
@@ -147,10 +152,18 @@ mod tests {
     use rune::{Env, Runtime};
 
     fn render(s: App) -> Runtime<App> {
-        let mut rt = Runtime::new(s, view, (393., 852.), Env::new(true, 2.));
+        render_at(s, 393., 852.)
+    }
+
+    fn render_at(s: App, width: f32, height: f32) -> Runtime<App> {
+        let mut rt = Runtime::new(s, view, (width, height), Env::new(true, 2.));
         rt.set_safe_area([59., 0., 34., 0.]);
-        for _ in 0..60 { rt.frame(1. / 60.); }
+        settle(&mut rt);
         rt
+    }
+
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..60 { rt.frame(1. / 60.); }
     }
 
     fn only_alpha(rt: &Runtime<App>) {
@@ -199,6 +212,93 @@ mod tests {
         setup.click("pair-different-qr-btn");
         assert!(setup.state.pairing.is_none());
         only_alpha(&setup);
+    }
+
+    fn long_review() -> App {
+        let mut phone = state::sample();
+        phone.pwa_installed = true;
+        phone.prepare_alpha_preview();
+        let r = &mut phone.pending[0].request;
+        r.hostname = "h".repeat(63);
+        r.ruser = "b".repeat(64);
+        r.user = "a".repeat(64);
+        r.command = format!("sudo {}END", "W".repeat(sudoloco_protocol::ALPHA_COMMAND_BYTES - 8));
+        r.cwd = format!("/{}", "m".repeat(255));
+        r.process_chain = vec!["W".repeat(64), "sudo".into()];
+        phone.host.hostname = r.hostname.clone();
+        phone
+    }
+
+    fn text_box(rt: &Runtime<App>, label: &str) -> [f32; 4] {
+        rt.elements().iter().find(|e| e.text.as_deref() == Some(label)).unwrap().rect
+    }
+
+    #[test]
+    fn alpha_wraps_the_complete_request_and_history_on_narrow_screens() {
+        for (width, height) in [(320., 568.), (393., 852.)] {
+            let mut phone = long_review();
+            let r = phone.pending[0].request.clone();
+            // Exercise expanded history with synthetic layout data only.
+            let item = phone.audit.iter_mut().find(|a| a.record.seq == 4).unwrap();
+            item.record.request = r.clone();
+            item.record.decision.reason = "M".repeat(240);
+            item.expanded = true;
+            phone.chain.verified = false;
+
+            let mut rt = render_at(phone, width, height);
+            let countdown = format!("{}s", rt.state.pending[0].seconds_left);
+            let [x, _, w, _] = text_box(&rt, &countdown);
+            let [hx, _, hw, _] = text_box(&rt, &format!("Approval · {}", r.hostname));
+            assert!(hx + hw <= x && x + w <= width);
+            assert!(text_box(&rt, &r.cwd)[3] > 48.);
+
+            // A clipped label can still contain the full text in Rune's tree.
+            // Also require multiple laid-out lines within the screen bounds.
+            let check = |rt: &Runtime<App>| {
+                for (label, min_height) in [
+                    (r.command.as_str(), 200.),
+                    (&format!("Requester: {}", r.ruser), 36.),
+                    (&format!("PAM account: {}", r.user), 36.),
+                    (r.process_chain[0].as_str(), 12.),
+                ] {
+                    let [left, _, w, h] = text_box(rt, label);
+                    assert!(left >= 0. && left + w <= width && h > min_height, "{width}: {w}×{h}");
+                }
+            };
+            check(&rt);
+            rt.click("alpha-history");
+            settle(&mut rt);
+            check(&rt);
+            assert!(text_box(&rt, &"M".repeat(240))[3] > 48.);
+        }
+    }
+
+    #[test]
+    fn alpha_replacement_starts_at_the_top_even_during_a_tap() {
+        let mut rt = render_at(long_review(), 320., 568.);
+        let start = rt.presented("command").unwrap().0[1];
+        let id = rt.state.pending[0].request.id.clone();
+        let key = format!("sudo-{id}-approve");
+        for _ in 0..16 {
+            rt.wheel(160., 360., -140.);
+            rt.frame(1. / 60.);
+        }
+        settle(&mut rt);
+        rt.update(|s, tx| { s.pending[0].seconds_left -= 1; tx.instant(); });
+        settle(&mut rt);
+        assert!(rt.presented("command").unwrap().0[1] < 0.);
+        let [x, y, w, h] = rt.presented(&key).unwrap().0;
+        assert!(y >= rt.presented("tabpanel").unwrap().0[1]);
+        assert!(y + h < rt.presented("tab-bar").unwrap().0[1]);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.update(|s, tx| { s.pending[0].request.id = "replacement".into(); tx.instant(); });
+        settle(&mut rt);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(&mut rt);
+        assert_eq!(rt.presented("command").unwrap().0[1], start);
+        assert!(rt.find(&key).is_none());
+        assert_eq!(rt.state.pending[0].request.id, "replacement");
+        assert!(rt.state.pending[0].draft.sending.is_none());
     }
 
     #[test]

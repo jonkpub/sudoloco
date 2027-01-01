@@ -58,6 +58,11 @@ as JSON strings. Treat this display as observed context. Do not copy and
 execute it. Directory and process names can be incomplete or user-controlled.
 Only approve a request you recognize and initiated yourself.
 
+On the phone, read to the end of the command before responding. Long
+arguments wrap across lines. Scroll to compare the entire request with the
+terminal. If the list of requests changes, review it again from the top.
+When anything is missing or unexpected, decline and check the terminal.
+
 Only the `sudo` authentication phase is eligible. The alpha requires a
 process ID, two printable ASCII account names (up to 64 bytes each)
 and a printable ASCII command (up to 1,024 bytes after quoting). Missing,
