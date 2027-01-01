@@ -68,6 +68,30 @@
   ],
   "checks": [
     {
+      "id": "alpha-linux",
+      "title": "0.2.0 alpha · Linux request and local recovery",
+      "scope": "One disposable Ubuntu 24.04 LTS x86-64 VM · one developer",
+      "state": "partial",
+      "evidence": "The alpha daemon and helper tests cover direct sudo review, disarm, expiry, revocation and incomplete requests. scripts/check-alpha-host.py checked the isolated debug package and CLI. scripts/check-alpha-recovery.py used a private Linux-PAM service and synthetic programs for refusal, a missing helper, fallback and restoration. No system service or password was used.",
+      "accept": "Obtain an independent review of the installation diff and rollback. Follow docs/ALPHA-TRIAL.md in a fresh VM with a separate recovery console. Verify real local authentication, offline fallback, disarm, removal and restoration."
+    },
+    {
+      "id": "alpha-phone",
+      "title": "0.2.0 alpha · One foreground iPhone",
+      "scope": "Dedicated HTTPS origin · paired Home Screen app · authenticated iroh",
+      "state": "partial",
+      "evidence": "The optimized app booted in Chromium and showed the complete test host identity. The shipped scanner decoded the CLI PNG from a simulated video track. The Rust verifier accepted virtual WebAuthn assertions and rejected a different origin or challenge. Synthetic Rune previews and the offline phone parser are separate from the hardware trial.",
+      "accept": "Pair a physical iPhone with the test VM across separate networks. Compare the full NodeID and fingerprint. Exercise camera and passkey prompts, approval, cancellation, reply, denial, expiry, disarm, reconnect, signed decisions and revocation. The development profile's hardware results do not cover this build."
+    },
+    {
+      "id": "alpha-distribution",
+      "title": "0.2.0 alpha · Release review",
+      "scope": "Linux executables and foreground web bundle · release/0.2.0",
+      "state": "blocked",
+      "evidence": "The build rehearsal compares fresh release builds for each target and records file digests without publishing packages. The required physical trial, independent installation review and private testing are open.",
+      "accept": "Match the Git tree and file digests across clean builds. Review the exact packages, instructions, privacy and recovery evidence. Complete five private trials and resolve unexpected grants, fallback failures or lockouts before tagging v0.2.0-alpha.1."
+    },
+    {
       "id": "deadbolt-approvals",
       "title": "Deadbolt browsing and biometric approval",
       "scope": "macOS user host · paired phone",
@@ -807,6 +831,17 @@
   ],
   "changes": [
     {
+      "id": "20270101-010511",
+      "at": "2027-01-01T01:05:11-08:00",
+      "title": "Check repeatability of Linux and phone release builds",
+      "note": "Added an isolated build comparison for Casket Linux binaries and the foreground phone app. Local mocked comparisons, mismatch and symlink rejection, Node tests, pins and workflow syntax passed. CI runs the real build comparisons. Independent reproduction and the disposable host trial are open.",
+      "refs": [
+        "checks/alpha-linux",
+        "checks/alpha-phone",
+        "checks/alpha-distribution"
+      ]
+    },
+    {
       "id": "20270101-004331",
       "at": "2027-01-01T00:43:31-08:00",
       "title": "Show the sudo requester and authentication account separately",
@@ -1169,5 +1204,5 @@
       ]
     }
   ],
-  "publishedAt": "2027-01-01T00:43:31-08:00"
+  "publishedAt": "2027-01-01T01:05:11-08:00"
 }

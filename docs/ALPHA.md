@@ -124,7 +124,7 @@ temporary state directory. It validates the file list, helper socket, CLI,
 QR profile, disarm and rearm. It never runs `sudoloco-pam`, starts iroh,
 installs a service or changes system authentication. CI runs the same inner
 Cargo build in debug mode and checks the output; the Casket sandbox and
-release-mode reproduction require separate verification. The CI check also
+release builds have a separate check below. The CI check also
 passes the newly generated, offline QR and command output directly to the
 phone parser. No enrollment or network connection occurs.
 
@@ -147,6 +147,50 @@ on other Unix systems. Neither check proves real password recovery.
 scripts manage a different service and PAM configuration. An alpha installer
 and tested rollback are still required. See the [disposable-host trial](ALPHA-TRIAL.md)
 for the acceptance procedure and evidence to collect.
+
+### Repeatable build check
+
+The [alpha build rehearsal](../.github/workflows/alpha-build.yml) runs
+on the release line and on pull requests that change the build scripts.
+It records the commit, Git tree, toolchain and SHA-256 file list for two
+fresh builds of each target. Compare both the tree and the manifest digest
+for the same target across runners. It retains no executables and publishes no release.
+
+Use separate clean, disposable x86-64 build runners. The Linux host check
+uses Ubuntu 22.04 with unprivileged namespaces. The Ubuntu 24.04 hosted
+runner refused Casket's user mapping. The target for the login and recovery
+trial remains Ubuntu 24.04. The phone build runs on Ubuntu 24.04 and needs
+the native dependencies for build scripts as well as the WASM graph.
+
+Use Python 3.11+, Rust 1.101.0, the `wasm32-unknown-unknown` target, Node 24,
+`wasm-bindgen-cli` 0.2.130 and the verified Casket 0.1.0 runner. Follow
+the [Casket host contract](https://github.com/anomalyco/casket/tree/v0.1.0#host-contract).
+On Ubuntu 22.04, set `CASKET_LIBC_DEB` to the architecture-specific Ubuntu
+package downloaded in the workflow. The script checks the SHA-256 pin and
+uses the runner’s `patchelf` to point a temporary copy of Casket at that
+loader and library directory. Both Casket processes need the same runtime.
+The script compares the executable code and read-only data with the pinned
+binary. It leaves the original binary, host libraries and build toolchain intact. On a compatible host, leave that variable unset.
+Stop if the runner cannot create the workspace. Leave host protections enabled.
+
+```sh
+# Linux host runner
+cargo fetch --locked --target x86_64-unknown-linux-gnu
+bash scripts/check-alpha-rebuild.sh linux
+# Phone build runner
+cargo fetch --locked --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
+bash scripts/check-alpha-rebuild.sh web
+```
+
+The check verifies the unpacked Linux x64 runner against the digest from
+the pinned archive and rejects extra crate inputs. Linux uses two offline
+Casket release builds at fixed paths. The phone check uses fresh
+target directories and the Rust release profile without the optional
+Binaryen pass. Both check the resulting packages before comparing files.
+A literal home, checkout or temporary build path stops the check.
+Matching bytes on one runner show local repeatability. Before inviting
+testers, compare an independent rebuild of the same revision and review
+the exact proposed installation and recovery steps.
 
 ## Foreground iPhone build
 

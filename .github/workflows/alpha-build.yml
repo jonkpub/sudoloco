@@ -1,0 +1,64 @@
+name: Alpha build rehearsal
+
+on:
+  pull_request:
+    branches: [dev, 'release/**']
+    paths:
+      - '.github/workflows/alpha-build.yml'
+      - 'scripts/check-alpha-rebuild.sh'
+      - 'scripts/get-casket.sh'
+      - 'scripts/casket-build.py'
+      - 'scripts/casket-host.sh'
+      - 'scripts/build-web.sh'
+      - 'scripts/stage-alpha-web.py'
+      - 'scripts/check-alpha-host.py'
+      - 'scripts/check-alpha-web.mjs'
+  push:
+    branches: ['release/**']
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Alpha rebuild (${{ matrix.target }})
+    runs-on: ${{ matrix.target == 'linux' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux, web]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.101.0"
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.target == 'linux'
+        with:
+          python-version: '3.12'
+      - run: python3 scripts/check-anomaly-pins.py
+      - name: Prepare locked Linux dependencies
+        if: matrix.target == 'linux'
+        run: |
+          bash scripts/get-casket.sh
+          # Jammy provides unprivileged namespaces; the Casket executable
+          # also needs a newer glibc. Only Casket uses this runtime.
+          curl -fsSL https://snapshot.ubuntu.com/ubuntu/20270101T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8.14_amd64.deb \
+            -o "$RUNNER_TEMP/casket-libc.deb"
+          echo "CASKET_LIBC_DEB=$RUNNER_TEMP/casket-libc.deb" >> "$GITHUB_ENV"
+          cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.target == 'web'
+        with:
+          node-version: 24
+      - name: Prepare locked web dependencies
+        if: matrix.target == 'web'
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          cargo fetch --locked --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
+      - name: Compare fresh release builds
+        run: bash scripts/check-alpha-rebuild.sh "${{ matrix.target }}"

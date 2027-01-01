@@ -29,7 +29,11 @@ def run(stage, inputs, command, target):
     roots = []
     def read(name, source):
         source = str(source.resolve(strict=True))
-        roots.append(dict(name=name,kind='read',source=source, **({} if mac else dict(at=source))))
+        # Give the Linux alpha stable source and toolchain paths. Do not
+        # embed a builder's temp directory or home in the executable.
+        fixed = args.alpha and name in {'src', 'rust', 'registry', 'git'}
+        roots.append(dict(name=name,kind='read',source=source, **({} if mac or fixed else dict(at=source))))
+        return '/casket/' + name if fixed else source
     read('src', inputs)
     read('usr', Path('/usr'))
     if mac:
@@ -50,12 +54,19 @@ def run(stage, inputs, command, target):
         env.update(SDKROOT=sdk,DEVELOPER_DIR=str(tools),PATH=tools_bin+':/usr/bin:/bin',
                    MACOSX_DEPLOYMENT_TARGET='14.0')
     if stage == 'host':
-        if not rust.is_relative_to('/usr'):
-            read('rust',rust)
-        env['PATH'] = str(rust/'bin')+':'+env['PATH']
+        toolchain = str(rust) if rust.is_relative_to('/usr') else read('rust',rust)
+        env['PATH'] = toolchain + '/bin:' + env['PATH']
         for name in ['registry','git']:
-            read(name, cache/name)
-            env[name.upper()] = str(cache/name)
+            env[name.upper()] = read(name, cache/name)
+        if args.alpha:
+            # Ubuntu's cc can point into /etc/alternatives. Resolve on the
+            # host and use only binaries already visible in the /usr input.
+            for key, tool in [('CC', 'cc'), ('CXX', 'c++')]:
+                binary = (Path('/usr/bin') / tool).resolve(strict=True)
+                if not binary.is_relative_to('/usr') or not os.access(binary, os.X_OK):
+                    sys.exit('Expected a compiler under /usr for the alpha build')
+                env[key] = str(binary)
+            env['CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER'] = env['CC']
         env['ALPHA'] = '1' if args.alpha else '0'
         env['PROFILE'] = os.getenv('PROFILE','release')
         env['DEADBOLT'] = os.getenv('DEADBOLT', '1' if sys.platform == 'darwin' else '0')
