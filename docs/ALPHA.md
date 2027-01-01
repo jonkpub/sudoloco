@@ -1,0 +1,86 @@
+# SudoLoco 0.2.0 alpha
+
+**Target: `v0.2.0-alpha.1` · pre-release planning.** No installer or host is
+approved for production use. Use disposable Linux test machines with an
+independent recovery login. Keep the current sign-in and sudo setup on your
+daily machine intact.
+
+A developer starts a task, then steps away. The phone identifies the requesting
+host, shows the command and available process context, and offers **Approve**,
+**Reply** and **Decline**. A reply such as “Show me the config test first” grants
+no access. Where a terminal is available the caller receives the message and
+can make a fresh request.
+
+## Scope
+
+| Area | Initial private test | Deferred |
+| --- | --- | --- |
+| Host | One documented Linux configuration, `loco`, PAM helper and local recovery | Privileged macOS install, desktop control and fingerprint helper |
+| Phone | One paired iPhone, installed web app, foreground review | Native iOS app, additional hosts and background push |
+| Authority | Host-confirmed pairing, passkey verification, manual decisions, expiry, disarm and revocation | Automatic approval, VM gates, credentials, Vault and Deadbolt |
+| Context | Host, user, command, process ancestry and decision history | Screenshots, Live Peek, Quick Shell, transfers and desktop alerts |
+| Connectivity | Direct authenticated peer communication, existing transport | Required hosted accounts, Mesh execution and remote orchestration |
+
+The table describes the target. A check below stays open until the corresponding
+behavior has been verified. Keep optional capabilities in development. Omit
+unneeded services from the alpha distribution, close their host entry points
+and remove the corresponding controls. A hidden button is insufficient.
+
+A decision describes **authentication**. Linux sudo policy still applies,
+cached credentials may avoid a prompt, and local authentication can still
+succeed after a remote refusal. The log records the decision. It does not
+establish that a command ran or identify which biometric sensor was used.
+
+## Evidence required before inviting testers
+
+Record the commit, target, command or manual procedure, result and remaining
+limitations in the [progress handbook](progress/README.md). Keep pairing
+secrets, credentials and identifying host details out of evidence.
+
+- [ ] **Scope:** build the full and reduced configurations in CI. Check the
+  packaged file list, CLI, phone navigation, peer capabilities and reachable
+  handlers. Direct calls to excluded operations must have no effect.
+- [ ] **Trust:** verify full identity comparison, passkey enrollment, cancellation,
+  approval, reply and denial. Test expiry, duplicate responses, disarm, revoked
+  devices and reconnects. Never grant access because a response is missing.
+- [ ] **Recovery:** on a clean disposable host verify setup, password fallback
+  while offline, uninstall and restoration of the original configuration. Keep
+  a separate recovery session open throughout.
+- [ ] **Hardware:** complete the applicable [phone checks](DEVICE-CHECK.md) on
+  a physical iPhone and a Linux test host across separate networks. Check
+  host identity, command display, delivery of feedback and the signed decision
+  record. Record simulator results separately. Verify push before enabling it.
+- [ ] **Distribution:** document the supported platform, exact artifacts,
+  reproducible build, rollback and known limitations. Inspect release files
+  for private data. Stop rollout on any unexpected grant or lockout.
+
+## Release sequence
+
+1. **Interactive preview:** label the simulated phone and disposable Linux
+   guest. Keep the existing forwarding exercise distinct from a live PAM test.
+2. **Private trial:** after the gates above, start with five volunteers. Observe
+   installation, a harmless request, disarming and removal. Track where testers
+   need help and whether anyone comes back.
+3. **Public alpha:** after reviewing trial evidence, publish a numbered GitHub
+   prerelease with checksums, installation and recovery instructions. A green
+   build by itself does not authorize a release.
+
+## Branch policy
+
+- `dev` integrates the full product via focused `feat/*` and `fix/*` PRs.
+  Squash reviewed changes. Check the exact PR head before merging.
+- `release/0.2.0` starts at a verified `dev` commit. During stabilization accept
+  only relevant fixes, packaging, tests and documentation. Bring release fixes
+  back to `dev` promptly. Do not bulk-merge later development into the release.
+- CI runs for pushes and PRs targeting `dev`, `release/**` and `master`. Use
+  separate worktrees when developing and testing a candidate concurrently.
+- Tag verified candidates on the release line as `v0.2.0-alpha.1`,
+  `v0.2.0-alpha.2`, `v0.2.0-beta.1` and `v0.2.0-rc.1` as needed. Never move a
+  published tag. Mark prereleases explicitly in GitHub.
+- Keep `master` unchanged until stable review. Promote the reviewed release to
+  `master`, tag the verified stable commit `v0.2.0`, reconcile fixes with `dev`
+  and retire the release branch. Reserve `hotfix/*` for stable fixes.
+
+See [trust boundaries](trust-boundary.md), [security reporting](../SECURITY.md)
+and the [full development backlog](TODO.md). Features deferred here retain
+their own test obligations before they can be enabled.
