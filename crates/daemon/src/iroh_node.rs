@@ -22,9 +22,12 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use rand::Rng;
 use sudoloco_protocol::{
-    AgentIpcMessage, IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage,
-    PeerCapabilities,
+    AgentIpcMessage, IROH_ALPN_AUTH, IrohMessage, PeerCapabilities,
 };
+#[cfg(not(feature = "alpha"))]
+use sudoloco_protocol::IROH_ALPN;
+#[cfg(any(test, not(feature = "alpha")))]
+use sudoloco_protocol::{IROH_ALPN_STREAM, IROH_ALPN_VAULT};
 use tracing::{debug, info, warn};
 
 use crate::state::PairedPeer;
@@ -158,6 +161,7 @@ impl VaultSessions {
         inner.writes.remove(&key);
     }
 
+    #[cfg(not(feature = "alpha"))]
     pub(crate) fn grant_changed(&self, peer_hex: &str) {
         self.lock(peer_hex);
         // The host deadline may already be gone while another open page

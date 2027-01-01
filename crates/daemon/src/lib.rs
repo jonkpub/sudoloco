@@ -561,7 +561,10 @@ pub fn generate_qr(
     let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
     #[cfg(feature = "alpha")]
-    alpha::check_enrollment(&state)?;
+    {
+        alpha::origin(cfg)?;
+        alpha::check_enrollment(&state)?;
+    }
     let token = state.new_pairing_token();
     state.save(&cfg.state_path())?;
     let info = pairing::PairingInfo {
@@ -611,7 +614,9 @@ pub fn toggle_state(
 #[cfg(test)]
 mod cli_tests {
     use super::*;
-    use sudoloco_protocol::{PeerCapabilities, ScreenshotMode};
+    use sudoloco_protocol::PeerCapabilities;
+    #[cfg(not(feature = "alpha"))]
+    use sudoloco_protocol::ScreenshotMode;
 
     fn test_cfg(tag: &str) -> (PathBuf, Config) {
         let dir = std::env::temp_dir().join(format!(
@@ -673,6 +678,8 @@ mod cli_tests {
     #[test]
     fn qr_command_initializes_rotates_token_and_writes_png() {
         let (dir, cfg) = test_cfg("qr");
+        #[cfg(feature = "alpha")]
+        let cfg = Config { worker_url: None, ..cfg };
         let png = dir.join("out/pair.png");
 
         let info1 = generate_qr(&cfg, Some(&png)).unwrap();
@@ -683,6 +690,9 @@ mod cli_tests {
 
         let json_out = pairing::qr_output_json(&info1, Some(&png));
         assert_eq!(json_out["iroh_node_id"], info1.iroh_node_id);
+        #[cfg(feature = "alpha")]
+        assert!(json_out["pairing_url"].is_null());
+        #[cfg(not(feature = "alpha"))]
         assert!(json_out["pairing_url"].as_str().unwrap().contains(&info1.iroh_node_id));
         assert_eq!(json_out["qr_payload"], pairing::qr_payload(&info1));
         assert_eq!(json_out["png_path"], png.display().to_string());
@@ -720,6 +730,7 @@ mod cli_tests {
     #[test]
     fn alpha_toggles_only_armed_and_rejects_extra_pairing_tokens() {
         let (dir, cfg) = test_cfg("alpha-controls");
+        let cfg = Config { worker_url: None, ..cfg };
         assert!(toggle_state(&cfg, None, Some(true), None).is_err());
         assert!(toggle_state(&cfg, None, None, Some("window")).is_err());
         assert!(!cfg.state_path().exists());

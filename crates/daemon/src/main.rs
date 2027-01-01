@@ -142,7 +142,13 @@ async fn main() -> anyhow::Result<()> {
     let cfg = Config::from_env();
     #[cfg(feature = "alpha")]
     {
-        sudoloco_daemon::alpha::origin(&cfg)?;
+        if matches!(&cli.command, Command::Serve | Command::Pair | Command::Qr { .. }) {
+            sudoloco_daemon::alpha::origin(&cfg)?;
+            anyhow::ensure!(
+                std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() != Ok("1"),
+                "unset SUDOLOCO_VIEW_ONLY or use the development build"
+            );
+        }
         anyhow::ensure!(
             cfg.data_dir != std::path::Path::new("/var/lib/sudoloco")
                 && cfg.pam_socket != std::path::Path::new("/run/sudoloco/pam.sock"),

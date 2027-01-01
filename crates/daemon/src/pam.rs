@@ -56,7 +56,10 @@ async fn handle_pam_conn(ctx: std::sync::Arc<Ctx>, stream: UnixStream) -> anyhow
     let request: PamSocketRequest = serde_json::from_str(line.trim())
         .map_err(|e| anyhow!("malformed pam request: {e}"))?;
 
+    #[cfg(not(feature = "alpha"))]
     debug!(user = %request.user, command = %request.command, "sudo request");
+    #[cfg(feature = "alpha")]
+    debug!("sudo request");
 
     // Decide (bounded internally by ctx.sudo_wait plus small best-effort work).
     let (response, _record) = crate::decision::decide_sudo(&ctx, &request).await;

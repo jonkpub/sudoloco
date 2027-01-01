@@ -19,17 +19,24 @@ use std::time::{Duration, Instant};
 use anyhow::bail;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+#[cfg(any(test, not(feature = "alpha")))]
 use sudoloco_policy::{PolicyError, SudoPolicyAction};
 use sudoloco_protocol::{
-    AgentIpcMessage, AuditRecord, DecisionMethod, EncryptedEnvelope, IrohMessage,
-    NotificationRules, PamSocketRequest, PamSocketResponse, ScreenshotMode, SudoDecision,
+    AuditRecord, DecisionMethod, EncryptedEnvelope, IrohMessage,
+    PamSocketRequest, PamSocketResponse, SudoDecision,
     SudoRequestPayload, seal_json,
 };
 use tokio::sync::oneshot;
 use tracing::{debug, info, warn};
 
 use crate::worker::WorkerClient;
-use crate::{Ctx, AGENT_CONTEXT_TIMEOUT, PUSH_WAKE_TIMEOUT};
+use crate::{Ctx, PUSH_WAKE_TIMEOUT};
+#[cfg(not(feature = "alpha"))]
+use crate::AGENT_CONTEXT_TIMEOUT;
+#[cfg(not(feature = "alpha"))]
+use sudoloco_protocol::{AgentIpcMessage, ScreenshotMode};
+#[cfg(any(test, not(feature = "alpha")))]
+use sudoloco_protocol::NotificationRules;
 
 /// Best-effort budget for uploading one audit record to the Worker.
 const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
@@ -414,6 +421,7 @@ async fn immediate_decision(
 
 /// Ask the desktop agent for context (window + optional screenshot) with a
 /// hard 1.5s budget so a missing or slow agent never delays sudo.
+#[cfg(not(feature = "alpha"))]
 async fn request_agent_context(
     ctx: &Arc<Ctx>,
     request_id: &str,
@@ -439,6 +447,7 @@ async fn request_agent_context(
 }
 
 /// Advisory desktop context for a sudo request (never blocks for long).
+#[cfg(not(feature = "alpha"))]
 async fn fetch_advisory_context(
     ctx: &Arc<Ctx>,
     request_id: &str,
@@ -471,6 +480,7 @@ async fn fetch_advisory_context(
 /// capture (mode off, or the agent returned none). Force an ACTIVE-WINDOW
 /// capture — unless the active window is in the blocklist, in which case
 /// privacy wins and nothing is captured.
+#[cfg(not(feature = "alpha"))]
 async fn force_screenshot_capture(
     ctx: &Arc<Ctx>,
     request_id: &str,
@@ -531,6 +541,7 @@ pub fn publish_screenshot(
 
 /// Phase 4 gate outcome for a request under an optional user policy script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(test, not(feature = "alpha")))]
 enum PolicyGate {
     /// The script denied this command outright.
     Deny,
@@ -552,6 +563,7 @@ pub const POLICY_DENIED_REASON: &str = "policy_denied";
 /// `ForbiddenAutoAllow` attempt (or any script error) is logged and the
 /// request proceeds with Face ID enforced anyway. The policy can only ADD
 /// constraints: deny, or demand a screenshot.
+#[cfg(any(test, not(feature = "alpha")))]
 async fn policy_gate(rules: &NotificationRules, request: &SudoRequestPayload) -> PolicyGate {
     let Some(script) = rules.policy_script.clone() else {
         return PolicyGate::RequireFaceId;
@@ -812,9 +824,9 @@ mod tests {
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::{Signature, SigningKey};
     use sha2::{Digest, Sha256};
-    use sudoloco_protocol::{
-        AgentIpcMessage, DecisionMethod, GENESIS_HASH, WindowContext, verify_chain,
-    };
+    #[cfg(not(feature = "alpha"))]
+    use sudoloco_protocol::AgentIpcMessage;
+    use sudoloco_protocol::{DecisionMethod, GENESIS_HASH, WindowContext, verify_chain};
     use std::path::PathBuf;
 
     static DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1670,6 +1682,7 @@ mod tests {
 
     // ---- Phase 4: RequireFaceIdAndScreenshot forces an active-window shot ----
 
+    #[cfg(not(feature = "alpha"))]
     async fn wait_for_socket(sock: &std::path::Path) {
         for _ in 0..500 {
             if sock.exists() {
@@ -1680,6 +1693,7 @@ mod tests {
         panic!("agent socket never appeared at {}", sock.display());
     }
 
+    #[cfg(not(feature = "alpha"))]
     async fn read_agent_line(
         reader: &mut tokio::net::unix::OwnedReadHalf,
     ) -> Option<AgentIpcMessage> {
@@ -1694,6 +1708,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "alpha"))]
     fn reply_context(
         request_id: String,
         window_class: &str,
@@ -1872,7 +1887,12 @@ mod tests {
             }
         });
 
-        let ctx = test_ctx("livecache", fresh_state(), Some(&format!("http://{addr}")));
+        let worker = format!("http://{addr}");
+        let ctx = test_ctx(
+            "livecache",
+            fresh_state(),
+            (!cfg!(feature = "alpha")).then_some(worker.as_str()),
+        );
 
         let id = publish_screenshot(&ctx, Some(&[0xFF, 0xD8, 0xFF, 1, 2, 3]), "req-1")
             .expect("screenshot must publish to the live cache");
