@@ -167,8 +167,10 @@ Use Python 3.11+, Rust 1.101.0, the `wasm32-unknown-unknown` target, Node 24,
 the [Casket host contract](https://github.com/anomalyco/casket/tree/v0.1.0#host-contract).
 On Ubuntu 22.04, set `CASKET_LIBC_DEB` to the architecture-specific Ubuntu
 package downloaded in the workflow. The script checks the SHA-256 pin and
-extracts a temporary loader for Casket alone. It leaves the build toolchain
-and host libraries intact. On a compatible host, leave that variable unset.
+uses the runner’s `patchelf` to point a temporary copy of Casket at that
+loader and library directory. Both Casket processes need the same runtime.
+The script compares the executable code and read-only data with the pinned
+binary. It leaves the original binary, host libraries and build toolchain intact. On a compatible host, leave that variable unset.
 Stop if the runner cannot create the workspace. Leave host protections enabled.
 
 ```sh

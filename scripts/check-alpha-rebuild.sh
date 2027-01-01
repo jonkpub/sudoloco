@@ -43,14 +43,23 @@ if [[ $1 == linux && -n ${CASKET_LIBC_DEB:-} ]]; then
     cp -- "$CASKET_LIBC_DEB" "$tmp/libc.deb"
     (cd "$tmp" && echo "$digest  libc.deb" | sha256sum --check -)
     dpkg-deb -x "$tmp/libc.deb" "$tmp/runtime"
-    export CASKET_RUNTIME="$tmp/runtime/usr/lib/x86_64-linux-gnu" CASKET_BIN="$CASKET"
-    export CASKET="$tmp/run-casket"
-    cat > "$CASKET" <<'SH'
-#!/bin/bash
-set -eu
-exec "$CASKET_RUNTIME/ld-linux-x86-64.so.2" --library-path "$CASKET_RUNTIME" "$CASKET_BIN" "$@"
-SH
-    chmod 700 "$CASKET"
+    # Casket re-executes its own path to start the helper. Both processes
+    # must see the same loader. Relocate a temporary copy, keeping the
+    # pinned executable and the host toolchain untouched.
+    lib="$tmp/runtime/usr/lib/x86_64-linux-gnu"
+    patchelf --set-interpreter "$lib/ld-linux-x86-64.so.2" --set-rpath "$lib" \
+        --output "$tmp/casket" "$CASKET"
+    chmod 700 "$tmp/casket"
+    [[ $(patchelf --print-interpreter "$tmp/casket") == "$lib/ld-linux-x86-64.so.2" ]] || exit 1
+    [[ $(patchelf --print-rpath "$tmp/casket") == "$lib" ]] || exit 1
+    for section in .text .rodata; do
+        objcopy -O binary --only-section="$section" "$CASKET" "$tmp/original"
+        objcopy -O binary --only-section="$section" "$tmp/casket" "$tmp/relocated"
+        [[ -s $tmp/original ]] || exit 1
+        cmp "$tmp/original" "$tmp/relocated"
+    done
+    export CASKET="$tmp/casket"
+    echo 'Casket: verified loader, runtime search path, code and read-only data.'
 fi
 for n in a b; do
     if [[ $1 == linux ]]; then

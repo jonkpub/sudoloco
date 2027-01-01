@@ -46,7 +46,7 @@ jobs:
         run: |
           bash scripts/get-casket.sh
           # Jammy provides unprivileged namespaces; the Casket executable
-          # also needs a newer glibc. Only its launcher uses this runtime.
+          # also needs a newer glibc. Only Casket uses this runtime.
           curl -fsSL https://snapshot.ubuntu.com/ubuntu/20270101T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8.14_amd64.deb \
             -o "$RUNNER_TEMP/casket-libc.deb"
           echo "CASKET_LIBC_DEB=$RUNNER_TEMP/casket-libc.deb" >> "$GITHUB_ENV"
