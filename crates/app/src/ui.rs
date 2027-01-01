@@ -1498,6 +1498,16 @@ fn host_section_row(s: &App, host_id: &str, rows: &[&state::FeedRow], expanded: 
         .child(icon(&ic::CHEVRON_RIGHT, 13.0).color(k.c.icon_muted).rotate(if expanded {90.0} else {0.0}))
 }
 
+// PAM identifies the requester and the account sudo authenticates. It
+// does not report the effective account of the eventual command here.
+fn pam_identities(r: &sudoloco_protocol::SudoRequestPayload, k: &rune_kit::Kit) -> El {
+    col().key(format!("alpha-identities-{}", r.id)).gap(4.).w_full()
+        .child(text(format!("Requester: {}", r.ruser)).font(k.ty.mono).color(k.c.text_base).wrap())
+        .child(text(format!("PAM account: {}", r.user)).font(k.ty.mono).color(k.c.text_base).wrap())
+        .child(text("The PAM account is the user sudo authenticates.").font(k.ty.small)
+            .color(k.c.text_muted).wrap())
+}
+
 /// The pinned pending-`sudo` approval card.
 fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
     let r = &p.request;
@@ -1524,7 +1534,9 @@ fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
         .child(el().grow(1.0))
         .child(countdown);
 
-    // jon -> root
+    #[cfg(feature = "alpha")]
+    let as_row = pam_identities(r, k);
+    #[cfg(not(feature = "alpha"))]
     let as_row = row()
         .key("ruser-row")
         .gap(8.0)
@@ -1554,7 +1566,12 @@ fn request_details(p: &state::PendingSudo, k: &rune_kit::Kit) -> El {
                 .gap(6.0)
                 .center_y()
                 .child(icon(&ic::FOLDER, 11.0).color(k.c.icon_faint))
-                .child(text(r.cwd.clone()).font(k.ty.small).color(k.c.text_faint)),
+                .child(if cfg!(feature = "alpha") {
+                    let dir = if r.cwd.is_empty() { "Directory unavailable" } else { &r.cwd };
+                    text(dir.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.)
+                } else {
+                    text(r.cwd.clone()).font(k.ty.small).color(k.c.text_faint)
+                }),
         );
 
     // Process ancestry chips
@@ -2528,8 +2545,7 @@ fn audit_row(rec: sudoloco_protocol::AuditRecord, expanded: bool, k: &rune_kit::
         card = card.child(hairline(theme::c(theme::palette().hairline)));
         if cfg!(feature = "alpha") {
             card = card
-                .child(detail_kv("requested by", &rec.request.ruser, k))
-                .child(detail_kv("as", &rec.request.user, k))
+                .child(pam_identities(&rec.request, k))
                 .child(text(rec.decision.reason.clone()).font(k.ty.small).color(k.c.text_base)
                     .wrap().key(format!("alpha-reason-{seq}")))
                 .child(text("Records authentication only. The command may never have run.")

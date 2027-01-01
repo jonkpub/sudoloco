@@ -621,6 +621,38 @@ pub struct PamSocketRequest {
     pub process_chain: Vec<String>,
 }
 
+/// Leave long requests to local authentication instead of showing a prefix.
+pub const ALPHA_COMMAND_BYTES: usize = 1024;
+pub const ALPHA_PROCESS_LIMIT: usize = 5;
+
+impl PamSocketRequest {
+    /// Optional context must be safe to show if present. The alpha helper
+    /// omits unsupported values; the host checks the same limits on receipt.
+    pub fn alpha_name(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_graphic())
+    }
+
+    pub fn alpha_directory(dir: &str) -> bool {
+        dir.starts_with('/') && dir.len() <= 256
+            && dir.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+    }
+
+    /// Both ends of the alpha socket check the minimum context before a
+    /// phone prompt. PAM_USER is the account being authenticated. Neither
+    /// it nor PAM_RUSER identifies sudo's eventual run-as account.
+    pub fn alpha_reviewable(&self) -> bool {
+        self.pid > 1
+            && Self::alpha_name(&self.ruser)
+            && Self::alpha_name(&self.user)
+            && !self.command.trim().is_empty()
+            && self.command.len() <= ALPHA_COMMAND_BYTES
+            && self.command.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            && (self.cwd.is_empty() || Self::alpha_directory(&self.cwd))
+            && self.process_chain.len() <= ALPHA_PROCESS_LIMIT
+            && self.process_chain.iter().all(|name| Self::alpha_name(name))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PamSocketResponse {
     /// Human feedback, separate from the machine-readable authorization result.

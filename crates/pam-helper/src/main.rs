@@ -6,6 +6,7 @@
 //! 2. Reads `/proc/<ppid>/cmdline` for the invoking command and walks
 //!    `/proc/<pid>/stat` + `/proc/<pid>/cmdline` up to 5 ancestors to build the
 //!    `process_chain` (e.g. `["antigravity", "bash", "sudo id"]`, root-most first).
+//!    Alpha reads only the parent arguments and short ancestor names.
 //! 3. Connects to the loco Unix socket (fixed
 //!    per build profile), sends one `PamSocketRequest` JSON line and
 //!    reads one `PamSocketResponse` JSON line with a 65s budget.
@@ -13,6 +14,9 @@
 //!    daemon, timeout, malformed reply, denial) exits `1` cleanly.
 //!
 //! This binary never decides anything itself — all policy lives in loco.
+
+#[cfg(feature = "alpha")]
+mod alpha;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -22,7 +26,7 @@ use std::time::Duration;
 
 use sudoloco_protocol::{PamSocketRequest, PamSocketResponse};
 
-/// Default advisory socket owned by loco.
+/// Fixed root-only authentication socket owned by loco.
 #[cfg(feature = "alpha")]
 const DEFAULT_SOCKET_PATH: &str = sudoloco_protocol::ALPHA_PAM_SOCKET;
 #[cfg(not(feature = "alpha"))]
@@ -68,14 +72,22 @@ fn main() {
 /// through to the local password/Touch ID path).
 fn run() -> i32 {
     let socket = DEFAULT_SOCKET_PATH;
+    #[cfg(feature = "alpha")]
+    if !alpha::auth_service(&env_or_empty("PAM_SERVICE"), &env_or_empty("PAM_TYPE")) {
+        return 1;
+    }
+    let request = build_request(Path::new("/proc"));
+    #[cfg(feature = "alpha")]
+    if !request.alpha_reviewable() {
+        eprintln!("sudoloco: insufficient request context; use local authentication");
+        return 1;
+    }
     if let Ok(mut tty) = fs::OpenOptions::new().write(true).open("/dev/tty") {
         #[cfg(feature = "alpha")]
         let _ = writeln!(tty, "SudoLoco · Check the open app on your phone.");
         #[cfg(not(feature = "alpha"))]
         let _ = writeln!(tty, "sudoLoco · Check your phone or use the local fingerprint reader if enabled.");
     }
-
-    let request = build_request(Path::new("/proc"));
 
     match send_request(socket, &request, REQUEST_TIMEOUT) {
         Ok(response) => {
@@ -112,9 +124,18 @@ pub fn build_request(proc_root: &Path) -> PamSocketRequest {
         user: env_or_empty("PAM_USER"),
         ruser: env_or_empty("PAM_RUSER"),
         tty: env_or_empty("PAM_TTY"),
+        #[cfg(feature = "alpha")]
+        cwd: alpha::directory(env_cwd()),
+        #[cfg(not(feature = "alpha"))]
         cwd: env_cwd(),
+        #[cfg(feature = "alpha")]
+        command: alpha::command(proc_root, ppid).unwrap_or_default(),
+        #[cfg(not(feature = "alpha"))]
         command: read_cmdline(proc_root, ppid).unwrap_or_default(),
         pid: ppid,
+        #[cfg(feature = "alpha")]
+        process_chain: walk_with(proc_root, ppid, sudoloco_protocol::ALPHA_PROCESS_LIMIT, alpha::process_name),
+        #[cfg(not(feature = "alpha"))]
         process_chain: walk_process_chain(proc_root, ppid, MAX_CHAIN_ENTRIES),
     }
 }
@@ -194,10 +215,24 @@ pub fn cmdline_to_display(raw: &[u8]) -> Option<String> {
 /// is missing, or when `max` entries are collected. Processes with an empty
 /// cmdline (kernel threads, zombies) are skipped without breaking the chain.
 pub fn walk_process_chain(proc_root: &Path, start_pid: u32, max: usize) -> Vec<String> {
+    walk_with(proc_root, start_pid, max, read_cmdline)
+}
+
+fn walk_with(
+    proc_root: &Path,
+    start_pid: u32,
+    max: usize,
+    describe: fn(&Path, u32) -> Option<String>,
+) -> Vec<String> {
     let mut collected: Vec<String> = Vec::new();
     let mut pid = start_pid;
-    while pid > 1 && collected.len() < max {
-        if let Some(name) = read_cmdline(proc_root, pid) {
+    // On the alpha path limit visits too, even when a name is missing.
+    let visits = if cfg!(feature = "alpha") { max } else { usize::MAX };
+    for _ in 0..visits {
+        if pid <= 1 || collected.len() >= max {
+            break;
+        }
+        if let Some(name) = describe(proc_root, pid) {
             collected.push(name);
         }
         let stat = match fs::read_to_string(proc_root.join(pid.to_string()).join("stat")) {
@@ -214,7 +249,7 @@ pub fn walk_process_chain(proc_root: &Path, start_pid: u32, max: usize) -> Vec<S
 }
 
 /// Send one request JSON line and read one response JSON line over the daemon's
-/// advisory Unix socket, bounded by `timeout`.
+/// authentication socket, bounded by `timeout`.
 pub fn send_request(
     socket_path: &str,
     request: &PamSocketRequest,
@@ -229,7 +264,13 @@ pub fn send_request(
     stream.write_all(b"\n")?;
     stream.flush()?;
 
-    let mut reader = BufReader::new(stream.try_clone()?);
+    read_response(stream)
+}
+
+fn read_response(input: impl std::io::Read) -> std::io::Result<PamSocketResponse> {
+    // Bound allocation while reading, even when the peer never sends a newline.
+    let limited = std::io::Read::take(input, MAX_RESPONSE_BYTES as u64 + 1);
+    let mut reader = BufReader::new(limited);
     let mut buf = Vec::new();
     let read = reader.read_until(b'\n', &mut buf)?;
     if read == 0 {
@@ -244,8 +285,14 @@ pub fn send_request(
             "oversized response from loco",
         ));
     }
-    let text = String::from_utf8_lossy(&buf[..read]).trim().to_string();
-    serde_json::from_str(&text).map_err(|e| {
+    #[cfg(feature = "alpha")]
+    if !buf.ends_with(b"\n") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "incomplete response from loco",
+        ));
+    }
+    serde_json::from_slice(&buf).map_err(|e| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, format!("bad response json: {e}"))
     })
 }
@@ -451,6 +498,10 @@ mod tests {
         fake.proc(15, "15 (sudo) S 12 15 15", &["/usr/bin/sudo", "id"]);
         fake.self_stat("777 (sudoloco-pam) R 15 777 777");
 
+        #[cfg(feature = "alpha")]
+        for (pid, name) in [(10, "editor"), (12, "bash"), (15, "sudo")] {
+            fs::write(fake.path().join(pid.to_string()).join("comm"), format!("{name}\n")).unwrap();
+        }
         let req = build_request(fake.path());
         unsafe {
             std::env::remove_var("PAM_USER");
@@ -464,8 +515,12 @@ mod tests {
         assert_eq!(req.tty, "/dev/pts/3");
         assert_eq!(req.cwd, "/home/jon");
         assert_eq!(req.pid, 15);
-        assert_eq!(req.command, "sudo id");
-        assert_eq!(req.process_chain, vec!["antigravity", "bash", "sudo id"]);
+        #[cfg(feature = "alpha")]
+        let (command, chain) = ("/usr/bin/sudo id", ["editor", "bash", "sudo"]);
+        #[cfg(not(feature = "alpha"))]
+        let (command, chain) = ("sudo id", ["antigravity", "bash", "sudo id"]);
+        assert_eq!(req.command, command);
+        assert_eq!(req.process_chain, chain.to_vec());
 
         // It serialises to the canonical wire format.
         let json = serde_json::to_value(&req).unwrap();
@@ -476,9 +531,9 @@ mod tests {
                 "ruser": "jon",
                 "tty": "/dev/pts/3",
                 "cwd": "/home/jon",
-                "command": "sudo id",
+                "command": command,
                 "pid": 15,
-                "process_chain": ["antigravity", "bash", "sudo id"],
+                "process_chain": chain,
             })
         );
     }
@@ -514,6 +569,24 @@ mod tests {
             ))
             .to_string_lossy()
             .into_owned()
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_requires_a_complete_response_line() {
+        let mut frame = br#"{"approved":true,"reason":"approved"}"#.to_vec();
+        assert_eq!(read_response(frame.as_slice()).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        frame.push(b'\n');
+        assert!(read_response(frame.as_slice()).unwrap().approved);
+        // Corrupt the reason, leaving the approved flag and field names intact.
+        let index = frame.iter().rposition(|&b| b == b'o').unwrap();
+        frame[index] = 0xff;
+        assert!(read_response(frame.as_slice()).is_err());
+
+        let input = vec![b' '; MAX_RESPONSE_BYTES * 2];
+        let mut bytes = input.as_slice();
+        assert_eq!(read_response(&mut bytes).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(bytes.len(), MAX_RESPONSE_BYTES - 1);
     }
 
     #[test]

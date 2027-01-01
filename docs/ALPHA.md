@@ -31,6 +31,27 @@ cached credentials may avoid a prompt, and local authentication can still
 succeed after a remote refusal. The log records the decision. It does not
 establish that a command ran or identify which biometric sensor was used.
 
+### What the phone can show
+
+On [Ubuntu](https://manpages.ubuntu.com/manpages/noble/en/man5/sudoers.5.html),
+sudo usually authenticates the caller. **Requester** is `PAM_RUSER` and
+**PAM account** is `PAM_USER`. They can be identical. Neither field tells
+you which account will run a command. Compare both with the terminal.
+
+The helper reads the parent process's arguments from `/proc`, preserves
+argument boundaries and quotes empty or complex arguments as JSON strings.
+Treat this as observed context, never as a command to copy and execute.
+The helper sends up to five short process names for ancestry. These names may
+be incomplete or user-controlled. Directory and process names are advisory.
+Only approve a request you recognize and initiated yourself.
+
+Only the `sudo` authentication phase is eligible. The alpha requires a
+parent process, two printable ASCII account names (up to 64 bytes each)
+and a printable ASCII command (up to 1,024 bytes after quoting). Missing,
+partial or unsupported context leaves authentication on Linux. Rejected
+input creates no phone request and no signed phone decision. The host and
+helper bound each socket message while reading and require a complete line.
+
 ## Opt-in host build
 
 Development builds keep the existing features. For an isolated **Linux**
@@ -91,6 +112,7 @@ user, a clean checkout, the locked Cargo dependency cache, and the project's
 pinned Casket runner. With those prerequisites already in place:
 
 ```sh
+mkdir -p dist
 python3 scripts/casket-build.py dist/alpha-linux --alpha
 python3 scripts/check-alpha-host.py dist/alpha-linux/host
 sha256sum dist/alpha-linux/host/{loco,sudoloco-pam}
