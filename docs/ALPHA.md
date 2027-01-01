@@ -156,17 +156,27 @@ It records the commit, Git tree, toolchain and SHA-256 file list for two
 fresh builds of each target. Compare both the tree and the manifest digest
 for the same target across runners. It retains no executables and publishes no release.
 
-To repeat it, use a clean, disposable Ubuntu 24.04 x86-64 checkout with
-Python 3.11+, Rust 1.101.0, the `wasm32-unknown-unknown` target, Node 24,
+Use separate clean, disposable x86-64 build runners. The Linux host check
+uses Ubuntu 22.04 with unprivileged namespaces. The Ubuntu 24.04 hosted
+runner refused Casket's user mapping. The target for the login and recovery
+trial remains Ubuntu 24.04. The phone build runs on Ubuntu 24.04 and needs
+the native dependencies for build scripts as well as the WASM graph.
+
+Use Python 3.11+, Rust 1.101.0, the `wasm32-unknown-unknown` target, Node 24,
 `wasm-bindgen-cli` 0.2.130 and the verified Casket 0.1.0 runner. Follow
 the [Casket host contract](https://github.com/anomalyco/casket/tree/v0.1.0#host-contract).
-Stop if the runner cannot create its isolated workspace. Leave the host's
-sandbox settings in place.
+On Ubuntu 22.04, set `CASKET_LIBC_DEB` to the architecture-specific Ubuntu
+package downloaded in the workflow. The script checks the SHA-256 pin and
+extracts a temporary loader for Casket alone. It leaves the build toolchain
+and host libraries intact. On a compatible host, leave that variable unset.
+Stop if the runner cannot create the workspace. Leave host protections enabled.
 
 ```sh
+# Linux host runner
 cargo fetch --locked --target x86_64-unknown-linux-gnu
-cargo fetch --locked --target wasm32-unknown-unknown
 bash scripts/check-alpha-rebuild.sh linux
+# Phone build runner
+cargo fetch --locked --target x86_64-unknown-linux-gnu --target wasm32-unknown-unknown
 bash scripts/check-alpha-rebuild.sh web
 ```
 

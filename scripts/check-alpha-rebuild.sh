@@ -35,6 +35,23 @@ rustc -Vv
 cargo --version
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+# Hosted Jammy runners can create user namespaces, but their glibc predates
+# Casket's GLIBC_2.36 requirement. Run only Casket with the verified Noble
+# loader. No package installation, change to host policy or fallback build.
+if [[ $1 == linux && -n ${CASKET_LIBC_DEB:-} ]]; then
+    digest=d8a19cfaa7f524f8027ba84763c984c2ca1667cc73f22c8bf9b9f8160e1019b6
+    cp -- "$CASKET_LIBC_DEB" "$tmp/libc.deb"
+    (cd "$tmp" && echo "$digest  libc.deb" | sha256sum --check -)
+    dpkg-deb -x "$tmp/libc.deb" "$tmp/runtime"
+    export CASKET_RUNTIME="$tmp/runtime/usr/lib/x86_64-linux-gnu" CASKET_BIN="$CASKET"
+    export CASKET="$tmp/run-casket"
+    cat > "$CASKET" <<'SH'
+#!/bin/bash
+set -eu
+exec "$CASKET_RUNTIME/ld-linux-x86-64.so.2" --library-path "$CASKET_RUNTIME" "$CASKET_BIN" "$@"
+SH
+    chmod 700 "$CASKET"
+fi
 for n in a b; do
     if [[ $1 == linux ]]; then
         python3 scripts/casket-build.py "$tmp/$n" --alpha
