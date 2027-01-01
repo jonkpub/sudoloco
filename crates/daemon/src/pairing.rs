@@ -47,7 +47,7 @@ pub fn pairing_confirmation(
 /// macOS, a native local confirmation dialog). Fails closed if neither is
 /// available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "alpha")))]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
         let gui_dir = resolve_gui_dir_from_env(
             std::env::var("SUDOLOCO_GUI_DIR").ok().as_deref(),
@@ -75,11 +75,11 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     let mut tty = match tty_result {
         Ok(tty) => tty,
         Err(_tty_err) => {
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_os = "macos", not(feature = "alpha")))]
             {
                 return confirm_pairing_on_macos_dialog(candidate);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(not(target_os = "macos"), feature = "alpha"))]
             {
                 return Err(_tty_err)
                     .context("opening controlling terminal for pairing confirmation");
@@ -112,7 +112,7 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     Ok(entered.trim() == candidate.fingerprint)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn resolve_gui_dir_from_env(
     gui_dir: Option<&str>,
     data_dir: Option<&str>,
@@ -124,7 +124,7 @@ fn resolve_gui_dir_from_env(
         .map(std::path::PathBuf::from)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn configured_agent_uid_from_env(raw: Option<&str>) -> anyhow::Result<Option<u32>> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -139,17 +139,17 @@ fn configured_agent_uid_from_env(raw: Option<&str>) -> anyhow::Result<Option<u32
     Ok(Some(uid))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn o_nofollow_flag() -> i32 {
     libc::O_NOFOLLOW
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn o_nonblock_flag() -> i32 {
     libc::O_NONBLOCK
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn warn_untrusted_decision(err: &anyhow::Error) {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -165,7 +165,7 @@ fn warn_untrusted_decision(err: &anyhow::Error) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn open_regular_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -181,7 +181,7 @@ fn open_regular_nofollow(path: &std::path::Path) -> std::io::Result<std::fs::Fil
     opts.open(path)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn read_verified_pair_decision(
     dec_path: &std::path::Path,
     allowed_uids: &[u32],
@@ -223,7 +223,7 @@ fn read_verified_pair_decision(
     Ok(None)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn confirm_pairing_via_gui_file(
     candidate: &PairingConfirmation,
     gui_dir: &std::path::Path,
@@ -312,7 +312,7 @@ fn confirm_pairing_via_gui_file(
     Ok(approved)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn prepare_gui_dir(
     gui_dir: &std::path::Path,
     dedicated: bool,
@@ -353,7 +353,7 @@ fn prepare_gui_dir(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn primary_gid_for_uid(uid: u32) -> Option<u32> {
     let pw = unsafe { libc::getpwuid(uid) };
     if pw.is_null() {
@@ -363,7 +363,7 @@ fn primary_gid_for_uid(uid: u32) -> Option<u32> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn pairing_lock_path(gui_dir: &std::path::Path, dedicated: bool) -> std::path::PathBuf {
     if dedicated {
         gui_dir
@@ -376,7 +376,7 @@ fn pairing_lock_path(gui_dir: &std::path::Path, dedicated: bool) -> std::path::P
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Result<std::fs::File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -415,7 +415,7 @@ fn open_pairing_lock(gui_dir: &std::path::Path, dedicated: bool) -> anyhow::Resu
     Ok(file)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, any(test, not(feature = "alpha"))))]
 fn remove_handshake_file(path: &std::path::Path) -> anyhow::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() || meta.file_type().is_file() => {
@@ -429,7 +429,7 @@ fn remove_handshake_file(path: &std::path::Path) -> anyhow::Result<()> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "alpha")))]
 fn confirm_pairing_on_macos_dialog(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
     let message = format!(
         "A device just scanned your SudoLoco QR code and is requesting to pair with this Mac.\n\nDevice ID: {}…\nFingerprint: {}…\n\nApprove only if you just scanned this on your phone.",
@@ -476,7 +476,7 @@ pub fn new_pairing_token() -> String {
 /// The canonical pairing document (also embedded in the QR when no worker URL
 /// is configured).
 pub fn pairing_json(info: &PairingInfo) -> serde_json::Value {
-    serde_json::json!({
+    let mut data = serde_json::json!({
         "v": 1,
         "host_id": info.host_id,
         "hostname": info.hostname,
@@ -485,7 +485,11 @@ pub fn pairing_json(info: &PairingInfo) -> serde_json::Value {
         "host_pubkey_b64": info.host_pubkey_b64,
         "pairing_token": info.pairing_token,
         "rp_id": info.webauthn_rp_id,
-    })
+    });
+    if cfg!(feature = "alpha") {
+        data["profile"] = sudoloco_protocol::ALPHA_PROFILE.into();
+    }
+    data
 }
 
 /// PWA pairing URL when a Worker serves the UI: `<worker>/#/pair?...`.
@@ -936,6 +940,7 @@ mod tests {
         let payload = qr_payload(&info);
         let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert_eq!(parsed["iroh_node_id"], "ab".repeat(32));
+        assert_eq!(parsed["profile"].as_str(), cfg!(feature = "alpha").then_some(sudoloco_protocol::ALPHA_PROFILE));
     }
 
     #[test]

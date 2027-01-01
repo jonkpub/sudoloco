@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+/// Pairing hint to avoid mixing test profiles. Authorization is enforced by the host.
+pub const ALPHA_PROFILE: &str = "sudo-alpha-1";
+/// Fixed local channel shared only by the reduced Linux helper and host.
+pub const ALPHA_PAM_SOCKET: &str = "/run/sudoloco-alpha/pam.sock";
+
 pub const IROH_ALPN_AUTH: &[u8] = b"/sudoloco/auth/1";
 pub const IROH_ALPN_STREAM: &[u8] = b"/sudoloco/stream/1";
 pub const IROH_ALPN_VAULT: &[u8] = b"/sudoloco/vault/1";

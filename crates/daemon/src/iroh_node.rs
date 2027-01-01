@@ -22,14 +22,19 @@ use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use rand::Rng;
 use sudoloco_protocol::{
-    AgentIpcMessage, IROH_ALPN, IROH_ALPN_AUTH, IROH_ALPN_STREAM, IROH_ALPN_VAULT, IrohMessage,
-    PeerCapabilities,
+    AgentIpcMessage, IROH_ALPN_AUTH, IrohMessage, PeerCapabilities,
 };
+#[cfg(not(feature = "alpha"))]
+use sudoloco_protocol::IROH_ALPN;
+#[cfg(any(test, not(feature = "alpha")))]
+use sudoloco_protocol::{IROH_ALPN_STREAM, IROH_ALPN_VAULT};
 use tracing::{debug, info, warn};
 
 use crate::state::PairedPeer;
 use crate::{Ctx, VAULT_BRIDGE_TIMEOUT};
 mod vault;
+#[cfg(all(test, feature = "alpha"))]
+mod alpha_tests;
 
 /// Isolated protocol lanes served on the host endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +161,7 @@ impl VaultSessions {
         inner.writes.remove(&key);
     }
 
+    #[cfg(any(test, not(feature = "alpha")))]
     pub(crate) fn grant_changed(&self, peer_hex: &str) {
         self.lock(peer_hex);
         // The host deadline may already be gone while another open page
@@ -417,7 +423,7 @@ pub async fn read_msg(recv: &mut RecvStream) -> anyhow::Result<Option<IrohMessag
 // explicit port, avoid starting relay, DNS publication and gateway probes.
 // The same ALPN handlers and authenticated handshake run in both modes.
 fn host_builder() -> anyhow::Result<iroh::endpoint::Builder> {
-    #[cfg(feature = "site-preview")]
+    #[cfg(all(feature = "site-preview", not(feature = "alpha")))]
     if let Some(raw) = std::env::var_os("SUDOLOCO_PREVIEW_PORT") {
         let port = raw
             .to_str()
@@ -435,47 +441,49 @@ fn host_builder() -> anyhow::Result<iroh::endpoint::Builder> {
     Ok(Endpoint::builder(iroh::endpoint::presets::N0))
 }
 
-/// Bind the host endpoint with the persisted secret (stable NodeID) and spawn
-/// the router accepting all three isolated ALPN lanes (`/sudoloco/auth/1`,
-/// `/sudoloco/stream/1`, `/sudoloco/vault/1`).
+// Use the same list for the advertised protocols and the router.
+const HOST_LANES: &[(&[u8], IrohLane)] = &[
+    (IROH_ALPN_AUTH, IrohLane::Auth),
+    #[cfg(not(feature = "alpha"))]
+    (IROH_ALPN_STREAM, IrohLane::Stream),
+    #[cfg(not(feature = "alpha"))]
+    (IROH_ALPN_VAULT, IrohLane::Vault),
+];
+
+/// Bind the host endpoint with the persisted secret (stable NodeID).
 pub async fn start_endpoint(ctx: &std::sync::Arc<Ctx>) -> anyhow::Result<(Endpoint, Router)> {
+    bind_host(ctx, host_builder()?).await
+}
+
+async fn bind_host(
+    ctx: &std::sync::Arc<Ctx>,
+    builder: iroh::endpoint::Builder,
+) -> anyhow::Result<(Endpoint, Router)> {
     let secret_bytes = ctx.state.lock().unwrap().iroh_secret_key()?;
     let secret = SecretKey::from_bytes(&secret_bytes);
-    let endpoint = host_builder()?
+    let endpoint = builder
         .secret_key(secret)
-        .alpns(vec![
-            IROH_ALPN_AUTH.to_vec(),
-            IROH_ALPN_STREAM.to_vec(),
-            IROH_ALPN_VAULT.to_vec(),
-        ])
+        .alpns(HOST_LANES.iter().map(|(alpn, _)| alpn.to_vec()).collect::<Vec<_>>())
         .bind()
         .await
         .map_err(|e| anyhow!("iroh bind failed: {e:#}"))?;
 
-    let router = Router::builder(endpoint.clone())
-        .accept(
-            IROH_ALPN_AUTH,
-            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Auth },
-        )
-        .accept(
-            IROH_ALPN_STREAM,
-            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Stream },
-        )
-        .accept(
-            IROH_ALPN_VAULT,
-            LaneHandler { ctx: ctx.clone(), lane: IrohLane::Vault },
-        )
-        .spawn();
+    let mut router = Router::builder(endpoint.clone());
+    for &(alpn, lane) in HOST_LANES {
+        router = router.accept(alpn, LaneHandler { ctx: ctx.clone(), lane });
+    }
+    let router = router.spawn();
 
     let reporter = endpoint.clone();
     tokio::spawn(async move {
         reporter.online().await;
-        debug!("iroh endpoint is online (3 lanes registered)");
+        debug!(lanes = HOST_LANES.len(), "iroh endpoint is online");
     });
 
     Ok((endpoint, router))
 }
 
+#[cfg(not(feature = "alpha"))]
 /// Bind the host endpoint with the persisted secret and mount a single custom
 /// handler on `IROH_ALPN_AUTH` (used by `vm-gate`).
 pub async fn start_endpoint_with<P: ProtocolHandler>(
@@ -796,6 +804,25 @@ async fn handle_lane_message(
     sink: &mut ReplySink<'_>,
     msg: IrohMessage,
 ) -> anyhow::Result<()> {
+    // The auth protocol is shared with full clients. Keep this allowlist
+    // before dispatch (including replies on host-initiated streams).
+    #[cfg(feature = "alpha")]
+    if lane != IrohLane::Auth || !matches!(
+        &msg,
+        IrohMessage::Hello { .. }
+            | IrohMessage::Ping { .. }
+            | IrohMessage::Pong { .. }
+            | IrohMessage::PairComplete { .. }
+            | IrohMessage::ApproveWebAuthn { .. }
+            | IrohMessage::ReplyRequest { .. }
+            | IrohMessage::DenyRequest { .. }
+            | IrohMessage::FeedHistoryRequest
+            | IrohMessage::EarlierActivity { .. }
+            | IrohMessage::DecisionPoll { .. }
+    ) {
+        return Ok(());
+    }
+
     match msg {
         IrohMessage::Hello { peer_name, protocol_version } => {
             debug!(?lane, "hello from {peer_name} (protocol v{protocol_version})");
@@ -1607,6 +1634,8 @@ where
         let state = ctx.state.lock().unwrap();
         let _guard = crate::state_lock(&ctx.state_path).ok()?;
         let current = crate::state::State::load(&ctx.state_path).ok()?;
+        #[cfg(feature = "alpha")]
+        crate::alpha::check_enrollment(&current).ok()?;
         if current.host_id != state.host_id || !current.pairing_token_matches(&pairing_token) {
             warn!("pairing attempt with invalid token from {peer_hex}");
             return None;
@@ -1648,6 +1677,8 @@ where
     let mut state = ctx.state.lock().unwrap();
     let _guard = crate::state_lock(&ctx.state_path).ok()?;
     let mut current = crate::state::State::load(&ctx.state_path).ok()?;
+    #[cfg(feature = "alpha")]
+    crate::alpha::check_enrollment(&current).ok()?;
     if current.host_id != state.host_id || !current.pairing_token_matches(&pairing_token) {
         warn!(peer = %peer_hex, "pairing token changed before confirmation completed");
         return None;
@@ -1660,6 +1691,9 @@ where
         device_name,
         webauthn_cred_id: Some(credential_id.to_string()),
         webauthn_pubkey_b64: Some(canonical_pubkey_b64),
+        #[cfg(feature = "alpha")]
+        capabilities: crate::alpha::PHONE,
+        #[cfg(not(feature = "alpha"))]
         capabilities: PeerCapabilities::default(),
     });
     current.audit_seq = state.audit_seq;
@@ -1861,6 +1895,26 @@ mod tests {
         let reloaded = crate::state::State::load(&path).unwrap();
         assert!(reloaded.find_peer(&peer_hex).is_some());
         assert!(!reloaded.pairing_token_matches(&token));
+        #[cfg(feature = "alpha")]
+        {
+            assert_eq!(reloaded.find_peer(&peer_hex).unwrap().capabilities, crate::alpha::PHONE);
+            let mut disk = reloaded.clone();
+            let next = disk.new_pairing_token();
+            disk.save(&path).unwrap();
+            let other = "cd".repeat(32);
+            assert!(complete_pairing(
+                &ctx,
+                &other,
+                next,
+                "other".into(),
+                other.clone(),
+                Some("another".into()),
+                Some(public_key_b64.clone()),
+                |_| panic!("only one paired phone is allowed"),
+            )
+            .is_none());
+            assert_eq!(State::load(&path).unwrap().paired_peers.len(), 1);
+        }
         // A confirmed token is one-time; replay cannot reach confirmation or
         // obtain another PairAck.
         assert!(complete_pairing(
@@ -1876,6 +1930,7 @@ mod tests {
         .is_none());
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn lanes_isolate_verdicts_streams_and_vault_with_ttl() {
         use p256::ecdsa::signature::Signer;
@@ -2308,7 +2363,7 @@ mod tests {
             assert!(out.is_empty(), "raw screenshot id {raw_id} must not be served");
         }
 
-        // can_sudo peer can fetch by the bound request_id.
+        // Only the full build serves the bound screenshot.
         out.clear();
         handle_lane_message(
             &ctx,
@@ -2319,8 +2374,13 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(out.len(), 1);
-        assert!(matches!(&out[0], IrohMessage::ContextBlob { request_id, .. } if request_id == "req-1"));
+        #[cfg(feature = "alpha")]
+        assert!(out.is_empty());
+        #[cfg(not(feature = "alpha"))]
+        {
+            assert_eq!(out.len(), 1);
+            assert!(matches!(&out[0], IrohMessage::ContextBlob { request_id, .. } if request_id == "req-1"));
+        }
     }
 
     #[test]

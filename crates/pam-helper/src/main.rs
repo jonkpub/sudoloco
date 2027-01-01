@@ -7,7 +7,7 @@
 //!    `/proc/<pid>/stat` + `/proc/<pid>/cmdline` up to 5 ancestors to build the
 //!    `process_chain` (e.g. `["antigravity", "bash", "sudo id"]`, root-most first).
 //! 3. Connects to the loco Unix socket (fixed
-//!    `/run/sudoloco/pam.sock`), sends one `PamSocketRequest` JSON line and
+//!    per build profile), sends one `PamSocketRequest` JSON line and
 //!    reads one `PamSocketResponse` JSON line with a 65s budget.
 //! 4. Exits `0` ONLY when `approved == true`; every other outcome (missing
 //!    daemon, timeout, malformed reply, denial) exits `1` cleanly.
@@ -23,6 +23,9 @@ use std::time::Duration;
 use sudoloco_protocol::{PamSocketRequest, PamSocketResponse};
 
 /// Default advisory socket owned by loco.
+#[cfg(feature = "alpha")]
+const DEFAULT_SOCKET_PATH: &str = sudoloco_protocol::ALPHA_PAM_SOCKET;
+#[cfg(not(feature = "alpha"))]
 const DEFAULT_SOCKET_PATH: &str = "/run/sudoloco/pam.sock";
 /// Maximum number of ancestor entries in `process_chain`.
 pub const MAX_CHAIN_ENTRIES: usize = 5;

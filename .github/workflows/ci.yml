@@ -20,6 +20,8 @@ jobs:
         run: python3 scripts/check-anomaly-pins.py
       - run: cargo test --workspace --locked
       - run: cargo test --locked -p sudoloco-agent --features deadbolt-plugin
+      - name: Test direct-only Linux host and PAM helper
+        run: cargo test --locked -p sudoloco-daemon -p sudoloco-pam --features alpha
 
   wasm-pwa-build:
     name: PWA WASM build

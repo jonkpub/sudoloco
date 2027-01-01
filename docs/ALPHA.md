@@ -31,6 +31,43 @@ cached credentials may avoid a prompt, and local authentication can still
 succeed after a remote refusal. The log records the decision. It does not
 establish that a command ran or identify which biometric sensor was used.
 
+## Opt-in host build
+
+Development builds keep the existing features. For an isolated **Linux**
+test build, enable `alpha` on **both** the daemon and the PAM helper. These
+commands build and test local artifacts; they do not install either binary:
+
+```sh
+cargo test --locked -p sudoloco-daemon -p sudoloco-pam --features alpha
+cargo build --locked --target-dir target/alpha -p sudoloco-daemon --bin loco --features alpha
+cargo build --locked --target-dir target/alpha -p sudoloco-pam --features alpha
+target/alpha/debug/loco --help
+```
+
+Only `loco` and `sudoloco-pam` belong in the Linux bundle. Do not use the
+full-product installer. No live PAM change is part of this check.
+
+- Use a clean host. The profile defaults to `/var/lib/sudoloco-alpha`,
+  `/etc/sudoloco-alpha/env` and `/run/sudoloco-alpha/pam.sock`. Keep data,
+  sockets, and browser storage separate from every other build. Never point a
+  test at existing keys, a development state file or a real service socket.
+- Set `SUDOLOCO_RP_ID` to the exact lowercase hostname serving the trusted
+  phone app at `https://<hostname>` (default port). Leave
+  `SUDOLOCO_WORKER_URL` unset. The host pins that origin even without a
+  Worker. iroh still uses its configured discovery and relay infrastructure.
+- Run `loco pair` in a foreground terminal. Compare the full fingerprint on
+  both devices. Background GUI confirmation and enrollment of a second phone
+  are disabled. Revoke the old phone before enrolling another.
+- Only the auth protocol is registered. The allowlist covers pairing, status,
+  liveness, decisions and requests for activity. It rejects delivery changes,
+  screenshots, transfers, shell, stream and credential operations even from a
+  paired client. The local admin socket only revokes. No desktop agent,
+  secrets broker, policy evaluation or fingerprint helper starts.
+- Use `loco toggle --armed false` to pause remote approval. Use
+  `loco status` and `loco revoke <full-node-id>` with the running daemon.
+  A direct-only phone receives live signed decisions; durable history after
+  reconnect and the physical-device drill still need verification.
+
 ## Evidence required before inviting testers
 
 Record the commit, target, command or manual procedure, result and remaining

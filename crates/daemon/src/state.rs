@@ -25,6 +25,13 @@ use sudoloco_protocol::{
 
 pub const STATE_VERSION: u32 = 1;
 
+pub(crate) fn initial_rules() -> NotificationRules {
+    #[cfg(feature = "alpha")]
+    { crate::alpha::rules() }
+    #[cfg(not(feature = "alpha"))]
+    { NotificationRules::default() }
+}
+
 /// A device that completed pairing over the iroh plane.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairedPeer {
@@ -102,7 +109,7 @@ impl State {
             paired_peers: Vec::new(),
             audit_seq: 0,
             last_audit_hash: GENESIS_HASH.to_string(),
-            rules: NotificationRules::default(),
+            rules: initial_rules(),
             rules_version: 0,
             active_pairing_token: None,
             disarmed: false,

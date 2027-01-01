@@ -15,11 +15,9 @@ use sudoloco_daemon::state::State;
 use sudoloco_daemon::{Config, Ctx};
 
 #[derive(Debug, Parser)]
-#[command(
-    name = "loco",
-    version,
-    about = "sudoloco host daemon: two-plane sudo approvals, notifications, audit"
-)]
+#[command(name = "loco", version)]
+#[cfg_attr(feature = "alpha", command(about = "SudoLoco alpha: direct Linux sudo approvals"))]
+#[cfg_attr(not(feature = "alpha"), command(about = "sudoloco host daemon: two-plane sudo approvals, notifications, audit"))]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -27,7 +25,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Run the daemon (binds sockets, iroh endpoint, worker sync).
+    /// Run the host daemon.
     Serve,
     /// Generate a pairing token, print a QR/URL, then serve until pairing
     /// completes (and beyond; Ctrl+C stops the daemon).
@@ -42,6 +40,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Arm or disarm remote sudo approval.
+    #[cfg(feature = "alpha")]
+    Toggle {
+        #[arg(long, required = true)]
+        armed: Option<bool>,
+    },
+    #[cfg(not(feature = "alpha"))]
     /// Update armed / notification forwarding / screenshot rules in state.json
     /// and print the updated status JSON.
     Toggle {
@@ -63,10 +68,12 @@ enum Command {
     },
     /// Revoke one direct pairing by its full NodeID. Requires a running daemon.
     Revoke { node_id: String },
+    #[cfg(not(feature = "alpha"))]
     /// Allow or deny Face ID-confirmed login changes from one paired phone.
     VaultWrites { node_id: String, #[arg(value_parser=["on","off"])] mode: String },
     /// Wipe the persisted state: unpairs every device and rotates all keys.
     Reset,
+    #[cfg(not(feature = "alpha"))]
     /// Suspend a PsychoScript gate program at `requestApproval`, teleport the
     /// suspended VM to a paired device (iroh plane + blind push wake), wait
     /// for a decision and print JSON. A reply stops the script. Decisions
@@ -83,6 +90,7 @@ enum Command {
         #[arg(long, default_value_t = 60)]
         timeout_secs: u64,
     },
+    #[cfg(not(feature = "alpha"))]
     /// Request one Deadbolt field with desktop Touch ID or paired phone approval.
     SecretRequest {
         /// `deadbolt://item/field` reference to release after approval.
@@ -110,12 +118,14 @@ enum Command {
         #[arg(last = true)]
         command: Vec<String>,
     },
+    #[cfg(not(feature = "alpha"))]
     /// List active secret leases (redacted metadata only).
     SecretLeases {
         /// Output machine-readable JSON on stdout.
         #[arg(long)]
         json: bool,
     },
+    #[cfg(not(feature = "alpha"))]
     /// Revoke an active secret lease immediately.
     SecretRevoke { lease_id: String },
 }
@@ -130,29 +140,53 @@ async fn main() -> anyhow::Result<()> {
 
     let cli = Cli::parse();
     let cfg = Config::from_env();
+    #[cfg(feature = "alpha")]
+    {
+        if matches!(&cli.command, Command::Serve | Command::Pair | Command::Qr { .. }) {
+            sudoloco_daemon::alpha::origin(&cfg)?;
+            anyhow::ensure!(
+                std::env::var("SUDOLOCO_VIEW_ONLY").as_deref() != Ok("1"),
+                "unset SUDOLOCO_VIEW_ONLY or use the development build"
+            );
+        }
+        anyhow::ensure!(
+            cfg.data_dir != std::path::Path::new("/var/lib/sudoloco")
+                && cfg.pam_socket != std::path::Path::new("/run/sudoloco/pam.sock"),
+            "use a separate data directory and PAM socket for the alpha host"
+        );
+    }
 
     match cli.command {
         Command::Status { json } => status(&cfg, json),
+        #[cfg(feature = "alpha")]
+        Command::Toggle { armed } => toggle(&cfg, armed, None, None),
         Command::Qr { png, json } => qr(&cfg, png, json),
+        #[cfg(not(feature = "alpha"))]
         Command::Toggle { armed, forward, screenshots } => {
             toggle(&cfg, armed, forward, screenshots.as_deref())
         }
         Command::Revoke { node_id } => {
             sudoloco_daemon::admin::request(&cfg, &node_id).await?;
+            #[cfg(feature = "alpha")]
+            println!("Direct pairing revoked.");
+            #[cfg(not(feature = "alpha"))]
             println!("Direct pairing revoked. Retire any worker grants and notification subscriptions separately.");
             Ok(())
         }
+        #[cfg(not(feature = "alpha"))]
         Command::VaultWrites { node_id, mode } => {
             sudoloco_daemon::admin::vault_writes(&cfg, &node_id, mode == "on").await?;
             println!("Vault writes {mode}. Unlock the phone vault again.");
             Ok(())
         }
-        Command::Reset => reset(&cfg),
+        Command::Reset => reset(&cfg).await,
         Command::Pair => run(cfg, Mode::Pair).await,
         Command::Serve => run(cfg, Mode::Serve).await,
+        #[cfg(not(feature = "alpha"))]
         Command::VmGate { script, title, timeout_secs } => {
             vm_gate(cfg, script, title, timeout_secs).await
         }
+        #[cfg(not(feature = "alpha"))]
         Command::SecretRequest {
             reference,
             requester,
@@ -163,11 +197,14 @@ async fn main() -> anyhow::Result<()> {
             env,
             command,
         } => secret_request(reference, requester, purpose, ttl, timeout_secs, exec, env, command).await,
+        #[cfg(not(feature = "alpha"))]
         Command::SecretLeases { json } => secret_leases(json).await,
+        #[cfg(not(feature = "alpha"))]
         Command::SecretRevoke { lease_id } => secret_revoke(lease_id).await,
     }
 }
 
+#[cfg(not(feature = "alpha"))]
 /// `loco vm-gate --script <path> --title <title>`: run the gate
 /// program, teleport the suspended VM state to a paired device, wait for the
 /// device response, and print its JSON result on stdout.
@@ -198,6 +235,7 @@ async fn vm_gate(cfg: Config, script: PathBuf, title: String, timeout_secs: u64)
     Ok(())
 }
 
+#[cfg(not(feature = "alpha"))]
 async fn secret_request(
     reference: String,
     requester: String,
@@ -301,6 +339,7 @@ async fn secret_request(
     }
 }
 
+#[cfg(not(feature = "alpha"))]
 async fn secret_leases(json: bool) -> anyhow::Result<()> {
     let response = sudoloco_daemon::secret::ipc_request(
         &sudoloco_daemon::secret::secret_socket_path(),
@@ -327,6 +366,7 @@ async fn secret_leases(json: bool) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(not(feature = "alpha"))]
 async fn secret_revoke(lease_id: String) -> anyhow::Result<()> {
     let response = sudoloco_daemon::secret::ipc_request(
         &sudoloco_daemon::secret::secret_socket_path(),
@@ -368,14 +408,14 @@ async fn daemon_already_serving(cfg: &Config) -> bool {
     if daemon_socket_live(&cfg.pam_socket).await {
         return true;
     }
-    if daemon_socket_live(&cfg.agent_socket).await {
+    if !cfg!(feature = "alpha") && daemon_socket_live(&cfg.agent_socket).await {
         return true;
     }
     let revoke = cfg.state_path().with_file_name("revoke.sock");
     if daemon_socket_live(&revoke).await {
         return true;
     }
-    daemon_socket_live(&sudoloco_daemon::secret::secret_socket_path()).await
+    !cfg!(feature = "alpha") && daemon_socket_live(&sudoloco_daemon::secret::secret_socket_path()).await
 }
 
 async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
@@ -399,6 +439,14 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         .unwrap_or_else(sudoloco_daemon::system_hostname);
     let mut state = State::load_or_init(&cfg.state_path(), &hostname)
         .with_context(|| format!("loading state at {}", cfg.state_path().display()))?;
+    #[cfg(feature = "alpha")]
+    {
+        if matches!(mode, Mode::Pair) {
+            sudoloco_daemon::alpha::check_enrollment(&state)?;
+        } else {
+            sudoloco_daemon::alpha::check_state(&state)?;
+        }
+    }
     if let Some(name) = &cfg.hostname_override
         && state.hostname != *name
     {
@@ -473,60 +521,10 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
         });
     }
 
-    // ---- local sockets ----
-    {
-        let ctx = ctx.clone();
-        tokio::spawn(async move {
-            if let Err(e) = sudoloco_daemon::admin::serve(ctx).await {
-                tracing::error!("local revocation service unavailable: {e:#}");
-            }
-        });
-    }
-    {
-        let ctx = ctx.clone();
-        let path = cfg.agent_socket.clone();
-        tokio::spawn(async move {
-            if let Err(e) = sudoloco_daemon::agent::serve(ctx, &path).await {
-                tracing::error!("agent socket server failed: {e:#}");
-            }
-        });
-    }
-    match sudoloco_daemon::agent::configured_agent_uid() {
-        Ok(expected_uid) => {
-            let ctx = ctx.clone();
-            let path = sudoloco_daemon::agent::vault_socket_path();
-            tokio::spawn(async move {
-                if let Err(e) =
-                    sudoloco_daemon::agent::serve_vault(ctx, &path, expected_uid).await
-                {
-                    tracing::error!("vault-agent socket server failed: {e:#}");
-                }
-            });
-        }
-        Err(error) => tracing::warn!(
-            "vault bridge disabled: {error:#}; set the exact desktop UID to enable it"
-        ),
-    }
-    {
-        let ctx = ctx.clone();
-        let path = cfg.pam_socket.clone();
-        tokio::spawn(async move {
-            if let Err(e) = sudoloco_daemon::pam::serve(ctx, &path).await {
-                tracing::error!("pam socket server failed: {e:#}");
-            }
-        });
-    }
-    {
-        let ctx = ctx.clone();
-        let path = sudoloco_daemon::secret::secret_socket_path();
-        tokio::spawn(async move {
-            if let Err(e) = sudoloco_daemon::secret::serve(ctx, &path).await {
-                tracing::error!("secret socket server failed: {e:#}");
-            }
-        });
-    }
+    start_local_services(&cfg, &ctx);
 
     // ---- worker control plane ----
+    #[cfg(not(feature = "alpha"))]
     if let Some(worker) = ctx.worker.clone() {
         // Announce this host (NodeID + audit pubkey) to the control plane so
         // devices can discover it. Best-effort: a briefly unreachable Worker
@@ -578,6 +576,63 @@ async fn run(cfg: Config, mode: Mode) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn start_local_services(cfg: &Config, ctx: &std::sync::Arc<Ctx>) {
+    {
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sudoloco_daemon::admin::serve(ctx).await {
+                tracing::error!("local revocation service unavailable: {e:#}");
+            }
+        });
+    }
+    #[cfg(not(feature = "alpha"))]
+    {
+        let ctx = ctx.clone();
+        let path = cfg.agent_socket.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sudoloco_daemon::agent::serve(ctx, &path).await {
+                tracing::error!("agent socket server failed: {e:#}");
+            }
+        });
+    }
+    #[cfg(not(feature = "alpha"))]
+    match sudoloco_daemon::agent::configured_agent_uid() {
+        Ok(expected_uid) => {
+            let ctx = ctx.clone();
+            let path = sudoloco_daemon::agent::vault_socket_path();
+            tokio::spawn(async move {
+                if let Err(e) =
+                    sudoloco_daemon::agent::serve_vault(ctx, &path, expected_uid).await
+                {
+                    tracing::error!("vault-agent socket server failed: {e:#}");
+                }
+            });
+        }
+        Err(error) => tracing::warn!(
+            "vault bridge disabled: {error:#}; set the exact desktop UID to enable it"
+        ),
+    }
+    {
+        let ctx = ctx.clone();
+        let path = cfg.pam_socket.clone();
+        tokio::spawn(async move {
+            if let Err(e) = sudoloco_daemon::pam::serve(ctx, &path).await {
+                tracing::error!("pam socket server failed: {e:#}");
+            }
+        });
+    }
+    #[cfg(not(feature = "alpha"))]
+    {
+        let ctx = ctx.clone();
+        let path = sudoloco_daemon::secret::secret_socket_path();
+        tokio::spawn(async move {
+            if let Err(e) = sudoloco_daemon::secret::serve(ctx, &path).await {
+                tracing::error!("secret socket server failed: {e:#}");
+            }
+        });
+    }
+}
+
 async fn wait_for_shutdown() {
     use tokio::signal::unix::{SignalKind, signal};
     let mut sigterm = signal(SignalKind::terminate()).expect("install SIGTERM handler");
@@ -613,6 +668,9 @@ fn status(cfg: &Config, json: bool) -> anyhow::Result<()> {
     println!("webauthn_rp_id   : {}", cfg.webauthn_rp_id);
     println!("paired peers     : {}", state.paired_peers.len());
     for peer in &state.paired_peers {
+        #[cfg(feature = "alpha")]
+        println!("  - {} ({})", peer.device_name.escape_default(), peer.peer_node_id);
+        #[cfg(not(feature = "alpha"))]
         println!(
             "  - {} ({}) passkey: {} · vault writes: {}",
             peer.device_name.escape_default(),
@@ -655,8 +713,10 @@ fn toggle(
     Ok(())
 }
 
-fn reset(cfg: &Config) -> anyhow::Result<()> {
+async fn reset(cfg: &Config) -> anyhow::Result<()> {
     let path = cfg.state_path();
+    #[cfg(feature = "alpha")]
+    anyhow::ensure!(!daemon_already_serving(cfg).await, "stop loco before resetting the alpha host");
     if path.exists() {
         std::fs::remove_file(&path)
             .with_context(|| format!("removing {}", path.display()))?;
@@ -665,6 +725,7 @@ fn reset(cfg: &Config) -> anyhow::Result<()> {
     } else {
         println!("nothing to reset (no {})", path.display());
     }
+    #[cfg(not(feature = "alpha"))]
     if cfg.worker_url.is_none() {
         // No cloud state to invalidate from here; the DO data is keyed by the
         // old host_id and becomes unreadable garbage once keys rotate.
@@ -703,6 +764,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
+    async fn alpha_starts_only_pam_and_revoke_sockets() -> anyhow::Result<()> {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("sl-alpha-{}", rand::random::<u64>()));
+        let cfg = Config {
+            pam_socket: dir.join("pam.sock"),
+            agent_socket: dir.join("agent.sock"),
+            data_dir: dir.clone(),
+            worker_url: None,
+            webauthn_rp_id: "localhost".into(),
+            hostname_override: None,
+            disarmed: false,
+        };
+        let state = State::load_or_init(&cfg.state_path(), "test")?;
+        let ctx = Ctx::new(&cfg, state)?;
+        start_local_services(&cfg, &ctx);
+        let revoke = dir.join("revoke.sock");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !cfg.pam_socket.exists() || !revoke.exists() {
+                tokio::task::yield_now().await;
+            }
+        }).await?;
+        let mut sockets = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_socket() {
+                assert_eq!(entry.metadata()?.permissions().mode() & 0o777, 0o600);
+                sockets.push(entry.path());
+            }
+        }
+        sockets.sort();
+        assert_eq!(sockets, [cfg.pam_socket.clone(), revoke]);
+        assert!(reset(&cfg).await.is_err());
+        assert!(cfg.state_path().exists());
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_cli_limits_the_host_to_pairing_and_sudo() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let mut names: Vec<_> = cli.get_subcommands().map(|cmd| cmd.get_name()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["pair", "qr", "reset", "revoke", "serve", "status", "toggle"]);
+        let parsed = Cli::try_parse_from(["loco", "toggle", "--armed", "false"]).unwrap();
+        assert!(matches!(parsed.command, Command::Toggle { armed: Some(false) }));
+        for (option, value) in [("--forward", "true"), ("--screenshots", "display")] {
+            assert!(Cli::try_parse_from(["loco", "toggle", option, value]).is_err());
+        }
+        for cmd in ["vault-writes", "secret-revoke", "secret-leases", "secret-request", "vm-gate"] {
+            assert_eq!(
+                Cli::try_parse_from(["loco", cmd]).unwrap_err().kind(),
+                clap::error::ErrorKind::InvalidSubcommand
+            );
+        }
+    }
+
+    #[cfg(not(feature = "alpha"))]
     #[test]
     fn cli_parses_status_qr_and_toggle() {
         let cli = Cli::try_parse_from(["loco", "status", "--json"]).unwrap();
