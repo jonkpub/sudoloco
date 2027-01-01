@@ -9,6 +9,8 @@ name = "loco"
 path = "src/main.rs"
 
 [features]
+# Direct authentication only. The ordinary development build keeps its full surface.
+alpha = []
 # Enable the disposable Linux preview’s opt-in loopback transport.
 site-preview = []
 

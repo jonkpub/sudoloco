@@ -37,6 +37,7 @@ const AUDIT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(8);
 /// Verdicts a paired device can deliver over the iroh auth lane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerVerdict {
+    #[cfg(not(feature = "alpha"))]
     LocalFingerprint,
     Approve { message: Option<String> },
     Reply(String),
@@ -54,6 +55,8 @@ pub struct PendingEntry {
     pub request: SudoRequestPayload,
     /// Raw challenge bytes bound into the WebAuthn assertion.
     pub challenge: [u8; 32],
+    #[cfg(feature = "alpha")]
+    deadline: Instant,
     pub tx: Arc<Mutex<Option<oneshot::Sender<PeerVerdict>>>>,
 }
 
@@ -133,6 +136,7 @@ fn random_challenge() -> [u8; 32] {
     challenge
 }
 
+#[cfg(not(feature = "alpha"))]
 // Root service opt-in only. Never accept a local verdict from the wire.
 async fn local_fingerprint(ctx: &Arc<Ctx>, pam: &PamSocketRequest, id: &str) {
     if std::env::var("SUDOLOCO_LOCAL_FINGERPRINT").as_deref() != Ok("1")
@@ -165,7 +169,7 @@ pub async fn decide_sudo(
     let challenge = random_challenge();
     let now = crate::unix_now();
 
-    let mut request = SudoRequestPayload {
+    let request = SudoRequestPayload {
         id: request_id.clone(),
         host_id,
         hostname,
@@ -195,43 +199,48 @@ pub async fn decide_sudo(
         .await;
     }
 
-    // Advisory desktop context (never blocks the decision for long).
-    let (active_window, mut screenshot_bytes) =
-        fetch_advisory_context(ctx, &request_id, &rules).await;
-    request.active_window = active_window;
+    #[cfg(not(feature = "alpha"))]
+    let request = {
+        let mut request = request;
+        // Advisory desktop context (never blocks the decision for long).
+        let (active_window, mut screenshot_bytes) =
+            fetch_advisory_context(ctx, &request_id, &rules).await;
+        request.active_window = active_window;
 
-    // Phase 4: the user's policy script gates the request BEFORE any wake
-    // probe or live wait (a doomed request never burns the wake budget).
-    match policy_gate(&rules, &request).await {
-        PolicyGate::Deny => {
-            info!(request = %request_id, "fail-fast decision: denied by policy script");
-            return immediate_decision(
-                ctx,
-                request,
-                POLICY_DENIED_REASON,
-                DecisionMethod::Disarmed,
-                started,
-            )
-            .await;
-        }
-        PolicyGate::RequireFaceIdAndScreenshot => {
-            if screenshot_bytes.is_none() {
-                screenshot_bytes = force_screenshot_capture(
+        // Phase 4: the user's policy script gates the request BEFORE any wake
+        // probe or live wait (a doomed request never burns the wake budget).
+        match policy_gate(&rules, &request).await {
+            PolicyGate::Deny => {
+                info!(request = %request_id, "fail-fast decision: denied by policy script");
+                return immediate_decision(
                     ctx,
-                    &request_id,
-                    &rules,
-                    request.active_window.as_ref(),
+                    request,
+                    POLICY_DENIED_REASON,
+                    DecisionMethod::Disarmed,
+                    started,
                 )
                 .await;
             }
+            PolicyGate::RequireFaceIdAndScreenshot => {
+                if screenshot_bytes.is_none() {
+                    screenshot_bytes = force_screenshot_capture(
+                        ctx,
+                        &request_id,
+                        &rules,
+                        request.active_window.as_ref(),
+                    )
+                    .await;
+                }
+            }
+            PolicyGate::RequireFaceId => {}
         }
-        PolicyGate::RequireFaceId => {}
-    }
 
-    // Phase 2: the live capture is cached for iroh `ContextFetch`; screenshots
-    // never leave the host through the control plane.
-    request.screenshot_id =
-        publish_screenshot(ctx, screenshot_bytes.as_deref(), &request_id);
+        // Phase 2: the live capture is cached for iroh `ContextFetch`; screenshots
+        // never leave the host through the control plane.
+        request.screenshot_id =
+            publish_screenshot(ctx, screenshot_bytes.as_deref(), &request_id);
+        request
+    };
 
     // Connectivity facts + (if needed) the blind Web Push wake, measured
     // BEFORE the precheck so fail-fast can fail on the wake's result.
@@ -287,6 +296,8 @@ pub async fn decide_sudo(
         PendingEntry {
             request: request.clone(),
             challenge,
+            #[cfg(feature = "alpha")]
+            deadline: started + ctx.sudo_wait,
             tx: Arc::new(Mutex::new(Some(tx))),
         },
     );
@@ -317,6 +328,9 @@ pub async fn decide_sudo(
     }
 
     let deadline = started + ctx.sudo_wait;
+    #[cfg(feature = "alpha")]
+    let verdict = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), rx).await;
+    #[cfg(not(feature = "alpha"))]
     let verdict = {
         let wait = tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
@@ -339,6 +353,7 @@ pub async fn decide_sudo(
         _ => None,
     };
     let (approved, reason, method) = match verdict {
+        #[cfg(not(feature = "alpha"))]
         Ok(Ok(PeerVerdict::LocalFingerprint)) => (true, "approved".to_string(), DecisionMethod::LocalFingerprint),
         Ok(Ok(PeerVerdict::Approve { message })) => (true, message.unwrap_or_else(|| "approved".into()), DecisionMethod::FaceIdIroh),
         Ok(Ok(PeerVerdict::Reply(text))) => (false, text, DecisionMethod::Replied),
@@ -702,6 +717,35 @@ pub fn apply_peer_verdict(
             })
             .map_err(|e| anyhow::anyhow!("webauthn verification failed: {e:#}"))?;
 
+            // Re-check after WebAuthn: revocation, a CLI disarm, or expiry can
+            // win while a credential is being verified. Use the same lock
+            // order as revocation and retain both locks through the send.
+            #[cfg(feature = "alpha")]
+            let _approval_guards = {
+                let state = ctx.state.lock().unwrap();
+                let file = crate::state_lock(&ctx.state_path)?;
+                let disk = crate::state::State::load(&ctx.state_path)?;
+                if disk.host_id != state.host_id || disk.disarmed || state.disarmed {
+                    bail!("remote approvals paused");
+                }
+                for current in [&*state, &disk] {
+                    if !current.find_peer(peer_hex).is_some_and(|p| {
+                        p.capabilities.can_sudo
+                            && p.webauthn_cred_id == peer.webauthn_cred_id
+                            && p.webauthn_pubkey_b64 == peer.webauthn_pubkey_b64
+                    }) {
+                        bail!("pairing changed");
+                    }
+                }
+                let pending = ctx.pending.lock().unwrap();
+                if !pending.get(request_id).is_some_and(|p| {
+                    Arc::ptr_eq(&tx_slot, &p.tx) && Instant::now() < p.deadline
+                }) {
+                    bail!("request expired");
+                }
+                (state, file, pending)
+            };
+            #[cfg(not(feature = "alpha"))]
             if ctx.disarmed() { bail!("remote approvals paused"); }
             let tx = tx_slot.lock().unwrap().take()
                 .ok_or_else(|| anyhow::anyhow!("request already decided"))?;
@@ -1016,6 +1060,7 @@ mod tests {
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn decide_offline_with_failing_wake_fails_fast() {
         let mut state = fresh_state();
@@ -1188,6 +1233,7 @@ mod tests {
         assert_eq!(ctx.state.lock().unwrap().last_audit_hash, record.hash);
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn local_winner_consumes_the_same_slot_as_phone() {
         let ctx = paired_ctx_with_passkey(&make_passkey(), false);
@@ -1207,6 +1253,47 @@ mod tests {
         assert_eq!(record.decision.method, DecisionMethod::LocalFingerprint);
         assert_eq!(ctx.state.lock().unwrap().audit_seq, 1);
         assert!(ctx.pending.lock().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "alpha")]
+    #[tokio::test]
+    async fn alpha_verified_assertions_still_require_an_active_request_and_phone() {
+        for case in ["disarm", "revoked", "expired", "lost_state", "changed_key"] {
+            let passkey = make_passkey();
+            let ctx = paired_ctx_with_passkey(&passkey, false);
+            let engine = ctx.clone();
+            let task = tokio::spawn(async move { decide_sudo(&engine, &pam_request()).await });
+            let (id, challenge) = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let entry = ctx.pending.lock().unwrap().values().next()
+                        .map(|p| (p.request.id.clone(), p.challenge));
+                    if let Some(entry) = entry { break entry; }
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            let (auth, client, sig) = sign_assertion(&passkey, &challenge, &rp_id());
+            let msg = IrohMessage::ApproveWebAuthn {
+                message: None,
+                request_id: id.clone(),
+                credential_id: passkey.cred_id,
+                authenticator_data_b64: auth,
+                client_data_json_b64: client,
+                signature_b64: sig,
+            };
+            let mut disk = State::load(&ctx.state_path).unwrap();
+            match case {
+                "disarm" => disk.disarmed = true,
+                "revoked" => disk.paired_peers.clear(),
+                "expired" => ctx.pending.lock().unwrap().get_mut(&id).unwrap().deadline = Instant::now(),
+                "lost_state" => std::fs::remove_file(&ctx.state_path).unwrap(),
+                _ => disk.paired_peers[0].webauthn_pubkey_b64 = None,
+            }
+            if case != "lost_state" { disk.save(&ctx.state_path).unwrap(); }
+            assert!(apply_peer_verdict(&ctx, &"ab".repeat(32), &msg).is_err(), "{case}");
+            ctx.pending.lock().unwrap().clear();
+            let (reply, record) = task.await.unwrap();
+            assert!(!reply.approved && !record.decision.approved, "{case}");
+        }
     }
 
     #[tokio::test]
@@ -1522,6 +1609,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn policy_deny_immediately_denies_and_audits() {
         let mut state = fresh_state();
@@ -1627,6 +1715,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn policy_screenshot_demand_forces_active_window_capture() {
         let mut state = fresh_state();
@@ -1705,6 +1794,7 @@ mod tests {
         server.abort();
     }
 
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn policy_screenshot_demand_respects_the_blocklist() {
         let mut state = fresh_state();

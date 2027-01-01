@@ -17,6 +17,8 @@
 //!   immediately so local fallback auth happens without a 60s hang.
 
 pub mod admin;
+#[cfg(feature = "alpha")]
+pub mod alpha;
 pub mod agent;
 pub mod decision;
 pub mod iroh_node;
@@ -26,6 +28,7 @@ pub mod screens;
 pub mod secret;
 pub mod state;
 pub mod stream;
+#[cfg(not(feature = "alpha"))]
 pub mod vm_gate;
 pub mod webauthn;
 pub mod worker;
@@ -37,8 +40,14 @@ use std::time::Duration;
 
 use sudoloco_protocol::NotificationRules;
 
+#[cfg(feature = "alpha")]
+pub const DEFAULT_PAM_SOCKET: &str = sudoloco_protocol::ALPHA_PAM_SOCKET;
+#[cfg(not(feature = "alpha"))]
 pub const DEFAULT_PAM_SOCKET: &str = "/run/sudoloco/pam.sock";
 pub const DEFAULT_AGENT_SOCKET: &str = "/run/sudoloco/agent.sock";
+#[cfg(feature = "alpha")]
+pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco-alpha";
+#[cfg(not(feature = "alpha"))]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/sudoloco";
 /// WebAuthn Relyying-Party id used for rp_id_hash checks. Override with
 /// `SUDOLOCO_RP_ID` (usually the PWA's registrable domain when a Worker URL
@@ -80,7 +89,8 @@ impl Config {
         // systemd imports this file, but interactive status/qr commands do not.
         // Read only the two public pairing parameters, never execute shell input.
         let config = if data_dir == std::path::Path::new(DEFAULT_DATA_DIR) {
-            std::fs::read_to_string("/etc/sudoloco/env").unwrap_or_default()
+            let path = if cfg!(feature = "alpha") { "/etc/sudoloco-alpha/env" } else { "/etc/sudoloco/env" };
+            std::fs::read_to_string(path).unwrap_or_default()
         } else { String::new() };
         let pairing_setting = |key: &str| {
             std::env::var(key).ok().or_else(|| config.lines().rev().find_map(|line| {
@@ -170,6 +180,9 @@ impl Ctx {
     /// Build a runtime context from a loaded state and config. Creates the
     /// Worker client when `worker_url` is configured.
     pub fn new(cfg: &Config, st: state::State) -> anyhow::Result<Arc<Ctx>> {
+        #[cfg(feature = "alpha")]
+        let expected_origin = Some(alpha::origin(cfg)?);
+        #[cfg(not(feature = "alpha"))]
         let expected_origin = cfg.worker_url.as_ref().and_then(|url| {
             url.split("://")
                 .nth(1)
@@ -350,6 +363,7 @@ impl Ctx {
     }
 }
 
+#[cfg(not(feature = "alpha"))]
 fn scheme_of(url: &str) -> &str {
     match url.split("://").next() {
         Some("http") => "http",
@@ -486,7 +500,7 @@ impl DaemonStatus {
             worker_url: cfg.worker_url.clone(),
             webauthn_rp_id: cfg.webauthn_rp_id.clone(),
             paired_peers: Vec::new(),
-            rules: NotificationRules::default(),
+            rules: state::initial_rules(),
         }
     }
 }
@@ -546,6 +560,8 @@ pub fn generate_qr(
 ) -> anyhow::Result<pairing::PairingInfo> {
     let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
+    #[cfg(feature = "alpha")]
+    alpha::check_enrollment(&state)?;
     let token = state.new_pairing_token();
     state.save(&cfg.state_path())?;
     let info = pairing::PairingInfo {
@@ -572,6 +588,11 @@ pub fn toggle_state(
     forward: Option<bool>,
     screenshots: Option<&str>,
 ) -> anyhow::Result<DaemonStatus> {
+    #[cfg(feature = "alpha")]
+    anyhow::ensure!(
+        forward.is_none() && screenshots.is_none() && armed.is_some(),
+        "only --armed is available in the alpha"
+    );
     let _guard = state_lock(&cfg.state_path())?;
     let mut state = load_or_init_cli_state(cfg)?;
     if let Some(armed) = armed {
@@ -679,8 +700,13 @@ mod cli_tests {
     fn running_daemon_preserves_cli_qr_and_toggles_on_audit_save() {
         let (_dir, cfg) = test_cfg("live-controls");
         let initial = load_or_init_cli_state(&cfg).unwrap();
+        #[cfg(feature = "alpha")]
+        let cfg = Config { worker_url: None, ..cfg };
         let ctx = Ctx::new(&cfg, initial).unwrap();
         let qr = generate_qr(&cfg, None).unwrap();
+        #[cfg(feature = "alpha")]
+        toggle_state(&cfg, Some(false), None, None).unwrap();
+        #[cfg(not(feature = "alpha"))]
         toggle_state(&cfg, Some(false), Some(false), Some("off")).unwrap();
         assert!(ctx.disarmed());
         ctx.refresh_controls().unwrap();
@@ -690,6 +716,32 @@ mod cli_tests {
         assert!(disk.disarmed && disk.pairing_token_matches(&qr.pairing_token));
     }
 
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_toggles_only_armed_and_rejects_extra_pairing_tokens() {
+        let (dir, cfg) = test_cfg("alpha-controls");
+        assert!(toggle_state(&cfg, None, Some(true), None).is_err());
+        assert!(toggle_state(&cfg, None, None, Some("window")).is_err());
+        assert!(!cfg.state_path().exists());
+        let s = toggle_state(&cfg, Some(false), None, None).unwrap();
+        assert!(s.disarmed);
+        assert_eq!(s.rules, crate::alpha::rules());
+        let mut st = state::State::load(&cfg.state_path()).unwrap();
+        st.upsert_peer(state::PairedPeer {
+            peer_node_id: "cd".repeat(32),
+            device_name: "phone".into(),
+            webauthn_cred_id: Some("id".into()),
+            webauthn_pubkey_b64: None,
+            capabilities: crate::alpha::PHONE,
+        });
+        st.save(&cfg.state_path()).unwrap();
+        assert!(generate_qr(&cfg, None).is_err());
+        assert!(state::State::load(&cfg.state_path()).unwrap().active_pairing_token.is_none());
+        assert!(!toggle_state(&cfg, Some(true), None, None).unwrap().disarmed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(not(feature = "alpha"))]
     #[test]
     fn toggle_updates_disarmed_forward_and_screenshots_and_persists() {
         let (dir, cfg) = test_cfg("toggle");

@@ -47,7 +47,7 @@ pub fn pairing_confirmation(
 /// macOS, a native local confirmation dialog). Fails closed if neither is
 /// available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(feature = "alpha")))]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
         let gui_dir = resolve_gui_dir_from_env(
             std::env::var("SUDOLOCO_GUI_DIR").ok().as_deref(),
@@ -75,11 +75,11 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
     let mut tty = match tty_result {
         Ok(tty) => tty,
         Err(_tty_err) => {
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_os = "macos", not(feature = "alpha")))]
             {
                 return confirm_pairing_on_macos_dialog(candidate);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(not(target_os = "macos"), feature = "alpha"))]
             {
                 return Err(_tty_err)
                     .context("opening controlling terminal for pairing confirmation");

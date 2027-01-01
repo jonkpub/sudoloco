@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20261231-223730",
+      "at": "2026-12-31T22:37:30-08:00",
+      "title": "Limit the alpha host to direct sudo review",
+      "note": "Added opt-in host and helper profiles, one-phone enrollment, HTTPS origin binding, auth-only routing and final approval checks. Parsed the workflow and verified dependency pins locally. Linux Rust tests run in CI; no real PAM, iPhone or rollback check has been completed by this change.",
+      "refs": [
+        "checks/device-auth",
+        "checks/iroh",
+        "plan/identity"
+      ]
+    },
+    {
       "id": "20261231-221216",
       "at": "2026-12-31T22:12:16-08:00",
       "title": "Separate the 0.2.0 trial from full-product testing",
@@ -1092,5 +1103,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-31T22:12:16-08:00"
+  "publishedAt": "2026-12-31T22:37:30-08:00"
 }

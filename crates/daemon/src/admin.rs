@@ -92,6 +92,7 @@ pub async fn serve(ctx: Arc<Ctx>) -> anyhow::Result<()> {
             .filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
             .is_some_and(|s| match mode {
                 None => revoke(&ctx, &s[..64], &s[64..]).is_ok(),
+                #[cfg(not(feature = "alpha"))]
                 Some(value @ 0..=1) => permit_write(&ctx, &s[..64], &s[64..], value == 1).is_ok(),
                 _ => false,
             });
@@ -99,6 +100,7 @@ pub async fn serve(ctx: Arc<Ctx>) -> anyhow::Result<()> {
     }
 }
 
+#[cfg(not(feature = "alpha"))]
 fn permit_write(ctx: &Arc<Ctx>, host: &str, node: &str, allowed: bool) -> anyhow::Result<()> {
     let mut st = ctx.state.lock().unwrap();
     let _guard = crate::state_lock(&ctx.state_path)?;
@@ -143,6 +145,9 @@ fn revoke(ctx: &Arc<Ctx>, host: &str, node: &str) -> anyhow::Result<()> {
     ensure!(disk.remove_peer(node), "device no longer paired");
     disk.save(&ctx.state_path)?;
     st.remove_peer(node);
+    // A replacement phone must never inherit the old phone’s live prompts.
+    #[cfg(feature = "alpha")]
+    ctx.pending.lock().unwrap().clear();
     // Stop old connections before a new pairing can be committed.
     crate::iroh_node::close_device(ctx, node);
     Ok(())
@@ -228,29 +233,43 @@ mod tests {
         assert!(ctx.vault_sessions.is_unlocked(&a));
         assert!(revoked.try_recv().is_err());
         std::fs::remove_dir(&blocked).unwrap();
-        vault_writes(&cfg, &a, true).await.unwrap();
-        assert!(!ctx.vault_sessions.is_unlocked(&a));
-        assert!(ctx.vault_sessions.is_unlocked(&b));
-        assert!(
-            State::load(&cfg.state_path())
-                .unwrap()
-                .find_peer(&a)
-                .unwrap()
-                .capabilities
-                .can_vault_write
-        );
-        ctx.vault_sessions.mark_unlocked(&a);
-        vault_writes(&cfg, &a, false).await.unwrap();
-        assert!(!ctx.vault_sessions.is_unlocked(&a));
-        assert!(ctx.vault_sessions.is_unlocked(&b));
-        assert!(
-            !State::load(&cfg.state_path())
-                .unwrap()
-                .find_peer(&a)
-                .unwrap()
-                .capabilities
-                .can_vault_write
-        );
+        #[cfg(feature = "alpha")]
+        {
+            // Send a real write request to the control socket, with a
+            // previously vault-capable pairing. Only revoke is allowed.
+            let before = std::fs::read(cfg.state_path()).unwrap();
+            for enable in [true, false] {
+                assert!(vault_writes(&cfg, &a, enable).await.is_err());
+            }
+            assert_eq!(std::fs::read(cfg.state_path()).unwrap(), before);
+            assert!(ctx.vault_sessions.is_unlocked(&a));
+        }
+        #[cfg(not(feature = "alpha"))]
+        {
+            vault_writes(&cfg, &a, true).await.unwrap();
+            assert!(!ctx.vault_sessions.is_unlocked(&a));
+            assert!(ctx.vault_sessions.is_unlocked(&b));
+            assert!(
+                State::load(&cfg.state_path())
+                    .unwrap()
+                    .find_peer(&a)
+                    .unwrap()
+                    .capabilities
+                    .can_vault_write
+            );
+            ctx.vault_sessions.mark_unlocked(&a);
+            vault_writes(&cfg, &a, false).await.unwrap();
+            assert!(!ctx.vault_sessions.is_unlocked(&a));
+            assert!(ctx.vault_sessions.is_unlocked(&b));
+            assert!(
+                !State::load(&cfg.state_path())
+                    .unwrap()
+                    .find_peer(&a)
+                    .unwrap()
+                    .capabilities
+                    .can_vault_write
+            );
+        }
         request(&cfg, &a).await.unwrap();
         assert!(request(&cfg, &a).await.is_err());
         assert!(request(&cfg, &b[..8]).await.is_err());
@@ -268,6 +287,7 @@ mod tests {
         let _ = listener.await;
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[cfg(not(feature = "alpha"))]
     #[tokio::test]
     async fn revoked_key_loses_live_lanes_and_cannot_reconnect_to_activity() -> anyhow::Result<()> {
         use crate::iroh_node::{IrohLane, LaneHandler, read_msg, write_msg};
