@@ -24,6 +24,8 @@ use sudoloco_protocol::{
 };
 
 pub const STATE_VERSION: u32 = 1;
+#[cfg(feature = "alpha")]
+const INVITATION_SECS: u64 = 300;
 
 pub(crate) fn initial_rules() -> NotificationRules {
     #[cfg(feature = "alpha")]
@@ -80,6 +82,9 @@ pub struct State {
     pub rules_version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_pairing_token: Option<String>,
+    #[cfg(feature = "alpha")]
+    #[serde(default)]
+    pub(crate) pairing_expires_at: u64,
     #[serde(default)]
     pub disarmed: bool,
     /// Counts CLI pauses even if the daemon only observes the subsequent rearm.
@@ -121,6 +126,8 @@ impl State {
             rules: initial_rules(),
             rules_version: 0,
             active_pairing_token: None,
+            #[cfg(feature = "alpha")]
+            pairing_expires_at: 0,
             disarmed: false,
             #[cfg(feature = "alpha")]
             pause_count: 0,
@@ -254,11 +261,28 @@ impl State {
         rng.fill(&mut token);
         let token = B64.encode(token);
         self.active_pairing_token = Some(token.clone());
+        #[cfg(feature = "alpha")]
+        {
+            self.pairing_expires_at = crate::unix_now().saturating_add(INVITATION_SECS);
+        }
         token
+    }
+
+    pub fn pairing_active(&self) -> bool {
+        #[cfg(feature = "alpha")]
+        {
+            // Reject legacy tokens and wall-clock values that precede issue.
+            let now = crate::unix_now();
+            if now == 0 || !(1..=INVITATION_SECS).contains(&self.pairing_expires_at.saturating_sub(now)) {
+                return false;
+            }
+        }
+        self.active_pairing_token.is_some()
     }
 
     /// Constant-time pairing-token check.
     pub fn pairing_token_matches(&self, candidate: &str) -> bool {
+        if !self.pairing_active() { return false; }
         match &self.active_pairing_token {
             Some(active) => crate::constant_time_eq(active.as_bytes(), candidate.as_bytes()),
             None => false,
@@ -455,6 +479,28 @@ mod tests {
         let second = State::load_or_init(&path, "other-name").unwrap();
         assert_eq!(first.host_id, second.host_id);
         assert_eq!(second.hostname, "semac"); // existing state wins
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_invitations_expire_without_losing_host_identity() {
+        let mut state = State::new("test").unwrap();
+        let node = state.iroh_node_id().unwrap();
+        let token = state.new_pairing_token();
+        assert!(state.pairing_active() && state.pairing_token_matches(&token));
+        state.pairing_expires_at = u64::MAX;
+        assert!(!state.pairing_token_matches(&token));
+        state.pairing_expires_at = crate::unix_now();
+        assert!(!state.pairing_active());
+        assert!(!state.pairing_token_matches(&token));
+        let mut old = serde_json::to_value(&state).unwrap();
+        old.as_object_mut().unwrap().remove("pairing_expires_at");
+        let mut restored: State = serde_json::from_value(old).unwrap();
+        assert!(!restored.pairing_token_matches(&token));
+        let next = restored.new_pairing_token();
+        assert!(restored.pairing_token_matches(&next));
+        assert!(!restored.pairing_token_matches(&token));
+        assert_eq!(restored.iroh_node_id().unwrap(), node);
     }
 
     #[test]

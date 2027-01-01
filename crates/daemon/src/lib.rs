@@ -322,6 +322,8 @@ impl Ctx {
             anyhow::ensure!(current.host_id == st.host_id, "host identity changed");
             self.sync_armed(&mut st, &current);
             st.active_pairing_token = current.active_pairing_token;
+            #[cfg(feature = "alpha")]
+            { st.pairing_expires_at = current.pairing_expires_at; }
             st.rules = current.rules;
         }
         st.save(&self.state_path)
@@ -494,7 +496,7 @@ impl DaemonStatus {
             disarmed: state.disarmed,
             audit_seq: state.audit_seq,
             last_audit_hash: Some(state.last_audit_hash.clone()),
-            active_pairing: state.active_pairing_token.is_some(),
+            active_pairing: state.pairing_active(),
             worker_url: cfg.worker_url.clone(),
             webauthn_rp_id: cfg.webauthn_rp_id.clone(),
             paired_peers: state
@@ -593,6 +595,7 @@ pub fn generate_qr(
         alpha::check_enrollment(&state)?;
     }
     let token = state.new_pairing_token();
+    #[cfg(not(feature = "alpha"))]
     state.save(&cfg.state_path())?;
     let info = pairing::PairingInfo {
         host_id: state.host_id.clone(),
@@ -607,6 +610,9 @@ pub fn generate_qr(
         let payload = pairing::qr_payload(&info);
         pairing::render_qr_png(&payload, path)?;
     }
+    // Refusing an existing output path must not invalidate an active code.
+    #[cfg(feature = "alpha")]
+    state.save(&cfg.state_path())?;
     Ok(info)
 }
 
@@ -728,6 +734,19 @@ mod cli_tests {
         assert!(json_out["pairing_url"].as_str().unwrap().contains(&info1.iroh_node_id));
         assert_eq!(json_out["qr_payload"], pairing::qr_payload(&info1));
         assert_eq!(json_out["png_path"], png.display().to_string());
+
+        #[cfg(feature = "alpha")]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            assert_eq!(std::fs::metadata(&png).unwrap().permissions().mode() & 0o777, 0o600);
+            assert!(generate_qr(&cfg, Some(&png)).is_err());
+            let link = dir.join("link.png");
+            symlink(&png, &link).unwrap();
+            assert!(generate_qr(&cfg, Some(&link)).is_err());
+            assert_eq!(std::fs::read(&png).unwrap(), png_bytes);
+            let stored = state::State::load(&cfg.state_path()).unwrap();
+            assert!(stored.pairing_token_matches(&info1.pairing_token));
+        }
 
         // Rotating QR updates active_pairing_token while keeping node_id stable.
         let info2 = generate_qr(&cfg, None).unwrap();

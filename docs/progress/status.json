@@ -807,6 +807,17 @@
   ],
   "changes": [
     {
+      "id": "20261231-235732",
+      "at": "2026-12-31T23:57:32-08:00",
+      "title": "Limit foreground pairing and expire alpha invitations",
+      "note": "Added one foreground session per alpha data directory, a five-minute invitation, private QR output and a time limit for entering the full fingerprint. Added tests for stale invitations, terminal input, active sessions and expiry during confirmation. Local pin, Node and documentation checks passed. Physical iPhone confirmation, interruption and retry remain open.",
+      "refs": [
+        "checks/phone",
+        "checks/device-auth",
+        "checks/iroh"
+      ]
+    },
+    {
       "id": "20261231-233808",
       "at": "2026-12-31T23:38:08-08:00",
       "title": "Recover signed decisions after reconnect and invalidate stale prompts",
@@ -1125,5 +1136,5 @@
       ]
     }
   ],
-  "publishedAt": "2026-12-31T23:38:08-08:00"
+  "publishedAt": "2026-12-31T23:57:32-08:00"
 }

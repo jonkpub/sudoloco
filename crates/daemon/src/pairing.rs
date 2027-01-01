@@ -8,7 +8,9 @@
 //! pairing token and the host user confirms its exact peer/passkey fingerprint
 //! on the controlling terminal.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
+#[cfg(not(feature = "alpha"))]
+use std::io::{BufRead, BufReader};
 
 use anyhow::{Context as _, anyhow};
 use base64::Engine;
@@ -47,6 +49,19 @@ pub fn pairing_confirmation(
 /// macOS, a native local confirmation dialog). Fails closed if neither is
 /// available.
 pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result<bool> {
+    confirm_while_waiting(candidate, || true)
+}
+
+pub(crate) fn confirm_while_waiting(
+    candidate: &PairingConfirmation,
+    _waiting: impl Fn() -> bool,
+) -> anyhow::Result<bool> {
+    #[cfg(feature = "alpha")]
+    static PROMPT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[cfg(feature = "alpha")]
+    let _exclusive = PROMPT.try_lock().map_err(|_| anyhow!("pairing confirmation already in progress"))?;
+    #[cfg(feature = "alpha")]
+    if !_waiting() { return Ok(false); }
     #[cfg(all(unix, not(feature = "alpha")))]
     if std::env::var("SUDOLOCO_GUI_CONFIRM").as_deref() == Ok("1") {
         let gui_dir = resolve_gui_dir_from_env(
@@ -67,10 +82,13 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
         return confirm_pairing_on_macos_dialog(candidate);
     }
 
-    let tty_result = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty");
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(feature = "alpha")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let tty_result = options.read(true).write(true).open("/dev/tty");
 
     let mut tty = match tty_result {
         Ok(tty) => tty,
@@ -104,12 +122,58 @@ pub fn confirm_pairing_on_tty(candidate: &PairingConfirmation) -> anyhow::Result
         tty,
         "Compare the full pairing fingerprint with your independently trusted device client."
     )?;
+    #[cfg(feature = "alpha")]
+    writeln!(tty, "Enter all 64 lowercase hex characters within 50 seconds. Press Enter alone to cancel.")?;
     write!(tty, "Type the full fingerprint to authorize this peer: ")?;
     tty.flush()?;
 
-    let mut entered = String::new();
-    BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
-    Ok(entered.trim() == candidate.fingerprint)
+    #[cfg(feature = "alpha")]
+    {
+        read_fingerprint(&mut tty, &candidate.fingerprint, std::time::Duration::from_secs(50), _waiting)
+    }
+    #[cfg(not(feature = "alpha"))]
+    {
+        let mut entered = String::new();
+        BufReader::new(tty.try_clone()?).read_line(&mut entered)?;
+        Ok(entered.trim() == candidate.fingerprint)
+    }
+}
+
+#[cfg(feature = "alpha")]
+fn read_fingerprint(
+    tty: &mut impl std::io::Read,
+    expected: &str,
+    timeout: std::time::Duration,
+    waiting: impl Fn() -> bool,
+) -> anyhow::Result<bool> {
+    // The controlling terminal is opened in nonblocking mode. Bound the
+    // wait and input length, and require the complete line before enrollment.
+    let deadline = std::time::Instant::now() + timeout;
+    let mut line = Vec::with_capacity(expected.len());
+    let mut buf = [0u8; 128];
+    while waiting() && std::time::Instant::now() < deadline {
+        match tty.read(&mut buf) {
+            Ok(0) => return Ok(false),
+            Ok(n) => {
+                for (i, byte) in buf[..n].iter().enumerate() {
+                    if *byte == b'\n' {
+                        return Ok(i + 1 == n && waiting() && std::time::Instant::now() < deadline
+                            && line == expected.as_bytes());
+                    }
+                    if !byte.is_ascii_hexdigit() || line.len() == expected.len() {
+                        return Ok(false);
+                    }
+                    line.push(*byte);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(all(unix, any(test, not(feature = "alpha"))))]
@@ -536,13 +600,13 @@ pub fn render_qr_png(payload: &str, path: &std::path::Path) -> anyhow::Result<()
         std::fs::create_dir_all(parent)?;
     }
     let bytes = card::png(payload)?;
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?
-        .write_all(&bytes)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).mode(0o600);
+    #[cfg(feature = "alpha")]
+    opts.create_new(true);
+    #[cfg(not(feature = "alpha"))]
+    opts.create(true).truncate(true);
+    opts.open(path)?.write_all(&bytes)?;
     Ok(())
 }
 
@@ -567,6 +631,8 @@ pub fn qr_output_json(info: &PairingInfo, png_path: Option<&std::path::Path>) ->
 pub fn format_pairing_output(info: &PairingInfo) -> String {
     let mut out = String::new();
     out.push_str("\n=== sudoloco pairing ===\n");
+    #[cfg(feature = "alpha")]
+    out.push_str("Alpha: private code valid for five minutes. Compare the complete host NodeID.\n");
     out.push_str(&format!(
         "host            : {} ({})\n",
         info.hostname, info.host_id
@@ -619,6 +685,34 @@ fn percent_encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_confirmation_needs_one_complete_exact_line_before_timeout() {
+        use std::time::Duration;
+        let prompt = |s: &str| read_fingerprint(&mut s.as_bytes(), "ab01", Duration::from_secs(1), || true).unwrap();
+        assert!(prompt("ab01\n"));
+        for invalid in ["", "ab01", "ab0\n", "ab02\n", "ab01a\n", "ab 01\n", "AB01\n", "ab01\nextra"] {
+            assert!(!prompt(invalid));
+        }
+        assert!(!read_fingerprint(&mut &b"ab01\n"[..], "ab01", Duration::ZERO, || true).unwrap());
+        assert!(!read_fingerprint(&mut &b"ab01\n"[..], "ab01", Duration::from_secs(1), || false).unwrap());
+    }
+
+    #[cfg(feature = "alpha")]
+    #[test]
+    fn alpha_prompt_stops_when_the_phone_disconnects_while_waiting() {
+        use std::os::unix::net::UnixStream;
+        let (mut reader, _writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let accepted = read_fingerprint(&mut reader, "ab01", std::time::Duration::from_secs(1), || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        }).unwrap();
+        assert!(!accepted);
+        assert_eq!(calls.get(), 2);
+    }
 
     fn sample(worker: Option<&str>) -> PairingInfo {
         PairingInfo {
